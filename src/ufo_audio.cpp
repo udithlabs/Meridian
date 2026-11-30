@@ -219,11 +219,13 @@ struct MfStreamReader {
                 if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buf)) && buf) {
                     BYTE* pAudio = nullptr;
                     DWORD cbLen = 0;
-                    if (SUCCEEDED(buf->Lock(&pAudio, nullptr, &cbLen)) && pAudio && cbLen >= 4) {
-                        const size_t nSamp = (cbLen / 4) * 2;
-                        const int16_t* s16 = reinterpret_cast<const int16_t*>(pAudio);
-                        pending.assign(s16, s16 + nSamp);
-                        pendingPos = 0;
+                    if (SUCCEEDED(buf->Lock(&pAudio, nullptr, &cbLen))) {
+                        if (pAudio && cbLen >= 4) {
+                            const size_t nSamp = (cbLen / 4) * 2;
+                            const int16_t* s16 = reinterpret_cast<const int16_t*>(pAudio);
+                            pending.assign(s16, s16 + nSamp);
+                            pendingPos = 0;
+                        }
                         buf->Unlock();
                     }
                     buf->Release();
@@ -410,6 +412,7 @@ void playFullTrack(const MfRuntime& mf, Track track, uint64_t seq) {
         if (!submit(i, shouldContinue())) { draining = true; break; }
     }
 
+    ULONGLONG lastProgress = GetTickCount64();
     for (;;) {
         WaitForSingleObject(ev, 25);
         bool shut = false;
@@ -420,17 +423,22 @@ void playFullTrack(const MfRuntime& mf, Track track, uint64_t seq) {
         if (shut) break;
         const bool keep = shouldContinue();
         bool anyQueued = false;
+        bool madeProgress = false;
         for (int i = 0; i < NB; ++i) {
             if (queued[i] && (hdr[i].dwFlags & WHDR_DONE)) {
                 waveOutUnprepareHeader(wo, &hdr[i], sizeof(WAVEHDR));
                 queued[i] = false;
+                madeProgress = true;
             }
             if (!queued[i] && !draining) {
-                if (!submit(i, keep)) draining = true;
+                if (submit(i, keep)) madeProgress = true;
+                else draining = true;
             }
             if (queued[i]) anyQueued = true;
         }
+        if (madeProgress) lastProgress = GetTickCount64();
         if (!anyQueued && draining) break;
+        if (anyQueued && (GetTickCount64() - lastProgress > 1500ULL)) break; // disconnected / stalled waveOut guard
     }
 
     waveOutReset(wo);
@@ -527,38 +535,45 @@ void playUfoFlyby(const Clip& clip, uint64_t curFlight, float initPan) {
         rPan = gInitialPan;
     };
 
+    bool ioError = false;
     for (int i = 0; i < NB; ++i) {
         bool shut = false, act = false, rst = false;
         float tPan = 1.f, tGain = 0.f, rPan = 1.f;
         snapshot(shut, act, rst, tPan, tGain, rPan);
         if (shut) { draining = true; break; }
         if (rst) mx.reset(rPan);
-        if (!submit(i, tPan, tGain, act ? slewNormal : slewFadeOut)) { draining = true; break; }
+        if (!submit(i, tPan, tGain, act ? slewNormal : slewFadeOut)) { draining = true; ioError = true; break; }
     }
 
+    ULONGLONG lastProgress = GetTickCount64();
     for (;;) {
         WaitForSingleObject(ev, 20);
         bool shut = false, act = false, rst = false;
         float tPan = 1.f, tGain = 0.f, rPan = 1.f;
         snapshot(shut, act, rst, tPan, tGain, rPan);
         if (shut) break;
-        if (rst) { mx.reset(rPan); draining = false; }
-        if (act) draining = false;
+        if (rst && !ioError) { mx.reset(rPan); draining = false; }
+        if (act && !ioError) draining = false;
         else if (mx.curGain < 0.0005f) draining = true;
 
         bool anyQueued = false;
+        bool madeProgress = false;
         for (int i = 0; i < NB; ++i) {
             if (queued[i] && (hdr[i].dwFlags & WHDR_DONE)) {
                 waveOutUnprepareHeader(wo, &hdr[i], sizeof(WAVEHDR));
                 queued[i] = false;
+                madeProgress = true;
             }
             if (!queued[i] && !draining) {
-                if (!submit(i, tPan, tGain, act ? slewNormal : slewFadeOut)) draining = true;
+                if (submit(i, tPan, tGain, act ? slewNormal : slewFadeOut)) madeProgress = true;
+                else { draining = true; ioError = true; }
                 if (!act && mx.curGain < 0.0005f) draining = true;
             }
             if (queued[i]) anyQueued = true;
         }
+        if (madeProgress) lastProgress = GetTickCount64();
         if (!anyQueued && draining) break;
+        if (anyQueued && (GetTickCount64() - lastProgress > 1500ULL)) break; // disconnected / stalled waveOut guard
     }
 
     waveOutReset(wo);
@@ -824,6 +839,40 @@ uint64_t initAttemptCount() {
 
 void setLibraryLoaderForTest(LibraryLoaderFn fn) {
     gLibLoader.store(fn, std::memory_order_release);
+}
+
+bool decodeResourceWav(int resId, std::vector<uint8_t>& wavOut) {
+    wavOut.clear();
+    MfRuntime mf;
+    if (!mf.init()) return false;
+    MfStreamReader sr;
+    if (!sr.openResource(mf, resId)) return false;
+    constexpr size_t kMaxFrames = 44100u * 30u; // cap at 30s safety bound
+    std::vector<int16_t> mono;
+    mono.reserve(44100u * 12u);
+    std::vector<int16_t> chunk(4096u * 2u);
+    while (mono.size() < kMaxFrames) {
+        const size_t got = sr.readStereoFrames(chunk.data(), std::min<size_t>(4096u, kMaxFrames - mono.size()));
+        if (got == 0) break;
+        const size_t base = mono.size();
+        mono.resize(base + got);
+        for (size_t i = 0; i < got; ++i) {
+            const int32_t avg = ((int32_t)chunk[i * 2] + (int32_t)chunk[i * 2 + 1]) / 2;
+            mono[base + i] = (int16_t)std::max<int32_t>(-32768, std::min<int32_t>(32767, avg));
+        }
+    }
+    if (mono.empty()) return false;
+    const uint32_t rate = sr.sampleRate;
+    const uint32_t dataBytes = (uint32_t)(mono.size() * sizeof(int16_t));
+    wavOut.resize(44u + dataBytes);
+    auto w32 = [&](size_t o, uint32_t v) { std::memcpy(&wavOut[o], &v, 4); };
+    auto w16 = [&](size_t o, uint16_t v) { std::memcpy(&wavOut[o], &v, 2); };
+    std::memcpy(&wavOut[0], "RIFF", 4); w32(4, 36u + dataBytes);
+    std::memcpy(&wavOut[8], "WAVEfmt ", 8); w32(16, 16u); w16(20, 1u); w16(22, 1u);
+    w32(24, rate); w32(28, rate * 2u); w16(32, 2u); w16(34, 16u);
+    std::memcpy(&wavOut[36], "data", 4); w32(40, dataBytes);
+    std::memcpy(&wavOut[44], mono.data(), dataBytes);
+    return true;
 }
 
 void shutdown() {

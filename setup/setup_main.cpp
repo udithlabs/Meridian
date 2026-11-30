@@ -21,6 +21,7 @@
 #include "../src/gfx.h"
 #include "../src/astro.h"
 #include "../src/moonsprite.h"
+#include "../src/glassfx.h"
 #include "install.h"
 #include "pathcheck.h"
 #include "song.h"
@@ -28,8 +29,8 @@
 using gfx::Color; using gfx::rgb; using gfx::Align;
 using gfx::F_DISPLAY; using gfx::F_LIGHT; using gfx::F_MEDIUM; using gfx::F_SERIF; using gfx::F_SERIF_I; using gfx::F_MONO; using gfx::F_MONO_M;
 
-static const wchar_t* VERSION_W  = L"3.0.0";
-static const wchar_t* CODENAME_W = L"Aurora";
+static const wchar_t* VERSION_W  = L"3.0.5.3";
+static const wchar_t* CODENAME_W = L"Beacon";
 
 // ------------------------------------------------------------------ look
 static const int   W = 860, H = 540;                  // the window, in 96-dpi units (it is scaled for the screen)
@@ -40,11 +41,44 @@ static const Color INK = rgb(0xEAEEFF), INK2 = rgb(0x9FAAD3), INK3 = rgb(0x66719
 static const Color GOLD = rgb(0xF2CC90), GOLD2 = rgb(0xE3A55A), LILAC = rgb(0xB8A4FF), SKY = rgb(0x8FBAFF);
 static const Color LINEC = {0.60f, 0.67f, 0.88f, 0.16f}, PANEL = {1, 1, 1, 0.045f}, DARKINK = rgb(0x1A1330);
 
+class SetupOperation {
+public:
+    SetupOperation() {
+        PWSTR local = nullptr;
+        if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &local))) return;
+        const std::wstring path = std::wstring(local) + L"\\Meridian-setup.lock";
+        CoTaskMemFree(local);
+        // The exclusive open is the lock. Closing it or exiting releases the lock even when a previous run left the file on disk.
+        // Bounded retry handles back-to-back silent uninstall -> reinstall scripts cleanly while the temp uninstaller finishes cleanup.
+        const ULONGLONG deadline = GetTickCount64() + 8000ULL;
+        for (;;) {
+            h_ = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (h_ != INVALID_HANDLE_VALUE) { error_ = ERROR_SUCCESS; break; }
+            error_ = GetLastError();
+            if (error_ != ERROR_SHARING_VIOLATION || GetTickCount64() >= deadline) break;
+            Sleep(80);
+        }
+    }
+    ~SetupOperation() { if (h_ != INVALID_HANDLE_VALUE) CloseHandle(h_); }
+    SetupOperation(const SetupOperation&) = delete;
+    SetupOperation& operator=(const SetupOperation&) = delete;
+    bool acquired() const { return h_ != INVALID_HANDLE_VALUE; }
+    bool busy() const { return error_ == ERROR_SHARING_VIOLATION; }
+    const wchar_t* message() const {
+        return busy() ? L"Another Meridian install or uninstall is in progress."
+                      : L"Windows could not lock your setup files. Check access to Local AppData and retry.";
+    }
+private:
+    HANDLE h_ = INVALID_HANDLE_VALUE;
+    DWORD error_ = ERROR_PATH_NOT_FOUND;
+};
+
 enum class Mode { Install, Uninstall };
 enum class Page { Welcome, Customise, Away, Notes, Working, Done, Error };
 enum Id { I_NONE = 0, I_PRIMARY, I_SECOND, I_BACK, I_LINK_NOTES, I_CHANGE, I_T_START, I_T_DESK, I_T_RUN, I_T_SAVER, I_T_GTA, I_T_HAL,
           I_T_DELSET, I_T_LAUNCH, I_MINUS, I_PLUS, I_CHIP0, I_CHIP1, I_CHIP2, I_CHIP3, I_UNINSTALL, I_LINK_CUSTOM,
-          I_T_SLEEP, I_MINUS2, I_PLUS2, I_CHIP4, I_CHIP5, I_CHIP6, I_CHIP7, I_SONG, I_MUTE, I_COUNT };
+          I_T_SLEEP, I_MINUS2, I_PLUS2, I_CHIP4, I_CHIP5, I_CHIP6, I_CHIP7, I_SONG, I_MUTE, I_CLEANUP_OLD, I_COUNT };
 static bool isStepper(int id) { return id == I_MINUS || id == I_PLUS || id == I_MINUS2 || id == I_PLUS2; }
 static bool inSleepGroup(int id) { return id == I_T_SLEEP || id == I_MINUS2 || id == I_PLUS2 || (id >= I_CHIP4 && id <= I_CHIP7); }
 
@@ -58,17 +92,7 @@ struct Star { float x, y, r, phase, speed; };
 struct NoteSection { std::wstring title; std::vector<std::wstring> bullets; };
 
 static float easeOut(float t) { t = gfx::clamp01(t); return 1 - (1 - t) * (1 - t) * (1 - t); }
-static float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 static double nowSec() { LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c); return (double)c.QuadPart / (double)f.QuadPart; }
-
-// How far the bar is allowed to be after u (0 to 1) of its time: it speeds up, lingers a little, then runs on to the end.
-static double paceCurve(double u) {
-    static const double K[][2] = {{0, 0}, {0.07, 0.05}, {0.20, 0.19}, {0.33, 0.32}, {0.41, 0.35}, {0.58, 0.63}, {0.69, 0.69}, {0.72, 0.74}, {0.86, 0.93}, {0.95, 0.97}, {1, 1}};
-    const int n = (int)(sizeof(K) / sizeof(K[0]));
-    if (u <= 0) return 0; if (u >= 1) return 1;
-    for (int i = 1; i < n; ++i) if (u <= K[i][0]) { double f = (u - K[i - 1][0]) / (K[i][0] - K[i - 1][0]); return K[i - 1][1] + f * (K[i][1] - K[i - 1][1]); }
-    return 1;
-}
 
 struct App {
     gfx::Gfx g;
@@ -84,6 +108,12 @@ struct App {
     bool deleteSettings = false, launchAfter = true;
     bool fromTemp = false;                       // the uninstaller runs from a copy in %TEMP% so that it can delete its own folder
     bool uninstallFromSetup = false;             // the Uninstall button on the Update page was pressed: Cancel goes back to that page
+    bool cleaningOldFolder = false;              // removing a leftover old install folder (active install & settings stay untouched)
+    bool cleanupFromDone = false;                // entered old-folder cleanup via Done page's Clean up old folder button
+    bool startMenuOk = false;                    // actual applied Start Menu shortcut state from last install
+    inst::UninstallResult lastUninstRes;
+    std::wstring savedDonePendingOldDir;         // preserved so Cancel from old-folder cleanup returns to Done intact
+    std::vector<std::wstring> savedDoneSummary, savedDoneFullNotes;
 
     // person and sky
     std::wstring userName, greeting;
@@ -93,18 +123,20 @@ struct App {
     // work in progress
     CRITICAL_SECTION cs;
     double progTarget = 0, progShown = 0;
+    double workStart = 0, workDoneAt = 0;                     // graceful musical pacing for GUI wizard (silent /S never waits)
     std::vector<std::pair<double, std::wstring>> progLog;     // what the real work said, and how far along it was when it said it (the words follow the bar, not the work)
-    double workStart = 0, paceSec = 9;                          // the bar takes paceSec seconds (8 to 10) however fast the work really is
     bool songOpen = false; float songK = 0, toastT = 0; std::wstring toast;    // the hidden song panel, and the little note after pressing M
     bool workDone = false, errRunning = false; std::wstring errMsg;
     std::vector<std::wstring> warnMsgs;
-    HANDLE worker = nullptr; double doneAt = 0;
+    inst::InstallResult lastInstallRes;
+    HANDLE worker = nullptr;
     bool failedOnce = false;
 
     // interaction
     std::vector<Hit> hits;
     int hover = 0, down = 0, focus = 0;
     float hov[I_COUNT] = {0}, tog[I_COUNT] = {0}, stepAnim = 0, stepAnim2 = 0;
+    glassfx::Engine glass;                       // Liquid Glass springs, gliding droplet toggles, specular sheen & click ripples
     float tlF = -1, tlEnd = 0;                   // the little timeline on the Away page (where Meridian turns on; whether it ends in sleep)
     Rect stepArea1{0, 0, 0, 0}, stepArea2{0, 0, 0, 0};
     float mx = -1, my = -1;
@@ -113,12 +145,109 @@ struct App {
     std::vector<Star> stars;
     gfx::Bitmap noBmp;
 
-    // notes page
+    // notes page (smooth wheel, draggable Liquid Glass slider, middle-mouse scroll)
     std::vector<NoteSection> notes;
     float scrollTarget = 0, scrollShown = 0, scrollMax = 0, notesH = 0;
     struct NItem { int kind; float y; std::wstring text; std::vector<std::wstring> lines; };   // kind 0 heading, 1 bullet
     std::vector<NItem> nitems; float nlayoutW = 0;
-    Rect notesView{0, 0, 0, 0};
+    Rect notesView{0, 0, 0, 0}, notesBar{0, 0, 0, 0};
+    float notesThumbY = 0, notesThumbH = 0;
+    bool notesScrollDrag = false;
+    float notesScrollDragOff = 0;
+    bool midScrollActive = false, midScrollHold = false, midScrollMoved = false;
+    float midScrollOriginX = 0, midScrollOriginY = 0;
+    // completion page scrollable notices box (F13) & direct old-folder cleanup target (F02)
+    std::wstring pendingOldDir;
+    float doneScrollTarget = 0, doneScrollShown = 0, doneScrollMax = 0;
+    Rect doneNotesView{0, 0, 0, 0}, doneNotesBar{0, 0, 0, 0};
+    float doneThumbY = 0, doneThumbH = 0;
+    bool doneScrollDrag = false;
+    float doneScrollDragOff = 0;
+    // error page scrollable details box (R14)
+    float errScrollTarget = 0, errScrollShown = 0, errScrollMax = 0;
+    Rect errView{0, 0, 0, 0}, errBar{0, 0, 0, 0};
+    float errThumbY = 0, errThumbH = 0;
+    bool errScrollDrag = false;
+    float errScrollDragOff = 0;
+    void stopNotesScrollModes() { notesScrollDrag = false; doneScrollDrag = false; errScrollDrag = false; midScrollActive = false; midScrollHold = false; midScrollMoved = false; }
+
+    // Path- and token-aware wrapper that breaks on spaces, directory separators ('\\', '/'), and UTF-16 codepoints
+    // when a single component still exceeds `maxW` (F12, F13). Every returned row satisfies textWidth(row) <= maxW.
+    std::vector<std::wstring> wrapTextSafe(gfx::FontId f, float size, const std::wstring& s, float maxW) {
+        std::vector<std::wstring> out;
+        auto pushOversized = [&](const std::wstring& tok) {
+            std::wstring cur;
+            for (size_t i = 0; i < tok.size();) {
+                size_t step = 1;
+                if (tok[i] >= 0xD800 && tok[i] <= 0xDBFF && i + 1 < tok.size() && tok[i + 1] >= 0xDC00 && tok[i + 1] <= 0xDFFF) step = 2;
+                std::wstring next = cur + tok.substr(i, step);
+                if (!cur.empty() && g.textWidth(f, size, next) > maxW) {
+                    out.push_back(cur);
+                    cur = tok.substr(i, step);
+                } else {
+                    cur = std::move(next);
+                }
+                i += step;
+            }
+            if (!cur.empty()) out.push_back(cur);
+        };
+        // Split into natural segments delimited by newlines, spaces, or path separators (keeping separators attached cleanly).
+        size_t pos = 0;
+        while (pos < s.size()) {
+            size_t nl = s.find(L'\n', pos);
+            std::wstring para = (nl == std::wstring::npos) ? s.substr(pos) : s.substr(pos, nl - pos);
+            pos = (nl == std::wstring::npos) ? s.size() : (nl + 1);
+            if (!para.empty() && para.back() == L'\r') para.pop_back();
+            if (para.empty()) { out.push_back(L""); continue; }
+
+            std::vector<std::wstring> segs;
+            std::wstring seg;
+            for (size_t i = 0; i < para.size(); ++i) {
+                wchar_t ch = para[i];
+                seg.push_back(ch);
+                if (ch == L' ' || ch == L'\\' || ch == L'/') {
+                    segs.push_back(seg);
+                    seg.clear();
+                }
+            }
+            if (!seg.empty()) segs.push_back(seg);
+
+            std::wstring line;
+            for (const auto& tk : segs) {
+                if (line.empty()) {
+                    std::wstring trimmed = tk;
+                    while (!trimmed.empty() && trimmed.front() == L' ') trimmed.erase(0, 1);
+                    std::wstring meas = trimmed;
+                    while (!meas.empty() && meas.back() == L' ') meas.pop_back();
+                    if (meas.empty()) continue;
+                    if (g.textWidth(f, size, meas) <= maxW) { line = trimmed; }
+                    else { pushOversized(meas); }
+                    continue;
+                }
+                std::wstring cand = line + tk;
+                std::wstring candTrim = cand;
+                while (!candTrim.empty() && candTrim.back() == L' ') candTrim.pop_back();
+                if (g.textWidth(f, size, candTrim) <= maxW) {
+                    line = cand;
+                } else {
+                    while (!line.empty() && line.back() == L' ') line.pop_back();
+                    if (!line.empty()) out.push_back(line);
+                    line.clear();
+                    std::wstring trimmed = tk;
+                    while (!trimmed.empty() && trimmed.front() == L' ') trimmed.erase(0, 1);
+                    std::wstring meas = trimmed;
+                    while (!meas.empty() && meas.back() == L' ') meas.pop_back();
+                    if (meas.empty()) continue;
+                    if (g.textWidth(f, size, meas) <= maxW) line = trimmed;
+                    else pushOversized(meas);
+                }
+            }
+            while (!line.empty() && line.back() == L' ') line.pop_back();
+            if (!line.empty()) out.push_back(line);
+        }
+        if (out.empty()) out.push_back(L"");
+        return out;
+    }
 
     App() { InitializeCriticalSection(&cs); }
     ~App() { DeleteCriticalSection(&cs); }
@@ -206,51 +335,119 @@ struct App {
         g.fillCircle(s.x, s.y, s.r, gfx::withA(rgb(0xDDE6FF), a * 0.55f));
     }
 
-    void button(int id, const std::wstring& label, Rect r, bool primary) {
-        bool hv = hotspot(id, r); float h = hov[id]; bool dn = down == id;
-        float cy = r.y + r.h / 2;
-        if (primary) {
-            Color c = gfx::lerp(GOLD2, GOLD, 0.55f + 0.45f * h);
-            if (h > 0.01f) g.glow(r.x + r.w / 2, cy, r.w * 0.75f, GOLD, 0.30f * h * alpha);
-            g.fillRoundRect(r.x, r.y + (dn ? 1.f : 0.f), r.w, r.h, 12, C(c));
-            T(F_MEDIUM, 14.5f, r.x + r.w / 2, cy + g.capHeight(F_MEDIUM, 14.5f) / 2 + (dn ? 1.f : 0.f), label, DARKINK, Align::Center, 0.02f);
-        } else {
-            g.fillRoundRect(r.x, r.y, r.w, r.h, 12, C({1, 1, 1, 0.04f + 0.07f * h}));
-            g.strokeRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1, r.h - 1, 12, C({0.7f, 0.76f, 0.95f, 0.22f + 0.2f * h}), 1.f);
-            T(F_MEDIUM, 14.5f, r.x + r.w / 2, cy + g.capHeight(F_MEDIUM, 14.5f) / 2, label, INK, Align::Center, 0.02f);
+    // Modern flat frosted Liquid Glass physics overlay (matches Meridian's drawGlassEffects 1-to-1:
+    // completely clean flat surface at rest; cursor-tracking radial sheen, subtle Fresnel catch,
+    // reactive border rim, and dual-ring expanding caustic ripple on hover / press / click).
+    void drawSetupGlass(uint64_t key, const glassfx::Pose& gp, bool active) {
+        if (gp.w < 4.f || gp.h < 4.f) return;
+        const bool needClip = gp.sheenA > 0.01f || gp.hasRipple;
+        if (needClip) {
+            g.pushRoundRectClip(gp.x, gp.y, gp.w, gp.h, gp.r);
+            if (gp.sheenA > 0.01f) {
+                const bool overCtl = mx >= gp.x - 24.f && mx <= gp.x + gp.w + 24.f && my >= gp.y - 24.f && my <= gp.y + gp.h + 24.f;
+                const float sx = overCtl ? std::max(gp.x + 4.f, std::min(gp.x + gp.w - 4.f, mx)) : (gp.x + gp.w * 0.5f);
+                const float sy = overCtl ? std::max(gp.y + 2.f, std::min(gp.y + gp.h - 2.f, my)) : (gp.y + gp.h * 0.35f);
+                const Color sheenCol = active ? gfx::lerp(Color{1, 1, 1, 1}, GOLD, 0.32f) : gfx::lerp(INK, GOLD, 0.24f);
+                const bool smallCtl = gp.w <= 48.f && gp.h <= 48.f;
+                const float rx = smallCtl ? std::max(gp.w * 0.62f, 16.f) : std::max(gp.w * 0.56f, 42.f);
+                const float ry = smallCtl ? std::max(gp.h * 0.62f, 14.f) : std::max(gp.h * 0.90f, 26.f);
+                const float inten = (smallCtl ? 0.26f : (active ? 0.20f : 0.18f)) * gp.sheenA * alpha;
+                g.glowEllipse(sx, sy, rx, ry, sheenCol, inten);
+                const float topI = (smallCtl ? 0.18f : 0.11f) * gfx::clamp01(gp.sheenA * 0.68f + gp.bounceEnergy * 0.55f) * alpha;
+                if (topI > 0.006f) {
+                    g.glowEllipse(gp.x + gp.w * 0.5f, gp.y + 1.f, gp.w * 0.46f, std::max(5.f, gp.h * 0.36f), sheenCol, topI);
+                }
+            }
+            if (gp.hasRipple) {
+                static std::vector<glassfx::RippleDraw> rips;
+                glass.collectRipples(key, gp.x, gp.y, gp.w, gp.h, 1.f, rips);
+                const Color waveCol = active ? gfx::lerp(Color{1, 1, 1, 1}, GOLD, 0.45f) : gfx::lerp(INK, GOLD, 0.40f);
+                for (const auto& rd : rips) {
+                    const float ra = rd.alpha * alpha;
+                    g.glow(rd.cx, rd.cy, rd.radius * 1.18f, waveCol, (active ? 0.30f : 0.25f) * ra);
+                    g.strokeCircle(rd.cx, rd.cy, rd.radius, gfx::withA(waveCol, (active ? 0.58f : 0.52f) * ra), rd.ringWidth);
+                    if (rd.secondaryAlpha > 0.01f) {
+                        g.strokeCircle(rd.cx, rd.cy, rd.secondaryRadius, gfx::withA(GOLD, 0.42f * rd.secondaryAlpha * alpha), std::max(1.1f, rd.ringWidth * 0.78f));
+                    }
+                }
+            }
+            g.popRoundRectClip();
         }
-        (void)hv;
-        if (focus == id) g.strokeRoundRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6, 14, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+        if (gp.rimBoost > 0.02f) {
+            const Color rimCol = active
+                ? gfx::withA(gfx::lerp(INK, GOLD, 0.45f), 0.46f * gp.rimBoost * alpha)
+                : gfx::withA(gfx::lerp(INK, GOLD, 0.35f), 0.46f * gp.rimBoost * alpha);
+            g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, std::max(1.f, gp.w - 1.f), std::max(1.f, gp.h - 1.f), std::max(0.5f, gp.r - 0.5f), rimCol, 1.f + 0.30f * gp.rimBoost);
+        }
     }
 
-    // a row with a title, a line of explanation and a switch
+    // Modern flat frosted capsule button (matches Meridian Focus Studio & Settings)
+    void button(int id, const std::wstring& label, Rect r, bool primary) {
+        const bool hv = hotspot(id, r);
+        const uint64_t gkey = (uint64_t)id + 100ULL;
+        const glassfx::Pose gp = glass.pose(gkey, r.x, r.y, r.w, r.h, r.h * 0.5f, 1.f, hv, false);
+        const float cy = gp.y + gp.h * 0.5f;
+        if (primary) {
+            const Color bg = gfx::lerp(GOLD, gfx::lerp(GOLD, Color{1, 1, 1, 1}, 0.12f), gp.hoverT);
+            g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C(bg));
+            drawSetupGlass(gkey, gp, true);
+            T(F_MEDIUM, 14.f, gp.x + gp.w * 0.5f, cy + g.capHeight(F_MEDIUM, 14.f) * 0.5f, label, DARKINK, Align::Center, 0.04f);
+        } else {
+            const Color bg = gfx::lerp(PANEL, Color{1, 1, 1, 0.11f}, gp.hoverT);
+            g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C(bg));
+            g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, std::max(1.f, gp.w - 1.f), std::max(1.f, gp.h - 1.f), std::max(0.5f, gp.r - 0.5f), C(LINEC), 1.f);
+            drawSetupGlass(gkey, gp, false);
+            T(F_MEDIUM, 14.f, gp.x + gp.w * 0.5f, cy + g.capHeight(F_MEDIUM, 14.f) * 0.5f, label, gfx::lerp(INK2, INK, 0.45f + 0.55f * gp.hoverT), Align::Center, 0.04f);
+        }
+        if (focus == id) g.strokeRoundRect(gp.x - 3, gp.y - 3, gp.w + 6, gp.h + 6, gp.r + 3, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+    }
+
+    // a row with a title, a line of explanation and a clean flat frosted droplet switch
     void toggleRow(int id, float y, const wchar_t* title, const wchar_t* desc, bool on, float dt, bool enabled = true) {
+        (void)dt;
         Rect r{RX, y, RW, 38};
-        const float keepAlpha = alpha; if (!enabled) alpha = keepAlpha * 0.42f;           // a row that cannot be used yet is dimmed and has no hot area
-        if (enabled) hotspot(id, r);
-        float h = enabled ? hov[id] : 0.f;
-        animTo(tog[id], on ? 1.f : 0.f, dt, 12.f);
-        if (h > 0.01f) g.fillRoundRect(r.x - 8, r.y, r.w + 16, r.h, 10, C({1, 1, 1, 0.035f * h}));
-        T(F_MEDIUM, 14.f, r.x, y + 16.5f, title, INK);
-        T(F_LIGHT, 11.5f, r.x, y + 31.5f, g.ellipsize(F_LIGHT, 11.5f, desc, RW - 56), INK3);
-        float tx = r.x + r.w - 40, ty = y + 9;
-        float k = tog[id];
-        g.fillRoundRect(tx, ty, 38, 20, 10, C(gfx::lerp({1, 1, 1, 0.12f}, gfx::withA(GOLD2, 0.95f), k)));
-        g.fillCircle(tx + lerpf(10, 28, k), ty + 10, 7.5f, C(gfx::lerp(rgb(0xB9C2E6), DARKINK, k * 0.85f)));
-        g.line(r.x, y + 38, r.x + r.w, y + 38, C({0.6f, 0.67f, 0.88f, 0.09f}), 1.f, false);
-        if (focus == id) g.strokeRoundRect(r.x - 8, r.y, r.w + 16, r.h, 10, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+        const float keepAlpha = alpha; if (!enabled) alpha = keepAlpha * 0.42f;
+        const bool hv = enabled ? hotspot(id, r) : false;
+        const uint64_t gkey = (uint64_t)id + 100ULL;
+        const float tx = r.x + r.w - 42.f, ty = y + 8.f;
+        const glassfx::Pose gp = enabled ? glass.pose(gkey, tx, ty, 42.f, 22.f, 11.f, 1.f, hv, false) : glassfx::Pose{tx, ty, 42.f, 22.f, 11.f, 0, 0, 0, 0, 0, false};
+        const glassfx::TogglePose tp = glass.stepToggle(gkey, on);
+        if (enabled && gp.hoverT > 0.01f) g.fillRoundRect(r.x - 8, r.y, r.w + 16, r.h, 12, C({1, 1, 1, 0.045f * gp.hoverT}));
+        T(F_MEDIUM, 13.8f, r.x, y + 16.f, g.ellipsize(F_MEDIUM, 13.8f, title, RW - 58.f), INK);
+        T(F_LIGHT, 11.5f, r.x, y + 31.5f, g.ellipsize(F_LIGHT, 11.5f, desc, RW - 58.f), INK3);
+        const Color trackC = gfx::lerp({1, 1, 1, 0.12f + 0.05f * gp.hoverT}, GOLD, tp.pos);
+        g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C(trackC));
+        if (tp.pos < 0.99f) g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, gp.w - 1.f, gp.h - 1.f, gp.r, C(gfx::mulA(LINEC, 1.f - tp.pos)), 1.f);
+        drawSetupGlass(gkey, gp, tp.pos > 0.5f);
+        // Gliding elastic droplet knob (identical to Meridian Settings drawSwitch)
+        const float rBase = std::max(4.f, gp.h * 0.5f - 2.5f);
+        const float travel = std::max(0.f, gp.w - gp.h);
+        const float kcx = gp.x + gp.h * 0.5f + travel * tp.pos;
+        const float kcy = gp.y + gp.h * 0.5f;
+        const float kw = std::min(gp.w - 5.f, 2.f * rBase + 5.5f * tp.stretch + 1.5f * gp.holdT);
+        const float kh = std::max(6.f, 2.f * rBase - 1.4f * tp.stretch);
+        const float kx = std::max(gp.x + 2.5f, std::min(gp.x + gp.w - 2.5f - kw, kcx - kw * 0.5f));
+        const float ky = kcy - kh * 0.5f;
+        g.fillRoundRect(kx, ky, kw, kh, kh * 0.5f, C(gfx::lerp(gfx::lerp(INK2, INK, gp.hoverT), DARKINK, tp.pos)));
+        g.line(r.x, y + 38, r.x + r.w, y + 38, C({0.6f, 0.67f, 0.88f, 0.08f}), 1.f, false);
+        if (focus == id) g.strokeRoundRect(r.x - 8, r.y, r.w + 16, r.h, 12, C(gfx::withA(LILAC, 0.9f)), 1.6f);
         alpha = keepAlpha;
     }
     void chip(int id, Rect r, const std::wstring& label, bool on, float dt) {
-        hotspot(id, r); float h = hov[id]; animTo(tog[id], on ? 1.f : 0.f, dt, 12.f);
-        float k = tog[id];
-        g.fillRoundRect(r.x, r.y, r.w, r.h, r.h / 2, C(gfx::lerp({1, 1, 1, 0.04f + 0.05f * h}, gfx::withA(GOLD, 0.16f), k)));
-        g.strokeRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1, r.h - 1, r.h / 2, C(gfx::lerp({0.7f, 0.76f, 0.95f, 0.22f}, gfx::withA(GOLD, 0.8f), k)), 1.f);
-        float cx = r.x + 15, cy = r.y + r.h / 2;
-        g.strokeCircle(cx, cy, 5.5f, C(gfx::lerp(gfx::withA(INK3, 0.9f), GOLD, k)), 1.3f);
-        if (k > 0.01f) g.fillCircle(cx, cy, 3.1f * k, C(GOLD));
-        T(F_MEDIUM, 12.5f, r.x + 28, cy + g.capHeight(F_MEDIUM, 12.5f) / 2, label, gfx::lerp(INK2, INK, k));
-        if (focus == id) g.strokeRoundRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6, r.h / 2 + 3, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+        (void)dt;
+        const bool hv = hotspot(id, r);
+        const uint64_t gkey = (uint64_t)id + 100ULL;
+        const glassfx::Pose gp = glass.pose(gkey, r.x, r.y, r.w, r.h, r.h * 0.5f, 1.f, hv, false);
+        const glassfx::TogglePose tp = glass.stepToggle(gkey, on);
+        const float k = tp.pos;
+        g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C(gfx::lerp(gfx::lerp(PANEL, {1, 1, 1, 0.11f}, gp.hoverT), gfx::withA(GOLD, 0.18f + 0.05f * gp.hoverT), k)));
+        g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, gp.w - 1, gp.h - 1, gp.r, C(gfx::lerp(LINEC, gfx::withA(GOLD, 0.72f), k)), 1.f);
+        drawSetupGlass(gkey, gp, k > 0.5f);
+        const float cx = gp.x + 15.f, cy = gp.y + gp.h * 0.5f;
+        g.strokeCircle(cx, cy, 5.5f, C(gfx::lerp(gfx::withA(INK3, 0.85f), GOLD, k)), 1.3f);
+        if (k > 0.01f) g.fillCircle(cx, cy, 3.0f * k, C(GOLD));
+        T(F_MEDIUM, 12.5f, gp.x + 28.f, cy + g.capHeight(F_MEDIUM, 12.5f) * 0.5f, label, gfx::lerp(INK2, INK, std::max(k, gp.hoverT * 0.65f)));
+        if (focus == id) g.strokeRoundRect(gp.x - 3, gp.y - 3, gp.w + 6, gp.h + 6, gp.r + 3, C(gfx::withA(LILAC, 0.9f)), 1.6f);
     }
     void checkMark(float x, float y, const Color& c) {            // a small tick, centred on (x, y)
         g.polyline({{x - 4.5f, y + 0.5f}, {x - 1.2f, y + 3.8f}, {x + 5, y - 3.6f}}, false, C(c), 1.9f);
@@ -284,7 +481,7 @@ struct App {
         } else if (mode == Mode::Uninstall && (working || finished)) {
             double q = finished ? 1.0 : p;
             pa = 180 * q; limb = 90; elong = 180 + 180 * q; illum = (1 + std::cos(pa * 3.14159265 / 180)) / 2;
-            label = finished ? L"UNTIL NEXT TIME" : L"THE MOON IS SETTING";
+            label = finished ? (cleaningOldFolder ? L"CLEANED UP" : L"UNTIL NEXT TIME") : L"THE MOON IS SETTING";
         }
         ensureMoon(pa, limb);
         // the dial: sixty ticks, a progress ring and a small planet going round
@@ -318,7 +515,9 @@ struct App {
 
         g.line(32, 452, LPW - 32, 452, {0.7f, 0.76f, 1.f, 0.14f}, 1.f, false);
         T(F_SERIF, 38.f, 30, 488, L"Sonnet", INK);
-        T(F_MONO_M, 10.f, 32, 510, std::wstring(L"EDITION  ·  ") + VERSION_W + L"  ·  AURORA", GOLD, Align::Left, 0.14f);
+        std::wstring cnUp = CODENAME_W;
+        for (wchar_t& ch : cnUp) ch = (wchar_t)towupper(ch);
+        T(F_MONO_M, 10.f, 32, 510, g.ellipsize(F_MONO_M, 10.f, std::wstring(L"EDITION  \xB7  ") + VERSION_W + L"  \xB7  " + cnUp, LPW - 56.f, 0.10f), GOLD, Align::Left, 0.10f);
     }
 
     // ---------------------------------------------------------------- the song's hidden corner
@@ -339,14 +538,17 @@ struct App {
         const float save = alpha; alpha = save * songK;
         const bool mt = song::muted();
         const Rect chipR{cx - 24 - 78, cy - 12, 78, 24};
-        if (songK > 0.9f) hotspot(I_MUTE, chipR);
-        const float mh = hov[I_MUTE]; animTo(tog[I_MUTE], mt ? 1.f : 0.f, dt, 12.f); const float k = tog[I_MUTE];
-        g.fillRoundRect(chipR.x, chipR.y, chipR.w, chipR.h, 12, C(gfx::lerp({1, 1, 1, 0.04f + 0.05f * mh}, gfx::withA(GOLD, 0.16f), k)));
-        g.strokeRoundRect(chipR.x + 0.5f, chipR.y + 0.5f, chipR.w - 1, chipR.h - 1, 12, C(gfx::lerp({0.7f, 0.76f, 0.95f, 0.22f}, gfx::withA(GOLD, 0.8f), k)), 1.f);
-        T(F_MEDIUM, 11.5f, chipR.x + chipR.w / 2, cy + 4.f, mt ? L"UNMUTE" : L"MUTE", gfx::lerp(INK2, GOLD, k), Align::Center, 0.1f);
-        if (focus == I_MUTE) g.strokeRoundRect(chipR.x - 3, chipR.y - 3, chipR.w + 6, chipR.h + 6, 15, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+        const bool mhv = songK > 0.9f ? hotspot(I_MUTE, chipR) : false;
+        const uint64_t mgk = (uint64_t)I_MUTE + 100ULL;
+        const glassfx::Pose mgp = glass.pose(mgk, chipR.x, chipR.y, chipR.w, chipR.h, 12.f, 1.f, mhv, false);
+        const glassfx::TogglePose mtp = glass.stepToggle(mgk, mt); const float k = mtp.pos;
+        g.fillRoundRect(mgp.x, mgp.y, mgp.w, mgp.h, mgp.r, C(gfx::lerp({1, 1, 1, 0.05f + 0.06f * mgp.hoverT}, gfx::withA(GOLD, 0.18f), k)));
+        g.strokeRoundRect(mgp.x + 0.5f, mgp.y + 0.5f, mgp.w - 1, mgp.h - 1, mgp.r, C(gfx::lerp({0.7f, 0.76f, 0.95f, 0.24f}, gfx::withA(GOLD, 0.85f), k)), 1.f);
+        drawSetupGlass(mgk, mgp, false);
+        T(F_MEDIUM, 11.5f, mgp.x + mgp.w * 0.5f, mgp.y + mgp.h * 0.5f + 4.f, mt ? L"UNMUTE" : L"MUTE", gfx::lerp(INK2, GOLD, k), Align::Center, 0.1f);
+        if (focus == I_MUTE) g.strokeRoundRect(mgp.x - 3, mgp.y - 3, mgp.w + 6, mgp.h + 6, 15, C(gfx::withA(LILAC, 0.9f)), 1.6f);
         std::wstring who = song::title() + L"  \x00B7  " + song::artist(); for (auto& ch : who) ch = (wchar_t)towupper(ch);
-        T(F_MONO, 10.5f, chipR.x - 14, cy + 3.8f, g.ellipsize(F_MONO, 10.5f, who, chipR.x - 14 - (RX + 130)), INK2, Align::Right, 0.12f);
+        T(F_MONO, 10.5f, chipR.x - 14, cy + 3.8f, g.ellipsize(F_MONO, 10.5f, who, chipR.x - 14 - (RX + 130), 0.12f), INK2, Align::Right, 0.12f);
         alpha = save;
     }
     // "SOUND OFF" / "SOUND ON" for a moment after pressing M while the song plays
@@ -362,7 +564,10 @@ struct App {
     // ---------------------------------------------------------------- pages
     void go(Page p) {
         prevPage = page; page = p; pageT = 0; hits.clear(); hover = down = focus = 0; songOpen = false;
+        stopNotesScrollModes();
+        glass.cancelHold();
         if (p == Page::Notes) scrollTarget = scrollShown = 0;
+        if (p == Page::Error) { errScrollTarget = errScrollShown = errScrollMax = 0; }
     }
     void buttonsRow(const wchar_t* secondLabel, int secondId, const wchar_t* primLabel) {
         const float y = 476, h = 44;
@@ -370,83 +575,144 @@ struct App {
         if (secondLabel) button(secondId, secondLabel, {RX + RW - 150 - 12 - 124, y, 124, h}, false);
     }
 
-    // a small text link with an arrow (What's new, Customise); `top` is the top of its 26 px high hot area
+    // a small text link with a Liquid Glass hover pill & arrow (What's new, Customise)
     void linkRow(int id, const wchar_t* label, float top) {
-        Rect lr{RX, top, 120, 26}; hotspot(id, lr); float h = hov[id];
-        Color lc = gfx::lerp(INK2, GOLD, h); float tw = g.textWidth(F_MEDIUM, 13.f, label), ax = RX + tw + 10 + 3 * h, base = top + 18;
+        const float tw = g.textWidth(F_MEDIUM, 13.f, label);
+        Rect lr{RX - 8.f, top, tw + 42.f, 26.f};
+        const bool hv = hotspot(id, lr);
+        const uint64_t gkey = (uint64_t)id + 100ULL;
+        const glassfx::Pose gp = glass.pose(gkey, lr.x, lr.y, lr.w, lr.h, 13.f, 1.f, hv, false);
+        if (gp.hoverT > 0.01f || gp.hasRipple) {
+            g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C({1, 1, 1, 0.06f * gp.hoverT}));
+            g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, gp.w - 1.f, gp.h - 1.f, gp.r, C(gfx::withA(GOLD, 0.38f * gp.hoverT)), 1.f);
+            drawSetupGlass(gkey, gp, false);
+        }
+        Color lc = gfx::lerp(INK2, GOLD, gp.hoverT);
+        const float ax = RX + tw + 10.f + 3.f * gp.hoverT, base = gp.y + 17.5f;
         T(F_MEDIUM, 13.f, RX, base, label, lc);
         g.line(ax, base - 4.5f, ax + 12, base - 4.5f, C(lc), 1.4f); g.polyline({{ax + 8, base - 8.5f}, {ax + 12, base - 4.5f}, {ax + 8, base - 0.5f}}, false, C(lc), 1.4f);
-        if (focus == id) g.strokeRoundRect(lr.x - 4, lr.y, lr.w + 4, lr.h, 8, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+        if (focus == id) g.strokeRoundRect(gp.x - 2, gp.y - 2, gp.w + 4, gp.h + 4, 15, C(gfx::withA(LILAC, 0.9f)), 1.6f);
     }
     // The Uninstall button: the same thing as Settings > Apps > Uninstall, with the same "Remove Meridian?" page.
     void beginUninstall() {
         if (!ex.found) return;
         // Opened as <install folder>\uninstall.exe: that file cannot delete itself while it runs, so a copy in %TEMP% takes over (as for Settings > Apps).
-        if (inst::pathsEqual(inst::parentDir(selfPath()), ex.dir) && startTempUninstaller(selfPath(), ex.dir, false, false)) { DestroyWindow(hwnd); return; }
-        mode = Mode::Uninstall; targetDir = ex.dir; deleteSettings = false; uninstallFromSetup = true;
+        if (inst::sameInstallDir(inst::parentDir(selfPath()), ex.dir) && startTempUninstaller(selfPath(), ex.dir, false, false)) { DestroyWindow(hwnd); return; }
+        mode = Mode::Uninstall; targetDir = ex.dir; deleteSettings = false; uninstallFromSetup = true; cleaningOldFolder = false; cleanupFromDone = false;
         SetWindowTextW(hwnd, L"Uninstall Meridian");
         go(Page::Welcome);
     }
-    void cancelUninstall() {                                         // back to the Update page
-        mode = Mode::Install; uninstallFromSetup = false; deleteSettings = false;
+    void cancelUninstall() {
+        mode = Mode::Install; deleteSettings = false;
         SetWindowTextW(hwnd, L"Meridian Setup  \xB7  Sonnet Edition");
+        if (cleanupFromDone) {
+            cleanupFromDone = false;
+            cleaningOldFolder = false;
+            pendingOldDir = savedDonePendingOldDir;
+            summary = savedDoneSummary;
+            fullNotes = savedDoneFullNotes;
+            go(Page::Done);
+            return;
+        }
+        uninstallFromSetup = false;
+        cleaningOldFolder = false;
         go(Page::Welcome);
     }
 
     void pageWelcome(float dt) {
         if (mode == Mode::Uninstall) {
-            eyebrow(L"UNINSTALL");
-            T(F_SERIF, 54.f, RX, 128, L"Remove", INK);
-            T(F_SERIF_I, 54.f, RX, 190, L"Meridian?", GOLD);
-            paragraph(F_LIGHT, 15.5f, RX, 238, RW, 25, L"This takes Meridian off your PC: its program files, shortcuts and start-up entry. If you made it your screen saver, your earlier one comes back.", INK2, 5);
-            toggleRow(I_T_DELSET, 352, L"Also delete my settings, places and notes", L"Leave this off to keep them for next time.", deleteSettings, dt);
-            T(F_MONO, 10.f, RX, 449, L"YOUR OWN THEME PACKS ARE NEVER TOUCHED", INK3, Align::Left, 0.10f);
-            buttonsRow(L"Cancel", I_SECOND, L"Uninstall");
+            const bool removingActive = !cleanupFromDone && (!ex.found || inst::sameInstallDir(targetDir, ex.dir));
+            cleaningOldFolder = !removingActive;
+            eyebrow(removingActive ? L"UNINSTALL" : L"CLEAN UP OLD FOLDER");
+            T(F_SERIF, 48.f, RX, 114, removingActive ? L"Remove" : L"Clean up", INK);
+            T(F_SERIF_I, 48.f, RX, 166, removingActive ? L"Meridian?" : L"old files?", GOLD);
+            const wchar_t* leadTxt = removingActive
+                ? L"This takes Meridian off your PC: its program files, shortcuts and start-up entry. If you made it your screen saver, your earlier one comes back."
+                : L"This removes leftover Meridian files from the previous folder below. Your active Meridian installation and settings will not be touched.";
+            float y = paragraph(F_LIGHT, 13.8f, RX, 198, RW, 20, leadTxt, INK2, 3);
+            // Always show the target folder using path-aware wrapping with a bounded box so long paths never collide with toggle/buttons!
+            const float boxY = y + 8.f;
+            float pathFs = 11.f;
+            auto dirLines = wrapTextSafe(F_MONO, pathFs, targetDir, RW - 24.f);
+            if (dirLines.size() > 3) {
+                pathFs = 9.8f;
+                dirLines = wrapTextSafe(F_MONO, pathFs, targetDir, RW - 24.f);
+            }
+            const size_t maxVisibleLines = removingActive ? 4u : 5u;
+            if (dirLines.size() > maxVisibleLines) {
+                std::vector<std::wstring> capped;
+                capped.push_back(dirLines[0]);
+                if (maxVisibleLines >= 4) capped.push_back(dirLines[1]);
+                capped.push_back(L"\x2026");
+                capped.push_back(dirLines.back());
+                dirLines = std::move(capped);
+            }
+            const float pathLH = pathFs < 10.5f ? 14.f : 16.f;
+            const float boxH = std::min(removingActive ? 92.f : 110.f, 26.f + (float)std::max<size_t>(1, dirLines.size()) * pathLH);
+            g.fillRoundRect(RX, boxY, RW, boxH, 10.f, C(PANEL));
+            g.strokeRoundRect(RX + 0.5f, boxY + 0.5f, RW - 1.f, boxH - 1.f, 10.f, C(LINEC), 1.f);
+            T(F_MONO_M, 9.5f, RX + 12.f, boxY + 15.f, L"FOLDER TO REMOVE", GOLD, Align::Left, 0.14f);
+            g.pushClip(RX + 4.f, boxY + 18.f, RW - 8.f, std::max(14.f, boxH - 22.f));
+            float dy = boxY + 31.f;
+            for (const auto& dl : dirLines) { T(F_MONO, pathFs, RX + 12.f, dy, dl, INK); dy += pathLH; }
+            g.popClip();
+            const float ty = boxY + boxH + 14.f;
+            if (removingActive) {
+                toggleRow(I_T_DELSET, ty, L"Also delete my settings, places and notes", L"Leave this off to keep them for next time.", deleteSettings, dt);
+                T(F_MONO, 9.8f, RX, ty + 54.f, L"YOUR OWN THEME PACKS ARE NEVER TOUCHED", INK3, Align::Left, 0.10f);
+            } else {
+                deleteSettings = false;
+                T(F_MONO, 9.8f, RX, ty + 14.f, L"ACTIVE INSTALLATION & SETTINGS ARE UNTOUCHED", INK3, Align::Left, 0.08f);
+                T(F_MONO, 9.8f, RX, ty + 32.f, L"YOUR OWN THEME PACKS ARE NEVER TOUCHED", INK3, Align::Left, 0.10f);
+            }
+            buttonsRow(L"Cancel", I_SECOND, removingActive ? L"Uninstall" : L"Clean up");
             songCorner(dt);
             return;
         }
         const bool up = ex.found;
         eyebrow(up ? L"UPDATE" : L"WELCOME");
         if (!userName.empty()) {
-            T(F_SERIF, 54.f, RX, 128, up ? L"Welcome back," : greeting, INK);
-            T(F_SERIF_I, 54.f, RX, 190, userName + L".", GOLD);
-        } else T(F_SERIF, 54.f, RX, 128, up ? L"Welcome back." : L"Welcome.", INK);
-        const bool same = up && !ex.version.empty() && ex.version == VERSION_W;
+            T(F_SERIF, 50.f, RX, 120, up ? L"Welcome back," : greeting, INK);
+            T(F_SERIF_I, 50.f, RX, 176, g.ellipsize(F_SERIF_I, 50.f, userName + L".", RW), GOLD);
+        } else T(F_SERIF, 50.f, RX, 120, up ? L"Welcome back." : L"Welcome.", INK);
+        const bool same = up && !ex.version.empty() && ex.version == VERSION_W &&
+                          (ex.codename.empty() || _wcsicmp(ex.codename.c_str(), CODENAME_W) == 0);
         std::wstring lead = !up ? L"Meridian is a living sky for your desktop: the real Moon, the planets, the weather, and a quiet clock that keeps watch while you are away."
-            : same ? std::wstring(L"Meridian ") + VERSION_W + L" (" + CODENAME_W + L") is already on this PC. Update puts its files back as they should be and keeps your settings, your places and your notes."
-                   : std::wstring(L"Meridian ") + (ex.version.empty() ? L"is" : ex.version + L" is") + L" already on this PC. Update brings it to " + VERSION_W + L" (" + CODENAME_W + L") and keeps your settings, your places and your notes.";
-        float y = paragraph(F_LIGHT, 15.5f, RX, 238, RW, 25, lead, INK2, 5);
-        paragraph(F_LIGHT, 13.5f, RX, y + 8, RW, 21, up ? L"Customise changes the folder, the shortcuts and when Meridian turns on while you are away. Uninstall takes Meridian off this PC again."
-                                                       : L"It sets itself up for you alone, in about a minute, with no administrator rights. Next, you choose when it keeps watch while you are away.", INK3, 3);
-        T(F_MONO, 10.5f, RX, 398, up ? L"INSTALLED IN" : L"INSTALLS TO", INK3, Align::Left, 0.16f);
-        T(F_MONO, 11.5f, RX + 104, 398, g.ellipsize(F_MONO, 11.5f, opt.dir, RW - 104), INK2);
-        T(F_MONO, 10.f, RX, 428, L"MERIDIAN  ·  SONNET EDITION", INK3, Align::Left, 0.10f);
-        T(F_MONO, 10.f, RX, 445, L"NOT CODE-SIGNED, SO WINDOWS MAY ASK YOU TO CONFIRM", INK3, Align::Left, 0.10f);
+            : same ? std::wstring(L"Meridian ") + VERSION_W + L" (" + CODENAME_W + L") is already on this PC. Update restores its files and keeps your settings, places and notes."
+                   : std::wstring(L"Meridian ") + (ex.version.empty() ? L"is" : ex.version + L" is") + L" installed on this PC. Update upgrades to " + VERSION_W + L" (" + CODENAME_W + L") while keeping your settings, places and notes.";
+        float y = paragraph(F_LIGHT, 14.5f, RX, 214, RW, 22, lead, INK2, 4);
+        y = paragraph(F_LIGHT, 13.f, RX, y + 6, RW, 19, up ? L"Customise changes the folder, shortcuts and screen saver. Uninstall removes Meridian from this PC."
+                                                           : L"Installs just for you with no admin rights. Next, choose whether Meridian keeps watch while you are away.", INK3, 3);
+        const float metaY = std::min(402.f, std::max(y + 14.f, 382.f));
+        T(F_MONO, 10.5f, RX, metaY, up ? L"INSTALLED IN" : L"INSTALLS TO", INK3, Align::Left, 0.14f);
+        T(F_MONO, 11.2f, RX + 104, metaY, g.ellipsize(F_MONO, 11.2f, opt.dir, RW - 104), INK2);
+        T(F_MONO, 10.f, RX, metaY + 24.f, L"MERIDIAN  \xB7  SONNET EDITION", INK3, Align::Left, 0.10f);
+        T(F_MONO, 10.f, RX, metaY + 41.f, g.ellipsize(F_MONO, 10.f, L"UNSIGNED RELEASE — WINDOWS MAY ASK YOU TO CONFIRM", RW, 0.08f), INK3, Align::Left, 0.08f);
         if (up) {                                                        // already installed: Update and Uninstall, the other two as links
             button(I_PRIMARY, L"Update", {RX + RW - 150, 476, 150, 44}, true);
             button(I_UNINSTALL, L"Uninstall", {RX + RW - 150 - 12 - 124, 476, 124, 44}, false);
-            linkRow(I_LINK_CUSTOM, L"Customise", 468);
-            linkRow(I_LINK_NOTES, L"What's new", 492);
+            linkRow(I_LINK_CUSTOM, L"Customise", 465);
+            linkRow(I_LINK_NOTES, L"What's new", 495);
         } else {
             buttonsRow(L"Customise", I_SECOND, L"Next");
-            linkRow(I_LINK_NOTES, L"What's new", 486);
+            linkRow(I_LINK_NOTES, L"What's new", 485);
         }
     }
 
     void pageCustomise(float dt) {
         eyebrow(L"MAKE IT YOURS");
         T(F_SERIF, 40.f, RX, 108, L"Make it yours.", INK);
-        T(F_LIGHT, 14.f, RX, 136, L"You can change any of this later by running setup again.", INK2);
+        T(F_LIGHT, 14.f, RX, 136, g.ellipsize(F_LIGHT, 14.f, L"You can change any of this later by running setup again.", RW), INK2);
         T(F_MONO, 10.5f, RX, 168, L"INSTALL TO", INK3, Align::Left, 0.16f);
         Rect pill{RX, 176, RW, 38};
-        g.fillRoundRect(pill.x, pill.y, pill.w, pill.h, 11, C(PANEL));
-        g.strokeRoundRect(pill.x + 0.5f, pill.y + 0.5f, pill.w - 1, pill.h - 1, 11, C(LINEC), 1.f);
+        g.fillRoundRect(pill.x, pill.y, pill.w, pill.h, 19, C(PANEL));
+        g.strokeRoundRect(pill.x + 0.5f, pill.y + 0.5f, pill.w - 1, pill.h - 1, 19, C(LINEC), 1.f);
         {   // a small folder
-            float fx = pill.x + 15, fy = pill.y + 12;
+            float fx = pill.x + 16, fy = pill.y + 12;
             g.fillRoundRect(fx, fy, 9, 5, 1.5f, C(gfx::withA(GOLD, 0.85f)));
             g.fillRoundRect(fx, fy + 2.5f, 18, 11, 2.5f, C(gfx::withA(GOLD, 0.95f)));
         }
-        T(F_MONO, 12.f, pill.x + 44, pill.y + 24, g.ellipsize(F_MONO, 12.f, opt.dir, RW - 44 - 104), INK);
+        T(F_MONO, 12.f, pill.x + 45, pill.y + 24, g.ellipsize(F_MONO, 12.f, opt.dir, RW - 45 - 104), INK);
         button(I_CHANGE, L"Change", {pill.x + RW - 92, pill.y + 5, 84, 28}, false);
 
         float y = 230;
@@ -455,104 +721,142 @@ struct App {
         toggleRow(I_T_RUN, y, L"Open when I sign in", L"Starts with Windows. Switch it off any time in Meridian's right-click menu.", opt.runAtLogon, dt); y += 38;
         y += 22;
         T(F_MEDIUM, 14.f, RX, y + 24, L"Extra tabs", INK);
-        chip(I_T_GTA, {RX + 150, y + 6, 100, 28}, L"GTA VI", opt.gta, dt);
-        chip(I_T_HAL, {RX + 258, y + 6, 124, 28}, L"Halloween", opt.halloween, dt);
+        chip(I_T_GTA, {RX + 150, y + 6, 104, 28}, L"GTA VI", opt.gta, dt);
+        chip(I_T_HAL, {RX + 262, y + 6, 128, 28}, L"Halloween", opt.halloween, dt);
         buttonsRow(L"Back", I_BACK, L"Next");
         songCorner(dt);
     }
 
     // ---------------------------------------------------------------- While you're away: Meridian on after no use, then the PC to sleep
-    // - minus / number / plus with a few presets, shared by the two timers
+    // - minus / number / plus with spacious Liquid Glass presets, zero text overlap
     void stepperRow(int idMinus, int idPlus, int chipBase, float cy, const wchar_t* label, int value, const int* presets, float sa, float dt, Rect& area) {
+        (void)dt;
         if (sa <= 0.01f) { area = {0, 0, 0, 0}; return; }
         float save = alpha; alpha = save * sa;
         area = {RX, cy - 18, RW, 36};
-        T(F_LIGHT, 13.f, RX, cy + 4.5f, label, INK2);
+        T(F_LIGHT, 13.f, RX, cy + 4.5f, g.ellipsize(F_LIGHT, 13.f, label, 124.f), INK2);
         auto round = [&](int id, float cx, bool plus) {
-            Rect r{cx - 13, cy - 13, 26, 26}; if (sa > 0.9f) hotspot(id, r); float h = hov[id];
-            g.fillCircle(cx, cy, 13, C({1, 1, 1, 0.06f + 0.08f * h}));
-            g.strokeCircle(cx, cy, 12.5f, C({0.7f, 0.76f, 0.95f, 0.25f + 0.25f * h}), 1.f);
-            g.line(cx - 4.5f, cy, cx + 4.5f, cy, C(INK), 1.5f);
-            if (plus) g.line(cx, cy - 4.5f, cx, cy + 4.5f, C(INK), 1.5f);
-            if (focus == id) g.strokeCircle(cx, cy, 16, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+            Rect r{cx - 13, cy - 13, 26, 26};
+            const bool hv = sa > 0.9f ? hotspot(id, r) : false;
+            const uint64_t gkey = (uint64_t)id + 100ULL;
+            const glassfx::Pose gp = glass.pose(gkey, r.x, r.y, r.w, r.h, 13.f, 1.f, hv, false);
+            const float gcx = gp.x + gp.w * 0.5f, gcy = gp.y + gp.h * 0.5f;
+            g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C({1, 1, 1, 0.065f + 0.09f * gp.hoverT}));
+            g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, gp.w - 1, gp.h - 1, gp.r, C(gfx::lerp({0.7f, 0.76f, 0.95f, 0.25f}, gfx::withA(GOLD, 0.80f), gp.rimBoost * 0.75f)), 1.f);
+            drawSetupGlass(gkey, gp, false);
+            g.line(gcx - 4.5f, gcy, gcx + 4.5f, gcy, C(INK), 1.5f);
+            if (plus) g.line(gcx, gcy - 4.5f, gcx, gcy + 4.5f, C(INK), 1.5f);
+            if (focus == id) g.strokeCircle(gcx, gcy, 16, C(gfx::withA(LILAC, 0.9f)), 1.6f);
         };
-        round(idMinus, RX + 156, false); round(idPlus, RX + 240, true);
+        round(idMinus, RX + 142, false); round(idPlus, RX + 214, true);
         wchar_t b[16]; swprintf(b, 16, L"%d", value);
-        T(F_SERIF, 27.f, RX + 198, cy + 9, b, INK, Align::Center);
-        T(F_LIGHT, 12.5f, RX + 262, cy + 4.5f, value == 1 ? L"minute" : L"minutes", INK2);
+        T(F_SERIF, 25.f, RX + 178, cy + 8.5f, b, INK, Align::Center);
+        T(F_LIGHT, 12.f, RX + 234, cy + 4.5f, L"min", INK3);
+        const float cw = 44.f, cgap = 6.f;
+        const float cx0 = RX + RW - (4.f * cw + 3.f * cgap);
+        const int slideSlot = (chipBase == I_CHIP0) ? (int)glassfx::SLIDE_TIMER_PRESET : (int)glassfx::SLIDE_FOCUS_PRESET;
+        int actIdx = -1;
+        float actX = 0.f;
+        for (int i = 0; i < 4; ++i) if (value == presets[i]) { actIdx = i; actX = cx0 + i * (cw + cgap); break; }
+        const glassfx::SlidePose sp = glass.stepSlide(slideSlot, actIdx >= 0, actX, cw, (float)W, (float)H);
+        const bool slideArrived = actIdx >= 0 && sp.visible && sp.alpha > 0.85f && std::fabs(sp.x - actX) < 3.f;
+        glassfx::Pose poses[4];
+        uint64_t keys[4];
         for (int i = 0; i < 4; ++i) {
-            int id = chipBase + i; Rect r{RX + RW - 4 * 38 - 3 * 6 + i * 44.f, cy - 12, 38, 24};
-            if (sa > 0.9f) hotspot(id, r);
-            float h = hov[id]; bool on = value == presets[i];
-            animTo(tog[id], on ? 1.f : 0.f, dt, 12.f); float k = tog[id];
-            g.fillRoundRect(r.x, r.y, r.w, r.h, 12, C(gfx::lerp({1, 1, 1, 0.04f + 0.05f * h}, gfx::withA(GOLD, 0.16f), k)));
-            g.strokeRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1, r.h - 1, 12, C(gfx::lerp({0.7f, 0.76f, 0.95f, 0.22f}, gfx::withA(GOLD, 0.8f), k)), 1.f);
+            const int id = chipBase + i;
+            Rect r{cx0 + i * (cw + cgap), cy - 13, cw, 26};
+            const bool hv = sa > 0.9f ? hotspot(id, r) : false;
+            keys[i] = (uint64_t)id + 100ULL;
+            poses[i] = glass.pose(keys[i], r.x, r.y, r.w, r.h, 13.f, 1.f, hv, false);
+        }
+        for (int i = 0; i < 4; ++i) {
+            const bool isAct = i == actIdx && slideArrived;
+            if (!isAct) {
+                const glassfx::Pose& gp = poses[i];
+                g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C(gfx::lerp(PANEL, {1, 1, 1, 0.11f}, gp.hoverT)));
+                g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, gp.w - 1, gp.h - 1, gp.r, C(LINEC), 1.f);
+                drawSetupGlass(keys[i], gp, false);
+            }
+        }
+        if (sp.visible && sp.alpha > 0.01f) {
+            const float sy = (slideArrived && actIdx >= 0) ? poses[actIdx].y : (cy - 13.f);
+            const float sh = (slideArrived && actIdx >= 0) ? poses[actIdx].h : 26.f;
+            const float sx = (slideArrived && actIdx >= 0) ? poses[actIdx].x : sp.x;
+            const float sw = (slideArrived && actIdx >= 0) ? poses[actIdx].w : sp.w;
+            const float sr = sh * 0.5f;
+            g.fillRoundRect(sx, sy, sw, sh, sr, C(gfx::withA(GOLD, 0.22f * sp.alpha)));
+            g.strokeRoundRect(sx + 0.5f, sy + 0.5f, sw - 1.f, sh - 1.f, sr, C(gfx::withA(GOLD, 0.85f * sp.alpha)), 1.f);
+            if (slideArrived && actIdx >= 0) drawSetupGlass(keys[actIdx], poses[actIdx], true);
+        }
+        for (int i = 0; i < 4; ++i) {
+            const glassfx::Pose& gp = poses[i];
+            const bool isAct = i == actIdx;
             wchar_t n[8]; swprintf(n, 8, L"%d", presets[i]);
-            T(F_MEDIUM, 12.5f, r.x + r.w / 2, r.y + 16.5f, n, gfx::lerp(INK2, INK, k), Align::Center);
-            if (focus == id) g.strokeRoundRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6, 15, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+            T(F_MEDIUM, 12.5f, gp.x + gp.w * 0.5f, gp.y + gp.h * 0.5f + g.capHeight(F_MEDIUM, 12.5f) * 0.5f, n,
+              isAct ? GOLD : gfx::lerp(INK2, INK, gp.hoverT * 0.75f), Align::Center);
+            if (focus == chipBase + i) g.strokeRoundRect(gp.x - 3, gp.y - 3, gp.w + 6, gp.h + 6, 16, C(gfx::withA(LILAC, 0.9f)), 1.6f);
         }
         alpha = save;
     }
     static std::wstring minutesText(int m) { return std::to_wstring(m) + (m == 1 ? L" minute" : L" minutes"); }
 
-    // - the little picture of what happens when
+    // - the little picture of what happens when (generous 150px modern frosted glass card)
     void timeline(float py, float dt) {
-        const Rect pr{RX, py, RW, 134};
-        g.fillRoundRect(pr.x, pr.y, pr.w, pr.h, 14, C(PANEL));
-        g.strokeRoundRect(pr.x + 0.5f, pr.y + 0.5f, pr.w - 1, pr.h - 1, 14, C(LINEC), 1.f);
-        T(F_MONO, 10.f, RX + 20, py + 23, L"HOW IT PLAYS OUT", INK3, Align::Left, 0.16f);
+        const Rect pr{RX, py, RW, 150};
+        g.fillRoundRect(pr.x, pr.y, pr.w, pr.h, 16, C(PANEL));
+        g.strokeRoundRect(pr.x + 0.5f, pr.y + 0.5f, pr.w - 1, pr.h - 1, 16, C(LINEC), 1.f);
+        T(F_MONO, 10.f, RX + 20, py + 21, L"HOW IT PLAYS OUT", INK3, Align::Left, 0.16f);
         const bool on = opt.saver, sl = opt.saver && opt.sleep;
         const int n1 = opt.saverMinutes, n2 = opt.sleepMinutes, total = n1 + n2;
-        const float x0 = RX + 22, x1 = RX + RW - 22, bw = x1 - x0, by = py + 56, bh = 6;
-        float f1 = sl ? std::max(0.2f, std::min(0.8f, (float)n1 / (float)total)) : 0.45f;       // (not to scale for very short or very long waits)
+        const float x0 = RX + 22, x1 = RX + RW - 22, bw = x1 - x0, by = py + 50, bh = 6;
+        float f1 = sl ? std::max(0.22f, std::min(0.78f, (float)n1 / (float)total)) : 0.45f;
         if (tlF < 0) tlF = f1;
         animTo(tlF, f1, dt, 9.f); animTo(tlEnd, sl ? 1.f : 0.f, dt, 9.f);
         const float px = x0 + bw * tlF;
         g.fillRoundRect(x0, by, bw, bh, 3, C({1, 1, 1, 0.08f}));
         if (on) {
             float gx = px, gw = x1 - px;
-            g.fillRoundRect(x0, by, px - x0, bh, 3, C({0.7f, 0.76f, 0.95f, 0.22f}));                        // the PC is in use / idle
-            g.fillRoundRect(gx, by, gw, bh, 3, C(gfx::lerp(GOLD2, GOLD, 0.5f)));                           // Meridian is on
+            g.fillRoundRect(x0, by, px - x0, bh, 3, C({0.7f, 0.76f, 0.95f, 0.22f}));
+            g.fillRoundRect(gx, by, gw, bh, 3, C(gfx::lerp(GOLD2, GOLD, 0.5f)));
             g.glow(px, by + bh / 2, 15, GOLD, 0.55f * alpha);
             g.fillCircle(px, by + bh / 2, 5.5f, C(GOLD)); g.fillCircle(px, by + bh / 2, 2.2f, C(DARKINK));
-            // the end: asleep (a ring) or open-ended (an arrow)
             if (tlEnd > 0.01f) { float s0 = alpha; alpha = s0 * tlEnd; g.fillCircle(x1, by + bh / 2, 6.5f, C(rgb(0x1E2150))); g.strokeCircle(x1, by + bh / 2, 6.5f, C(LILAC), 1.6f); alpha = s0; }
             if (tlEnd < 0.99f) { float s0 = alpha; alpha = s0 * (1 - tlEnd); g.polyline({{x1 - 7, by + bh / 2 - 5}, {x1, by + bh / 2}, {x1 - 7, by + bh / 2 + 5}}, false, C(GOLD), 1.6f); alpha = s0; }
-            std::wstring a = L"MERIDIAN ON  ·  " + std::to_wstring(n1) + L" MIN";
+            std::wstring a = L"MERIDIAN ON  \xB7  " + std::to_wstring(n1) + L" MIN";
             float hw = g.textWidth(F_MONO_M, 10.f, a, 0.12f) / 2, cx = std::max(x0 + hw, std::min(x1 - hw, px));
-            T(F_MONO_M, 10.f, cx, by - 13, a, GOLD, Align::Center, 0.12f);
-            T(F_MONO, 10.f, x0, by + 26, L"NO ONE AT THE PC", INK3, Align::Left, 0.1f);
-            if (sl) { float s0 = alpha; alpha = s0 * tlEnd; T(F_MONO, 10.f, x1, by + 26, L"PC SLEEPS  ·  " + std::to_wstring(total) + L" MIN IN ALL", LILAC, Align::Right, 0.1f); alpha = s0; }
-            else { float s0 = alpha; alpha = s0 * (1 - tlEnd); T(F_MONO, 10.f, x1, by + 26, L"UNTIL YOU ARE BACK", INK3, Align::Right, 0.1f); alpha = s0; }
+            T(F_MONO_M, 10.f, cx, by - 11, a, GOLD, Align::Center, 0.12f);
+            T(F_MONO, 10.f, x0, by + 23, L"NO ONE AT THE PC", INK3, Align::Left, 0.1f);
+            if (sl) { float s0 = alpha; alpha = s0 * tlEnd; T(F_MONO, 10.f, x1, by + 23, L"PC SLEEPS  \xB7  " + std::to_wstring(total) + L" MIN IN ALL", LILAC, Align::Right, 0.1f); alpha = s0; }
+            else { float s0 = alpha; alpha = s0 * (1 - tlEnd); T(F_MONO, 10.f, x1, by + 23, L"UNTIL YOU ARE BACK", INK3, Align::Right, 0.1f); alpha = s0; }
         } else {
-            T(F_MONO, 10.f, x0, by + 26, L"NOTHING HAPPENS ON ITS OWN", INK3, Align::Left, 0.1f);
+            T(F_MONO, 10.f, x0, by + 23, L"NOTHING HAPPENS ON ITS OWN", INK3, Align::Left, 0.1f);
         }
         std::wstring s;
         if (!on) s = L"Meridian only opens when you start it. Turn the first switch on to have it appear by itself when you are away.";
         else if (sl) s = L"Meridian turns on after " + minutesText(n1) + L" without use. If nobody is back within " + std::to_wstring(n2) + L" more (" + std::to_wstring(total) + L" in all), it closes and the PC goes to sleep.";
         else s = L"Meridian turns on after " + minutesText(n1) + L" without use and stays on until you press a key or move the mouse.";
-        paragraph(F_LIGHT, 12.f, RX + 20, py + 107, RW - 40, 16, s, INK2, 2);
+        paragraph(F_LIGHT, 11.8f, RX + 20, py + 96, RW - 40, 16, s, INK2, 3);
     }
 
     void pageAway(float dt) {
         eyebrow(L"WHILE YOU ARE AWAY");
-        T(F_SERIF, 40.f, RX, 108, L"While you're away.", INK);
-        T(F_LIGHT, 14.f, RX, 134, L"Let Meridian keep watch, then let the PC rest if nobody comes back.", INK2);
-        float y = 152;
+        T(F_SERIF, 40.f, RX, 106, L"While you're away.", INK);
+        T(F_LIGHT, 13.8f, RX, 132, g.ellipsize(F_LIGHT, 13.8f, L"Let Meridian keep watch, then let the PC rest if nobody comes back.", RW), INK2);
+        float y = 148;
         toggleRow(I_T_SAVER, y, L"Turn Meridian on when I am away", L"It becomes your screen saver. Any key or click closes it.", opt.saver, dt); y += 38;
         static const int presetsA[4] = {5, 10, 15, 30}, presetsB[4] = {30, 60, 90, 120};
         float sa1 = easeOut(stepAnim), sa2 = easeOut(stepAnim2);
-        if (sa1 > 0.01f) stepperRow(I_MINUS, I_PLUS, I_CHIP0, y + 20, L"After no use for", opt.saverMinutes, presetsA, sa1, dt, stepArea1); else stepArea1 = {0, 0, 0, 0};
-        y += 40 * sa1;
+        if (sa1 > 0.01f) stepperRow(I_MINUS, I_PLUS, I_CHIP0, y + 19, L"After no use for", opt.saverMinutes, presetsA, sa1, dt, stepArea1); else stepArea1 = {0, 0, 0, 0};
+        y += 38 * sa1;
         toggleRow(I_T_SLEEP, y, L"Then put the PC to sleep", opt.saver ? L"Meridian closes and the PC sleeps if nobody comes back." : L"Switch the first one on first: the sleep timer starts when Meridian appears.",
                   opt.sleep && opt.saver, dt, opt.saver); y += 38;
-        if (sa2 > 0.01f) stepperRow(I_MINUS2, I_PLUS2, I_CHIP4, y + 20, L"Sleep after another", opt.sleepMinutes, presetsB, sa2, dt, stepArea2); else stepArea2 = {0, 0, 0, 0};
-        timeline(318, dt);
+        if (sa2 > 0.01f) stepperRow(I_MINUS2, I_PLUS2, I_CHIP4, y + 19, L"Sleep after", opt.sleepMinutes, presetsB, sa2, dt, stepArea2); else stepArea2 = {0, 0, 0, 0};
+        timeline(308, dt);
         buttonsRow(L"Back", I_BACK, ex.found ? L"Update" : L"Install");
     }
 
     void layoutNotes() {
-        const float w = RW - 36 - 18;
+        const float w = RW - 42 - 20;
         if (std::fabs(nlayoutW - w) < 0.1f && !nitems.empty()) return;
         nitems.clear(); nlayoutW = w; float y = 0;
         for (auto& s : notes) {
@@ -565,22 +869,31 @@ struct App {
     void pageNotes(float dt) {
         eyebrow(L"WHAT'S NEW");
         T(F_SERIF, 40.f, RX, 108, L"What's new.", INK);
-        T(F_LIGHT, 14.f, RX, 136, L"Newest first. Meridian keeps the same list in Settings, About.", INK2);
+        T(F_LIGHT, 13.8f, RX, 136, g.ellipsize(F_LIGHT, 13.8f, L"Newest first. Scroll with wheel, middle-click or drag the glass slider.", RW), INK2);
         layoutNotes();
         notesView = {RX, 152, RW, 304};
-        g.fillRoundRect(notesView.x, notesView.y, notesView.w, notesView.h, 14, C(PANEL));
-        g.strokeRoundRect(notesView.x + 0.5f, notesView.y + 0.5f, notesView.w - 1, notesView.h - 1, 14, C(LINEC), 1.f);
+        g.fillRoundRect(notesView.x, notesView.y, notesView.w, notesView.h, 16, C(PANEL));
+        g.strokeRoundRect(notesView.x + 0.5f, notesView.y + 0.5f, notesView.w - 1, notesView.h - 1, 16, C(LINEC), 1.f);
         scrollMax = std::max(0.f, notesH + 32 - notesView.h);
+        if (midScrollActive && scrollMax > 0.f && mx >= 0.f && my >= 0.f) {
+            const float dy = my - midScrollOriginY;
+            if (std::fabs(dy) > 10.f) {
+                const float mag = std::fabs(dy) - 10.f;
+                const float spd = (dy > 0.f ? 1.f : -1.f) * std::min(1600.f, mag * 6.f + mag * mag * 0.03f);
+                scrollTarget = std::max(0.f, std::min(scrollMax, scrollTarget + spd * dt));
+            }
+        }
         scrollTarget = std::max(0.f, std::min(scrollMax, scrollTarget));
-        animTo(scrollShown, scrollTarget, dt, 14.f);
-        g.pushClip(notesView.x + 1, notesView.y + 2, notesView.w - 2, notesView.h - 4);
+        if (notesScrollDrag) scrollShown = scrollTarget;
+        else animTo(scrollShown, scrollTarget, dt, 16.f);
+        g.pushClip(notesView.x + 1, notesView.y + 2, notesView.w - 22, notesView.h - 4);
         const float top = notesView.y + 18 - scrollShown;
         for (auto& it : nitems) {
             float yy = top + it.y;
             if (yy > notesView.y + notesView.h + 10 || yy + it.lines.size() * 19.f + 30 < notesView.y - 10) continue;
             if (it.kind == 0) {
-                T(F_MONO_M, 11.f, RX + 18, yy + 12, it.text, GOLD, Align::Left, 0.16f);
-                g.line(RX + 18, yy + 20, RX + RW - 18, yy + 20, C({0.6f, 0.67f, 0.88f, 0.14f}), 1.f, false);
+                T(F_MONO_M, 11.f, RX + 18, yy + 12, g.ellipsize(F_MONO_M, 11.f, it.text, RW - 54, 0.14f), GOLD, Align::Left, 0.14f);
+                g.line(RX + 18, yy + 20, RX + RW - 28, yy + 20, C({0.6f, 0.67f, 0.88f, 0.14f}), 1.f, false);
             } else {
                 g.fillCircle(RX + 21, yy + 8.5f, 2.f, C(gfx::withA(INK3, 0.9f)));
                 float ly = yy + 13;
@@ -589,9 +902,30 @@ struct App {
         }
         g.popClip();
         if (scrollMax > 0) {
-            float th = notesView.h - 24, tb = std::max(28.f, th * notesView.h / (notesH + 32)), ty = notesView.y + 12 + (th - tb) * (scrollShown / scrollMax);
-            g.fillRoundRect(RX + RW - 9, notesView.y + 12, 3, th, 1.5f, C({1, 1, 1, 0.05f}));
-            g.fillRoundRect(RX + RW - 9, ty, 3, tb, 1.5f, C({1, 1, 1, 0.28f}));
+            const float bw = 9.f, bx = notesView.x + notesView.w - 15.f, by = notesView.y + 10.f, bh = notesView.h - 20.f;
+            const float tb = std::max(34.f, bh * notesView.h / std::max(notesView.h, notesH + 32.f));
+            const float ty = by + (bh - tb) * (scrollShown / scrollMax);
+            notesBar = {bx, by, bw, bh}; notesThumbY = ty; notesThumbH = tb;
+            const bool trackHv = (mx >= bx - 8 && mx <= bx + bw + 8 && my >= by && my <= by + bh) || notesScrollDrag;
+            const bool thumbHv = (mx >= bx - 8 && mx <= bx + bw + 8 && my >= ty - 4 && my <= ty + tb + 4) || notesScrollDrag;
+            g.fillRoundRect(bx, by, bw, bh, bw * 0.5f, C({1, 1, 1, trackHv ? 0.09f : 0.05f}));
+            g.strokeRoundRect(bx + 0.5f, by + 0.5f, bw - 1.f, bh - 1.f, bw * 0.5f, C({0.7f, 0.76f, 0.95f, trackHv ? 0.28f : 0.14f}), 1.f);
+            const uint64_t sbKey = 999ULL;
+            const glassfx::Pose gp = glass.pose(sbKey, bx + 1.5f, ty, bw - 3.f, tb, (bw - 3.f) * 0.5f, 1.f, thumbHv, false);
+            const Color tFill = notesScrollDrag ? GOLD : gfx::lerp({0.85f, 0.90f, 1.f, 0.34f}, gfx::withA(GOLD, 0.85f), gp.hoverT);
+            g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C(tFill));
+            drawSetupGlass(sbKey, gp, notesScrollDrag);
+        } else {
+            notesBar = {0, 0, 0, 0};
+        }
+        if (midScrollActive) {
+            const float ox = midScrollOriginX, oy = midScrollOriginY, rad = 16.f;
+            g.glow(ox, oy, rad * 1.8f, GOLD, 0.24f * alpha);
+            g.fillCircle(ox, oy, rad, C(rgb(0x13183A)));
+            g.strokeCircle(ox, oy, rad, C(gfx::withA(GOLD, 0.85f)), 1.3f);
+            g.fillCircle(ox, oy, 2.4f, C(GOLD));
+            g.polyline({{ox - 4.f, oy - 6.f}, {ox, oy - 10.f}, {ox + 4.f, oy - 6.f}}, false, C(INK), 1.3f);
+            g.polyline({{ox - 4.f, oy + 6.f}, {ox, oy + 10.f}, {ox + 4.f, oy + 6.f}}, false, C(INK), 1.3f);
         }
         buttonsRow(L"Back", I_BACK, mode == Mode::Uninstall ? L"Uninstall" : (ex.found ? L"Update" : L"Next"));
     }
@@ -632,63 +966,195 @@ struct App {
     }
 
     std::vector<std::wstring> summary;
+    std::vector<std::wstring> fullNotes;
     void buildSummary() {
         summary.clear();
+        fullNotes.clear();
+        doneScrollTarget = doneScrollShown = doneScrollMax = 0.f;
+        doneScrollDrag = false;
+        inst::InstallResult ir;
+        inst::UninstallResult ur;
         std::vector<std::wstring> warns;
-        EnterCriticalSection(&cs); warns = warnMsgs; LeaveCriticalSection(&cs);
+        EnterCriticalSection(&cs); ir = lastInstallRes; ur = lastUninstRes; warns = warnMsgs; LeaveCriticalSection(&cs);
+        pendingOldDir = (mode == Mode::Install) ? ir.pendingOldDir : L"";
         if (mode == Mode::Install) {
             summary.push_back(L"Installed in " + g.ellipsize(F_LIGHT, 14.f, opt.dir, RW - 130));
-            const bool smWarn = std::any_of(warns.begin(), warns.end(), [](const std::wstring& w) { return w.find(L"Start Menu") != std::wstring::npos; });
-            const bool dkWarn = std::any_of(warns.begin(), warns.end(), [](const std::wstring& w) { return w.find(L"Desktop") != std::wstring::npos; });
-            const bool runWarn = std::any_of(warns.begin(), warns.end(), [](const std::wstring& w) { return w.find(L"Start with Windows") != std::wstring::npos; });
-            if (opt.startMenu && opt.desktop && !smWarn && !dkWarn) summary.push_back(L"Shortcuts in the Start menu and on your desktop");
+            // F14: Report ONLY integrations that actually succeeded (using InstallResult directly when available).
+            const bool haveStructured = ir.installed;
+            const bool smOk  = haveStructured ? ir.startMenuApplied  : (opt.startMenu  && std::none_of(warns.begin(), warns.end(), [](const std::wstring& w) { return w.find(L"Start Menu") != std::wstring::npos; }));
+            const bool dkOk  = haveStructured ? ir.desktopApplied    : (opt.desktop    && std::none_of(warns.begin(), warns.end(), [](const std::wstring& w) { return w.find(L"Desktop") != std::wstring::npos; }));
+            const bool runOk = haveStructured ? ir.runAtLogonApplied : (opt.runAtLogon && std::none_of(warns.begin(), warns.end(), [](const std::wstring& w) { return w.find(L"Start with Windows") != std::wstring::npos; }));
+            const bool svOk  = haveStructured ? ir.saverApplied      : (opt.saver      && std::none_of(warns.begin(), warns.end(), [](const std::wstring& w) { return w.find(L"screen saver") != std::wstring::npos; }));
+            const bool slOk  = haveStructured ? ir.sleepApplied      : (svOk && opt.sleep && std::none_of(warns.begin(), warns.end(), [](const std::wstring& w) { return w.find(L"sleep timer") != std::wstring::npos; }));
+            startMenuOk = smOk;
+            if (smOk && dkOk) summary.push_back(L"Shortcuts in the Start menu and on your desktop");
             else {
-                if (opt.startMenu && !smWarn) summary.push_back(L"A shortcut in the Start menu");
-                if (opt.desktop && !dkWarn) summary.push_back(L"A shortcut on your desktop");
+                if (smOk) summary.push_back(L"A shortcut in the Start menu");
+                if (dkOk) summary.push_back(L"A shortcut on your desktop");
             }
-            if (opt.runAtLogon && !runWarn) summary.push_back(L"Opens by itself when you sign in");
-            if (opt.saver) summary.push_back(L"Turns on by itself after " + minutesText(opt.saverMinutes) + L" of no use");
-            if (opt.saver && opt.sleep) summary.push_back(L"Then the PC sleeps after another " + minutesText(opt.sleepMinutes) + L" (" + std::to_wstring(opt.saverMinutes + opt.sleepMinutes) + L" in all)");
+            if (runOk) summary.push_back(L"Opens by itself when you sign in");
+            if (svOk) summary.push_back(L"Turns on by itself after " + minutesText(opt.saverMinutes) + L" of no use");
+            if (svOk && slOk) summary.push_back(L"Then the PC sleeps after another " + minutesText(opt.sleepMinutes) + L" (" + std::to_wstring(opt.saverMinutes + opt.sleepMinutes) + L" in all)");
             if (opt.gta && opt.halloween) summary.push_back(L"Extra tabs: GTA VI and Halloween");
             else if (opt.gta) summary.push_back(L"An extra tab: GTA VI");
             else if (opt.halloween) summary.push_back(L"An extra tab: Halloween");
             summary.push_back(L"Added to Settings, Apps, so Windows can remove it");
-            for (const auto& w : warns) summary.push_back(L"Note: " + g.ellipsize(F_LIGHT, 14.f, w, RW - 70));
+            fullNotes = warns;
+        } else if (cleaningOldFolder) {
+            const float dirBudget = std::max(80.f, RW - 28.f - g.textWidth(F_LIGHT, 14.f, L"Leftover files in  were removed"));
+            summary.push_back(L"Leftover files in " + g.ellipsize(F_LIGHT, 14.f, targetDir, dirBudget) + L" were removed");
+            summary.push_back(L"Your active Meridian installation and settings stayed untouched");
+            if (!ur.warning.empty()) fullNotes.push_back(ur.warning);
         } else {
-            summary.push_back(L"Meridian's files, shortcuts and start-up entry are gone");
-            if (ex.saver) summary.push_back(L"Your earlier screen saver is back");
-            if (deleteSettings) summary.push_back(L"Your settings, places and notes were deleted");
+            if (ur.shortcutsRemoved && ur.runRemoved) summary.push_back(L"Meridian's files, shortcuts and start-up entry are gone");
+            else if (ur.shortcutsRemoved) summary.push_back(L"Meridian's program files and shortcuts are gone");
+            else if (ur.runRemoved) summary.push_back(L"Meridian's program files and start-up entry are gone");
+            else summary.push_back(L"Meridian's program files are gone");
+            if (ex.saver && ur.saverRestored) summary.push_back(L"Your earlier screen saver is back");
+            if (deleteSettings && ur.settingsDeleted) summary.push_back(L"Your settings, places and notes were deleted");
+            else if (deleteSettings && !ur.settingsOwned) summary.push_back(L"Your settings were kept because another folder owns them");
+            else if (deleteSettings) summary.push_back(L"Some settings could not be removed (see notes below)");
             else summary.push_back(L"Your settings are kept in " + g.ellipsize(F_LIGHT, 14.f, inst::settingsFolder(false), RW - 190));
+            if (!ur.regRemoved) summary.push_back(L"Settings > Apps entry could not be removed cleanly");
+            if (!ur.warning.empty()) fullNotes.push_back(ur.warning);
         }
     }
     void pageDone(float dt) {
         const bool inst = mode == Mode::Install;
-        eyebrow(inst ? L"ALL SET" : L"GOODBYE");
-        T(F_SERIF, 54.f, RX, 128, inst ? L"Meridian is" : L"Goodbye,", INK);
-        T(F_SERIF_I, 54.f, RX, 190, inst ? L"ready." : L"for now.", GOLD);
-        float y = 240;
-        const float rowH = summary.size() > 6 ? 24.f : 27.f;
-        for (auto& s : summary) { checkMark(RX + 7, y - 4.5f, GOLD); T(F_LIGHT, 14.f, RX + 26, y, s, INK2); y += rowH; }
-        if (inst) {
-            T(F_LIGHT, 12.5f, RX, 414, L"In Meridian, press the comma key for settings and ? for the list of keys.", INK3);
-            toggleRow(I_T_LAUNCH, 424, L"Open Meridian now", opt.startMenu ? L"You can always find it in the Start menu." : L"Starts the clock straight away.", launchAfter, dt);
+        const bool oldClean = !inst && cleaningOldFolder;
+        eyebrow(inst ? L"ALL SET" : (oldClean ? L"CLEANED UP" : L"GOODBYE"));
+        T(F_SERIF, 50.f, RX, 116, inst ? L"Meridian is" : (oldClean ? L"Old folder" : L"Goodbye,"), INK);
+        T(F_SERIF_I, 50.f, RX, 170, inst ? L"ready." : (oldClean ? L"cleared." : L"for now."), GOLD);
+        const bool hasNotes = !fullNotes.empty();
+        float y = 204;
+        const float maxListH = hasNotes ? 105.f : ((inst || (oldClean && cleanupFromDone)) ? 182.f : 230.f);
+        const float rowH = std::min(hasNotes ? 18.f : 25.f, maxListH / std::max(1.f, (float)summary.size()));
+        const float fs = hasNotes ? (rowH < 15.f ? 10.6f : 12.f) : (rowH < 21.f ? 12.8f : 13.5f);
+        for (auto& s : summary) {
+            if (y > 204.f + maxListH) break;
+            checkMark(RX + 7, y - 4.5f, GOLD);
+            T(F_LIGHT, fs, RX + 26, y, g.ellipsize(F_LIGHT, fs, s, RW - 28.f), INK2);
+            y += rowH;
+        }
+        doneNotesView = {0, 0, 0, 0}; doneNotesBar = {0, 0, 0, 0}; doneScrollMax = 0.f;
+        if (hasNotes) {
+            // F13: Path-aware wrapped scrollable notes box — zero dropped warnings, smooth wheel/keyboard/slider scrolling.
+            const float boxY = std::min(312.f, y + 4.f);
+            const float boxH = std::max(72.f, 410.f - boxY);
+            const float nFs = 11.2f, lineH = 14.2f, padX = 12.f, barSpace = 16.f;
+            const float textW = RW - padX * 2.f - barSpace;
+            std::vector<std::wstring> allLines;
+            for (size_t i = 0; i < fullNotes.size(); ++i) {
+                const std::wstring prefix = fullNotes.size() > 1 ? L"\x2022 " : L"";
+                auto wl = wrapTextSafe(F_LIGHT, nFs, prefix + fullNotes[i], textW);
+                allLines.insert(allLines.end(), wl.begin(), wl.end());
+            }
+            const float viewTop = boxY + 21.f;
+            const float viewH = std::max(18.f, boxH - 27.f);
+            const float contentH = (float)allLines.size() * lineH + 4.f;
+            doneScrollMax = std::max(0.f, contentH - viewH);
+            doneScrollTarget = std::max(0.f, std::min(doneScrollMax, doneScrollTarget));
+            doneScrollShown = std::max(0.f, std::min(doneScrollMax, doneScrollShown));
+            if (std::fabs(doneScrollTarget - doneScrollShown) > 0.1f) doneScrollShown += (doneScrollTarget - doneScrollShown) * std::min(1.f, dt * 16.f);
+            else doneScrollShown = doneScrollTarget;
+
+            doneNotesView = {RX, boxY, RW, boxH};
+            g.fillRoundRect(RX, boxY, RW, boxH, 10.f, C({0.95f, 0.72f, 0.38f, 0.08f}));
+            g.strokeRoundRect(RX + 0.5f, boxY + 0.5f, RW - 1.f, boxH - 1.f, 10.f, C(gfx::withA(GOLD, 0.42f)), 1.f);
+            std::wstring hdr = L"NOTES & CLEANUP";
+            if (fullNotes.size() > 1) hdr += L"  \xB7  " + std::to_wstring(fullNotes.size()) + L" ITEMS";
+            if (doneScrollMax > 0.5f) hdr += L"  \xB7  SCROLL";
+            T(F_MONO_M, 9.2f, RX + padX, boxY + 14.f, hdr, GOLD, Align::Left, 0.12f);
+
+            g.pushClip(RX + 4.f, viewTop, RW - 8.f, viewH);
+            float ny = viewTop + 11.f - doneScrollShown;
+            for (const auto& nl : allLines) {
+                if (ny + lineH >= viewTop && ny - lineH <= viewTop + viewH) {
+                    T(F_LIGHT, nFs, RX + padX, ny, nl, INK);
+                }
+                ny += lineH;
+            }
+            g.popClip();
+
+            if (doneScrollMax > 0.5f) {
+                const float barX = RX + RW - 12.f, barY = viewTop + 2.f, barH = std::max(20.f, viewH - 4.f);
+                doneNotesBar = {barX, barY, 6.f, barH};
+                doneThumbH = std::max(20.f, barH * (viewH / std::max(viewH, contentH)));
+                doneThumbY = barY + (barH - doneThumbH) * (doneScrollShown / doneScrollMax);
+                g.fillRoundRect(barX, barY, 6.f, barH, 3.f, C({1, 1, 1, 0.08f}));
+                const bool hv = doneScrollDrag || (mx >= barX - 8.f && mx <= barX + 14.f && my >= barY && my <= barY + barH);
+                g.fillRoundRect(barX, doneThumbY, 6.f, doneThumbH, 3.f, C(gfx::withA(GOLD, hv ? 0.85f : 0.52f)));
+            }
+        }
+        const bool showLaunch = inst || (oldClean && cleanupFromDone);
+        if (showLaunch) {
+            if (!hasNotes) T(F_LIGHT, 12.2f, RX, 408, g.ellipsize(F_LIGHT, 12.2f, L"In Meridian, press the comma key for settings and ? for shortcuts.", RW), INK3);
+            toggleRow(I_T_LAUNCH, 418, L"Open Meridian now", startMenuOk ? L"You can always find it in the Start menu." : L"Starts the clock straight away.", launchAfter, dt);
         }
         const float by = 476;
-        button(I_PRIMARY, inst ? L"Finish" : L"Close", {RX + RW - 150, by, 150, 44}, true);
+        if (inst && !pendingOldDir.empty()) {
+            button(I_CLEANUP_OLD, L"Clean up old folder", {RX + RW - 150 - 12 - 196, by, 196, 44}, false);
+        }
+        button(I_PRIMARY, showLaunch ? L"Finish" : L"Close", {RX + RW - 150, by, 150, 44}, true);
     }
-    void pageError() {
+    void pageError(float dt) {
         eyebrow(L"SOMETHING WENT WRONG");
-        T(F_SERIF, 54.f, RX, 128, L"That did not", INK);
-        T(F_SERIF_I, 54.f, RX, 190, L"work.", GOLD);
+        T(F_SERIF, 50.f, RX, 116, L"That did not", INK);
+        T(F_SERIF_I, 50.f, RX, 170, L"work.", GOLD);
         std::wstring m; EnterCriticalSection(&cs); m = errMsg; LeaveCriticalSection(&cs);
-        float y = paragraph(F_LIGHT, 15.5f, RX, 238, RW, 25, m, INK2, 7);
-        paragraph(F_LIGHT, 13.f, RX, y + 10, RW, 20, L"Nothing else on your PC was changed beyond what is described above. You can try again.", INK3, 3);
+
+        // R14: Full path-aware wrapped scrollable error box — never truncates locked-file lists or retry advice.
+        errView = {0, 0, 0, 0}; errBar = {0, 0, 0, 0}; errScrollMax = 0.f;
+        const float boxY = 192.f, boxH = 216.f;
+        const float fs = 12.8f, lineH = 17.5f, padX = 14.f, barSpace = 16.f;
+        const float textW = RW - padX * 2.f - barSpace;
+        auto errLines = wrapTextSafe(F_LIGHT, fs, m, textW);
+        const float viewTop = boxY + 24.f;
+        const float viewH = std::max(24.f, boxH - 32.f);
+        const float contentH = (float)errLines.size() * lineH + 6.f;
+        errScrollMax = std::max(0.f, contentH - viewH);
+        errScrollTarget = std::max(0.f, std::min(errScrollMax, errScrollTarget));
+        errScrollShown = std::max(0.f, std::min(errScrollMax, errScrollShown));
+        if (errScrollDrag) errScrollShown = errScrollTarget;
+        else if (std::fabs(errScrollTarget - errScrollShown) > 0.1f) errScrollShown += (errScrollTarget - errScrollShown) * std::min(1.f, dt * 16.f);
+        else errScrollShown = errScrollTarget;
+
+        errView = {RX, boxY, RW, boxH};
+        g.fillRoundRect(RX, boxY, RW, boxH, 12.f, C({0.95f, 0.54f, 0.44f, 0.065f}));
+        g.strokeRoundRect(RX + 0.5f, boxY + 0.5f, RW - 1.f, boxH - 1.f, 12.f, C({0.95f, 0.62f, 0.48f, 0.36f}), 1.f);
+        std::wstring hdr = L"ERROR DETAILS";
+        if (errScrollMax > 0.5f) hdr += L"  \xB7  SCROLL";
+        T(F_MONO_M, 9.5f, RX + padX, boxY + 15.f, hdr, GOLD, Align::Left, 0.12f);
+
+        g.pushClip(RX + 4.f, viewTop, RW - 8.f, viewH);
+        float ey = viewTop + 13.f - errScrollShown;
+        for (const auto& ln : errLines) {
+            if (ey + lineH >= viewTop && ey - lineH <= viewTop + viewH) {
+                T(F_LIGHT, fs, RX + padX, ey, ln, INK);
+            }
+            ey += lineH;
+        }
+        g.popClip();
+
+        if (errScrollMax > 0.5f) {
+            const float barX = RX + RW - 12.f, barY = viewTop + 2.f, barH = std::max(20.f, viewH - 4.f);
+            errBar = {barX, barY, 6.f, barH};
+            errThumbH = std::max(22.f, barH * (viewH / std::max(viewH, contentH)));
+            errThumbY = barY + (barH - errThumbH) * (errScrollShown / errScrollMax);
+            g.fillRoundRect(barX, barY, 6.f, barH, 3.f, C({1, 1, 1, 0.08f}));
+            const bool hv = errScrollDrag || (mx >= barX - 8.f && mx <= barX + 14.f && my >= barY && my <= barY + barH);
+            g.fillRoundRect(barX, errThumbY, 6.f, errThumbH, 3.f, C(gfx::withA(GOLD, hv ? 0.85f : 0.52f)));
+        }
+
+        // Recovery hint is always visible below the details box and never pushed off-screen.
+        paragraph(F_LIGHT, 12.6f, RX, 426.f, RW, 17.5f, L"Close any programs using files listed above and choose Try again, or Close to leave everything else unchanged.", INK3, 2);
         buttonsRow(L"Close", I_SECOND, L"Try again");
     }
 
     // ---------------------------------------------------------------- one frame
     float dtLast = 0.016f;
     void draw() {
+        glass.beginFrame(dtLast, false);
         if (!g.begin()) return;
         const double t = nowSec() - t0;
         hits.clear();
@@ -713,27 +1179,35 @@ struct App {
             case Page::Notes: pageNotes(dtLast); break;
             case Page::Working: pageWorking(t); break;
             case Page::Done: pageDone(dtLast); break;
-            case Page::Error: pageError(); break;
+            case Page::Error: pageError(dtLast); break;
         }
         g.setOffset(0, 0); alpha = 1;
         songToast(dtLast);
-        if (!g.end()) { g.invalidateDeviceResources(); RECT rc; GetClientRect(hwnd, &rc); g.createWindowTarget(hwnd, rc.right, rc.bottom); g.setDpi(dpi); g.freeBitmap(moonBmp); moonKey = -1; }
+        glass.endFrame();
+        if (!g.end() && hwnd) { g.invalidateDeviceResources(); RECT rc; GetClientRect(hwnd, &rc); g.createWindowTarget(hwnd, rc.right, rc.bottom); g.setDpi(dpi); g.freeBitmap(moonBmp); moonKey = -1; }
     }
 
     // ---------------------------------------------------------------- the work (on its own thread, so the window keeps moving)
     static DWORD WINAPI workerProc(LPVOID p) {
         App* a = (App*)p; bool running = false; std::wstring err; std::vector<std::wstring> warns;
+        inst::InstallResult ir;
+        inst::UninstallResult ur;
         auto cb = [a](double f, const std::wstring& t) { EnterCriticalSection(&a->cs); a->progTarget = f; a->progLog.push_back({f, t}); LeaveCriticalSection(&a->cs); };
-        if (a->mode == Mode::Install) err = inst::install(a->pl, a->opt, cb, &running, &warns);
-        else err = inst::uninstall(a->pl, a->targetDir, a->deleteSettings, cb, &running);
-        EnterCriticalSection(&a->cs); a->errMsg = err; a->warnMsgs = warns; a->errRunning = running; a->workDone = true; LeaveCriticalSection(&a->cs);
+        SetupOperation operation;
+        if (!operation.acquired()) err = operation.message();
+        else if (a->mode == Mode::Install) {
+            ir = inst::installEx(a->pl, a->opt, cb);
+            err = ir.error; warns = ir.warnings; running = ir.stillRunning;
+        } else {
+            ur = inst::uninstallEx(a->pl, a->targetDir, a->deleteSettings, cb);
+            err = ur.error; running = ur.stillRunning;
+        }
+        EnterCriticalSection(&a->cs); a->lastInstallRes = ir; a->lastUninstRes = ur; a->errMsg = err; a->warnMsgs = warns; a->errRunning = running; a->workDone = true; LeaveCriticalSection(&a->cs);
         return 0;
     }
     void startWork() {
         if (worker) { WaitForSingleObject(worker, INFINITE); CloseHandle(worker); worker = nullptr; }
-        EnterCriticalSection(&cs); progTarget = 0; progShown = 0; progLog.clear(); progLog.push_back({0.0, L"Getting ready"}); workDone = false; errMsg.clear(); warnMsgs.clear(); LeaveCriticalSection(&cs);
-        doneAt = 0;
-        workStart = nowSec(); paceSec = 8.0 + 2.0 * (double)(GetTickCount() % 1000) / 1000.0;     // 8 to 10 seconds, a different one each time
+        EnterCriticalSection(&cs); progTarget = 0; progShown = 0; workStart = nowSec(); workDoneAt = 0; progLog.clear(); progLog.push_back({0.0, L"Getting ready"}); workDone = false; errMsg.clear(); warnMsgs.clear(); lastInstallRes = inst::InstallResult{}; lastUninstRes = inst::UninstallResult{}; LeaveCriticalSection(&cs);
         song::start();
         go(Page::Working);
         worker = CreateThread(nullptr, 0, workerProc, this, 0, nullptr);
@@ -746,28 +1220,37 @@ struct App {
     }
     void tick() {
         double t = nowSec(); float dt = (float)std::min(0.1, t - lastT); lastT = t; dtLast = std::max(0.001f, dt);
-        bool anim = page == Page::Working || pageT < 1.f || toastT > 0.f || t < activeUntil;
+        bool anim = page == Page::Working || pageT < 1.f || toastT > 0.f || t < activeUntil || glass.busy() || midScrollActive || notesScrollDrag || doneScrollDrag || errScrollDrag;
         for (int i = 0; i < I_COUNT; ++i) {
             float prev = hov[i]; animTo(hov[i], hover == i ? 1.f : 0.f, dt, 16.f);
             if (hov[i] != prev) anim = true;
         }
         pageT = std::min(1.f, pageT + dt / 0.40f);
         { float p1 = stepAnim, p2 = stepAnim2; animTo(stepAnim, opt.saver ? 1.f : 0.f, dt, 10.f); animTo(stepAnim2, (opt.saver && opt.sleep) ? 1.f : 0.f, dt, 10.f); if (stepAnim != p1 || stepAnim2 != p2) anim = true; }
-        if (std::fabs(scrollTarget - scrollShown) > 0.1f) anim = true;
+        if (std::fabs(scrollTarget - scrollShown) > 0.1f || std::fabs(doneScrollTarget - doneScrollShown) > 0.1f || std::fabs(errScrollTarget - errScrollShown) > 0.1f) anim = true;
         if (songOpen ? songK < 0.998f : songK > 0.002f) anim = true;
         if (!moonBmp.bmp && moonsprite::ready()) anim = true;
         if (page != Page::Working && std::fmod(t - t0 + 3.0, 13.0) < 1.05) anim = true;
         if (page == Page::Working) {
             EnterCriticalSection(&cs); double target = progTarget; bool done = workDone; std::wstring err = errMsg; LeaveCriticalSection(&cs);
-            // The work itself takes a moment; the bar does not. It fills over paceSec seconds (8 to 10) along a gently uneven curve, and never gets ahead of
-            // what has really been done (so on a slow PC it simply waits for the work, exactly as before).
-            const double u = std::min(1.0, (t - workStart) / paceSec), cap = paceCurve(u), want = std::min(target, cap);
-            if (u >= 1.0 && target >= 1.0) progShown = 1.0;
-            else { progShown += (want - progShown) * (1.0 - std::exp(-7.0 * dt)); if (std::fabs(want - progShown) < 0.0004) progShown = want; progShown = std::min(progShown, want); }
-            if (done && !err.empty()) { if (worker) { WaitForSingleObject(worker, INFINITE); CloseHandle(worker); worker = nullptr; } failedOnce = true; go(Page::Error); }
-            else if (done && progShown >= 0.999) {
-                if (doneAt == 0) doneAt = t;
-                if (t - doneAt > 0.6) { if (worker) { WaitForSingleObject(worker, INFINITE); CloseHandle(worker); worker = nullptr; } buildSummary(); progShown = 1; go(Page::Done); }
+            // Smooth musical Moon-filling pace for the GUI wizard (silent /S never enters Page::Working; errors show immediately).
+            if (done && !err.empty()) {
+                if (worker) { WaitForSingleObject(worker, INFINITE); CloseHandle(worker); worker = nullptr; }
+                failedOnce = true; go(Page::Error);
+            } else {
+                const double minDur = (mode == Mode::Install) ? 14.0 : 8.0;
+                const double u = std::max(0.0, std::min(1.0, (t - workStart) / minDur));
+                const double paced = u * u * (3.0 - 2.0 * u);
+                const double cap = done ? 1.0 : std::min(0.94, target);
+                progShown = std::max(progShown, std::min(cap, paced));
+                if (done && progShown >= 0.998) {
+                    progShown = 1.0;
+                    if (workDoneAt <= 0.0) workDoneAt = t;
+                    if (t - workDoneAt >= 0.40) {
+                        if (worker) { WaitForSingleObject(worker, INFINITE); CloseHandle(worker); worker = nullptr; }
+                        buildSummary(); go(Page::Done);
+                    }
+                }
             }
         }
         if (isStepper(down)) {                                                         // hold to repeat
@@ -804,7 +1287,10 @@ struct App {
                     bool nonEmpty = false; WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
                     if (h != INVALID_HANDLE_VALUE) { do { if (wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..")) nonEmpty = true; } while (!nonEmpty && FindNextFileW(h, &fd)); FindClose(h); }
                     std::wstring nm = inst::exeName(dir);
-                    if (nonEmpty && _wcsicmp(nm.c_str(), L"Meridian") != 0 && !inst::fileExists(dir + L"\\Meridian.exe") && !inst::pathsEqual(dir, ex.dir)) dir += L"\\Meridian";   // never scatter files into a folder that is already in use
+                    const bool isDriveRoot = dir.size() == 3 && dir[1] == L':' && dir[2] == L'\\';
+                    if (isDriveRoot || (nonEmpty && _wcsicmp(nm.c_str(), L"Meridian") != 0 && !inst::fileExists(dir + L"\\Meridian.exe") && !inst::pathsEqual(dir, ex.dir))) {
+                        dir += (dir.back() == L'\\' ? L"Meridian" : L"\\Meridian");   // never scatter files into a drive root or folder already in use
+                    }
                     if (inst::validInstallDir(dir)) { opt.dir = dir; ok = true; }
                 }
                 it->Release();
@@ -814,7 +1300,8 @@ struct App {
         return ok;
     }
     void finish() {
-        if (mode == Mode::Install && launchAfter && page == Page::Done) ShellExecuteW(hwnd, L"open", (opt.dir + L"\\Meridian.exe").c_str(), nullptr, opt.dir.c_str(), SW_SHOWNORMAL);
+        const bool canLaunch = (mode == Mode::Install || (cleaningOldFolder && cleanupFromDone)) && launchAfter && page == Page::Done;
+        if (canLaunch) ShellExecuteW(hwnd, L"open", (opt.dir + L"\\Meridian.exe").c_str(), nullptr, opt.dir.c_str(), SW_SHOWNORMAL);
         DestroyWindow(hwnd);
     }
     void click(int id) {
@@ -829,10 +1316,32 @@ struct App {
                 break;
             case I_SECOND:
                 if (page == Page::Welcome && mode == Mode::Install) go(Page::Customise);
-                else if (page == Page::Welcome && uninstallFromSetup) cancelUninstall();
+                else if (page == Page::Welcome && (uninstallFromSetup || cleanupFromDone)) cancelUninstall();
                 else if (page == Page::Welcome || page == Page::Error) DestroyWindow(hwnd);
                 break;
             case I_UNINSTALL: if (page == Page::Welcome && mode == Mode::Install) beginUninstall(); break;
+            case I_CLEANUP_OLD:
+                if (page == Page::Done && mode == Mode::Install && !pendingOldDir.empty()) {
+                    if (!inst::dirExists(pendingOldDir) || !inst::looksInstalled(pendingOldDir)) {
+                        pendingOldDir.clear();
+                        toast = L"OLD FOLDER ALREADY CLEARED";
+                        toastT = 2.0f;
+                        break;
+                    }
+                    savedDonePendingOldDir = pendingOldDir;
+                    savedDoneSummary = summary;
+                    savedDoneFullNotes = fullNotes;
+                    ex = inst::detect();
+                    mode = Mode::Uninstall;
+                    targetDir = pendingOldDir;
+                    deleteSettings = false;
+                    uninstallFromSetup = false;
+                    cleaningOldFolder = true;
+                    cleanupFromDone = true;
+                    SetWindowTextW(hwnd, L"Clean up old Meridian folder");
+                    go(Page::Welcome);
+                }
+                break;
             case I_LINK_CUSTOM: if (page == Page::Welcome && mode == Mode::Install) go(Page::Customise); break;
             case I_SONG: songOpen = !songOpen; break;
             case I_MUTE: song::setMuted(!song::muted()); break;
@@ -873,11 +1382,23 @@ struct App {
             int idx = -1; for (size_t i = 0; i < hits.size(); ++i) if (hits[i].id == focus) idx = (int)i;
             idx = shift ? (idx <= 0 ? (int)hits.size() - 1 : idx - 1) : (idx + 1) % (int)hits.size();
             focus = hits[idx].id;
-        } else if (vk == VK_SPACE) { if (focus) click(focus); }
-        else if (vk == VK_RETURN) { if (focus) click(focus); else click(I_PRIMARY); }
+        } else if (vk == VK_SPACE || vk == VK_RETURN) {
+            const int targetId = focus ? focus : (vk == VK_RETURN ? (int)I_PRIMARY : 0);
+            if (targetId) {
+                for (int i = (int)hits.size() - 1; i >= 0; --i) {
+                    if (hits[i].id == targetId) {
+                        const Rect& hr = hits[i].r;
+                        glass.onPress((uint64_t)targetId + 100ULL, hr.x + hr.w * 0.5f, hr.y + hr.h * 0.5f, hr.x, hr.y, hr.w, hr.h, 1.15f, false);
+                        break;
+                    }
+                }
+                click(targetId);
+            }
+        }
         else if (vk == VK_ESCAPE) {
+            if (midScrollActive || notesScrollDrag || doneScrollDrag || errScrollDrag) { stopNotesScrollModes(); ReleaseCapture(); return; }
             if (page == Page::Customise || page == Page::Away || page == Page::Notes) click(I_BACK);
-            else if (page == Page::Welcome && uninstallFromSetup) cancelUninstall();
+            else if (page == Page::Welcome && (uninstallFromSetup || cleanupFromDone)) cancelUninstall();
             else DestroyWindow(hwnd);
         } else if (page == Page::Notes) {
             float vh = notesView.h;
@@ -885,6 +1406,18 @@ struct App {
             else if (vk == VK_NEXT) scrollTarget += vh - 40; else if (vk == VK_PRIOR) scrollTarget -= vh - 40;
             else if (vk == VK_HOME) scrollTarget = 0; else if (vk == VK_END) scrollTarget = scrollMax;
             scrollTarget = std::max(0.f, std::min(scrollMax, scrollTarget));
+        } else if (page == Page::Done && doneScrollMax > 0.5f) {
+            float vh = std::max(40.f, doneNotesView.h - 24.f);
+            if (vk == VK_DOWN) doneScrollTarget += 28; else if (vk == VK_UP) doneScrollTarget -= 28;
+            else if (vk == VK_NEXT) doneScrollTarget += vh - 16; else if (vk == VK_PRIOR) doneScrollTarget -= vh - 16;
+            else if (vk == VK_HOME) doneScrollTarget = 0; else if (vk == VK_END) doneScrollTarget = doneScrollMax;
+            doneScrollTarget = std::max(0.f, std::min(doneScrollMax, doneScrollTarget));
+        } else if (page == Page::Error && errScrollMax > 0.5f) {
+            float vh = std::max(40.f, errView.h - 32.f);
+            if (vk == VK_DOWN) errScrollTarget += 28; else if (vk == VK_UP) errScrollTarget -= 28;
+            else if (vk == VK_NEXT) errScrollTarget += vh - 18; else if (vk == VK_PRIOR) errScrollTarget -= vh - 18;
+            else if (vk == VK_HOME) errScrollTarget = 0; else if (vk == VK_END) errScrollTarget = errScrollMax;
+            errScrollTarget = std::max(0.f, std::min(errScrollMax, errScrollTarget));
         } else if (page == Page::Away && opt.saver && (vk == VK_UP || vk == VK_RIGHT || vk == VK_DOWN || vk == VK_LEFT)) {
             bool up = vk == VK_UP || vk == VK_RIGHT;
             if (inSleepGroup(focus) && opt.sleep) setSleep(up ? sleepUp(opt.sleepMinutes) : sleepDown(opt.sleepMinutes));
@@ -894,6 +1427,10 @@ struct App {
     void wheel(int delta) {
         if (page == Page::Notes && notesView.has(mx, my)) {
             scrollTarget = std::max(0.f, std::min(scrollMax, scrollTarget - delta / 120.f * 54.f));
+        } else if (page == Page::Done && doneScrollMax > 0.5f && doneNotesView.has(mx, my)) {
+            doneScrollTarget = std::max(0.f, std::min(doneScrollMax, doneScrollTarget - delta / 120.f * 42.f));
+        } else if (page == Page::Error && errScrollMax > 0.5f && errView.has(mx, my)) {
+            errScrollTarget = std::max(0.f, std::min(errScrollMax, errScrollTarget - delta / 120.f * 42.f));
         }
         else if (page == Page::Away && opt.saver) {
             bool up = delta > 0;
@@ -932,13 +1469,134 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(h, &ps); if (a && !IsIconic(h)) a->draw(); EndPaint(h, &ps); return 0; }
         case WM_TIMER: if (a && (!IsIconic(h) || a->page == Page::Working)) a->tick(); return 0;
-        case WM_MOUSEMOVE: { if (a) { a->activeUntil = nowSec() + 0.5; a->mouseMove((short)LOWORD(l), (short)HIWORD(l)); } TRACKMOUSEEVENT te{sizeof(te), TME_LEAVE, h, 0}; TrackMouseEvent(&te); return 0; }
-        case WM_MOUSELEAVE: if (a) { a->activeUntil = nowSec() + 0.5; a->hover = 0; a->mx = a->my = -1; } return 0;
-        case WM_LBUTTONDOWN: if (a) { a->activeUntil = nowSec() + 0.8; a->mouseMove((short)LOWORD(l), (short)HIWORD(l)); a->down = a->hover; a->focus = 0; SetCapture(h); if (isStepper(a->down)) a->click(a->down); } return 0;
-        case WM_LBUTTONUP: if (a) { ReleaseCapture(); a->activeUntil = nowSec() + 0.8; a->mouseMove((short)LOWORD(l), (short)HIWORD(l)); int d = a->down; a->down = 0; if (d && d == a->hover && !isStepper(d)) a->click(d); } return 0;
+        case WM_MOUSEMOVE: {
+            if (a) {
+                a->activeUntil = nowSec() + 0.5;
+                a->mouseMove((short)LOWORD(l), (short)HIWORD(l));
+                if (a->notesScrollDrag && a->scrollMax > 0.f && a->notesBar.h > a->notesThumbH) {
+                    const float f = std::max(0.f, std::min(1.f, (a->my - a->notesBar.y - a->notesScrollDragOff) / std::max(1.f, a->notesBar.h - a->notesThumbH)));
+                    a->scrollTarget = a->scrollShown = f * a->scrollMax;
+                }
+                if (a->doneScrollDrag && a->doneScrollMax > 0.f && a->doneNotesBar.h > a->doneThumbH) {
+                    const float f = std::max(0.f, std::min(1.f, (a->my - a->doneNotesBar.y - a->doneScrollDragOff) / std::max(1.f, a->doneNotesBar.h - a->doneThumbH)));
+                    a->doneScrollTarget = a->doneScrollShown = f * a->doneScrollMax;
+                }
+                if (a->errScrollDrag && a->errScrollMax > 0.f && a->errBar.h > a->errThumbH) {
+                    const float f = std::max(0.f, std::min(1.f, (a->my - a->errBar.y - a->errScrollDragOff) / std::max(1.f, a->errBar.h - a->errThumbH)));
+                    a->errScrollTarget = a->errScrollShown = f * a->errScrollMax;
+                }
+                if (a->midScrollActive && a->midScrollHold && std::fabs(a->my - a->midScrollOriginY) > 10.f) a->midScrollMoved = true;
+            }
+            TRACKMOUSEEVENT te{sizeof(te), TME_LEAVE, h, 0}; TrackMouseEvent(&te);
+            return 0;
+        }
+        case WM_MOUSELEAVE: if (a) { a->activeUntil = nowSec() + 0.5; a->hover = 0; if (!a->notesScrollDrag && !a->doneScrollDrag && !a->errScrollDrag && !a->midScrollHold) { a->mx = a->my = -1; a->glass.cancelHold(); } } return 0;
+        case WM_CAPTURECHANGED: if (a) { a->down = 0; a->notesScrollDrag = false; a->doneScrollDrag = false; a->errScrollDrag = false; if (a->midScrollHold) a->stopNotesScrollModes(); a->glass.cancelHold(); } return 0;
+        case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE && a) { a->down = 0; a->stopNotesScrollModes(); a->glass.cancelHold(); } break;
+        case WM_MBUTTONDOWN: if (a) {
+            a->activeUntil = nowSec() + 0.8;
+            a->mouseMove((short)LOWORD(l), (short)HIWORD(l));
+            if (a->midScrollActive) { a->stopNotesScrollModes(); ReleaseCapture(); return 0; }
+            if (a->page == Page::Notes && a->scrollMax > 0.f && a->notesView.has(a->mx, a->my)) {
+                a->notesScrollDrag = false;
+                a->midScrollActive = true; a->midScrollHold = true; a->midScrollMoved = false;
+                a->midScrollOriginX = a->mx; a->midScrollOriginY = a->my;
+                SetCapture(h);
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+            }
+        } return 0;
+        case WM_MBUTTONUP: if (a && a->midScrollActive) {
+            if (a->midScrollMoved) a->stopNotesScrollModes();
+            else { a->midScrollHold = false; SetCursor(LoadCursorW(nullptr, IDC_SIZEALL)); }
+            ReleaseCapture();
+        } return 0;
+        case WM_RBUTTONDOWN: if (a && a->midScrollActive) { a->stopNotesScrollModes(); ReleaseCapture(); return 0; } break;
+        case WM_LBUTTONDOWN: if (a) {
+            a->activeUntil = nowSec() + 0.8;
+            a->mouseMove((short)LOWORD(l), (short)HIWORD(l));
+            if (a->midScrollActive) { a->stopNotesScrollModes(); ReleaseCapture(); return 0; }
+            // Direct live drag capture for the Liquid Glass Notes scrollbar slider
+            if (a->page == Page::Notes && a->scrollMax > 0.f && a->notesBar.w > 0.f &&
+                a->mx >= a->notesBar.x - 10.f && a->mx <= a->notesBar.x + a->notesBar.w + 10.f &&
+                a->my >= a->notesBar.y && a->my <= a->notesBar.y + a->notesBar.h) {
+                a->notesScrollDrag = true;
+                if (a->my >= a->notesThumbY && a->my <= a->notesThumbY + a->notesThumbH) a->notesScrollDragOff = a->my - a->notesThumbY;
+                else {
+                    a->notesScrollDragOff = a->notesThumbH * 0.5f;
+                    const float f = std::max(0.f, std::min(1.f, (a->my - a->notesBar.y - a->notesScrollDragOff) / std::max(1.f, a->notesBar.h - a->notesThumbH)));
+                    a->scrollTarget = a->scrollShown = f * a->scrollMax;
+                }
+                a->glass.onPress(999ULL, a->mx, a->my, a->notesBar.x, a->notesThumbY, a->notesBar.w, a->notesThumbH, 1.f, true);
+                SetCapture(h);
+                return 0;
+            }
+            // Direct live drag capture for the Done page scrollable notices bar
+            if (a->page == Page::Done && a->doneScrollMax > 0.5f && a->doneNotesBar.w > 0.f &&
+                a->mx >= a->doneNotesBar.x - 10.f && a->mx <= a->doneNotesBar.x + a->doneNotesBar.w + 10.f &&
+                a->my >= a->doneNotesBar.y && a->my <= a->doneNotesBar.y + a->doneNotesBar.h) {
+                a->doneScrollDrag = true;
+                if (a->my >= a->doneThumbY && a->my <= a->doneThumbY + a->doneThumbH) a->doneScrollDragOff = a->my - a->doneThumbY;
+                else {
+                    a->doneScrollDragOff = a->doneThumbH * 0.5f;
+                    const float f = std::max(0.f, std::min(1.f, (a->my - a->doneNotesBar.y - a->doneScrollDragOff) / std::max(1.f, a->doneNotesBar.h - a->doneThumbH)));
+                    a->doneScrollTarget = a->doneScrollShown = f * a->doneScrollMax;
+                }
+                SetCapture(h);
+                return 0;
+            }
+            // Direct live drag capture for the Error page scrollable details bar (R14)
+            if (a->page == Page::Error && a->errScrollMax > 0.5f && a->errBar.w > 0.f &&
+                a->mx >= a->errBar.x - 10.f && a->mx <= a->errBar.x + a->errBar.w + 10.f &&
+                a->my >= a->errBar.y && a->my <= a->errBar.y + a->errBar.h) {
+                a->errScrollDrag = true;
+                if (a->my >= a->errThumbY && a->my <= a->errThumbY + a->errThumbH) a->errScrollDragOff = a->my - a->errThumbY;
+                else {
+                    a->errScrollDragOff = a->errThumbH * 0.5f;
+                    const float f = std::max(0.f, std::min(1.f, (a->my - a->errBar.y - a->errScrollDragOff) / std::max(1.f, a->errBar.h - a->errThumbH)));
+                    a->errScrollTarget = a->errScrollShown = f * a->errScrollMax;
+                }
+                SetCapture(h);
+                return 0;
+            }
+            a->down = a->hover; a->focus = 0; SetCapture(h);
+            if (a->down) {
+                for (int i = (int)a->hits.size() - 1; i >= 0; --i) {
+                    if (a->hits[i].id == a->down) {
+                        const Rect& hr = a->hits[i].r;
+                        a->glass.onPress((uint64_t)a->down + 100ULL, a->mx, a->my, hr.x, hr.y, hr.w, hr.h, 1.15f, true);
+                        break;
+                    }
+                }
+            }
+            if (isStepper(a->down)) a->click(a->down);
+        } return 0;
+        case WM_LBUTTONUP: if (a) {
+            if (a->notesScrollDrag) { a->notesScrollDrag = false; a->glass.onRelease(); if (GetCapture() == h) ReleaseCapture(); InvalidateRect(h, nullptr, FALSE); return 0; }
+            if (a->doneScrollDrag) { a->doneScrollDrag = false; if (GetCapture() == h) ReleaseCapture(); InvalidateRect(h, nullptr, FALSE); return 0; }
+            if (a->errScrollDrag) { a->errScrollDrag = false; if (GetCapture() == h) ReleaseCapture(); InvalidateRect(h, nullptr, FALSE); return 0; }
+            const int d = a->down;
+            a->down = 0;
+            a->glass.onRelease();
+            if (GetCapture() == h) ReleaseCapture();
+            a->activeUntil = nowSec() + 0.8; a->mouseMove((short)LOWORD(l), (short)HIWORD(l));
+            if (d && d == a->hover && !isStepper(d)) a->click(d);
+            InvalidateRect(h, nullptr, FALSE);
+        } return 0;
         case WM_MOUSEWHEEL: if (a) { a->activeUntil = nowSec() + 0.8; a->wheel((short)HIWORD(w)); } return 0;
         case WM_KEYDOWN: if (a) { a->activeUntil = nowSec() + 0.8; a->keyDown(w); } return 0;
-        case WM_SETCURSOR: if (LOWORD(l) == HTCLIENT && a && a->hover) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; } break;
+        case WM_SETCURSOR: if (LOWORD(l) == HTCLIENT && a) {
+            if (a->midScrollActive) { SetCursor(LoadCursorW(nullptr, IDC_SIZEALL)); return TRUE; }
+            const bool overBar = a->page == Page::Notes && a->scrollMax > 0.f && a->notesBar.w > 0.f &&
+                a->mx >= a->notesBar.x - 10.f && a->mx <= a->notesBar.x + a->notesBar.w + 10.f &&
+                a->my >= a->notesBar.y && a->my <= a->notesBar.y + a->notesBar.h;
+            const bool overDoneBar = a->page == Page::Done && a->doneScrollMax > 0.5f && a->doneNotesBar.w > 0.f &&
+                a->mx >= a->doneNotesBar.x - 10.f && a->mx <= a->doneNotesBar.x + a->doneNotesBar.w + 10.f &&
+                a->my >= a->doneNotesBar.y && a->my <= a->doneNotesBar.y + a->doneNotesBar.h;
+            const bool overErrBar = a->page == Page::Error && a->errScrollMax > 0.5f && a->errBar.w > 0.f &&
+                a->mx >= a->errBar.x - 10.f && a->mx <= a->errBar.x + a->errBar.w + 10.f &&
+                a->my >= a->errBar.y && a->my <= a->errBar.y + a->errBar.h;
+            if (a->hover || a->notesScrollDrag || overBar || a->doneScrollDrag || overDoneBar || a->errScrollDrag || overErrBar) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        } break;
         case WM_DPICHANGED: if (a) {
             a->dpi = (float)HIWORD(w); fitWindow(h, a->dpi, (const RECT*)l);
             RECT rc; GetClientRect(h, &rc);
@@ -960,18 +1618,87 @@ struct Args {
     int saverMin = 0, sleepMin = 0; bool noSleep = false, run = false, noDesk = false, noStart = false, noGta = false, noHal = false;
 };
 static bool startsWithI(const std::wstring& s, const wchar_t* p) { size_t n = wcslen(p); return s.size() >= n && _wcsnicmp(s.c_str(), p, n) == 0; }
-static Args parseArgs() {
+static Args parseArgsFromLine(const std::wstring& raw) {
     Args a;
-    std::wstring raw = GetCommandLineW();
-    int argc = 0; LPWSTR* argv = CommandLineToArgvW(raw.c_str(), &argc);
-    for (int i = 1; argv && i < argc; ++i) {
-        std::wstring s = argv[i];
+    size_t i = 0, n = raw.size();
+    auto skipWs = [&]() { while (i < n && (raw[i] == L' ' || raw[i] == L'\t')) ++i; };
+    // Skip argv[0] (executable path)
+    skipWs();
+    if (i < n && raw[i] == L'"') {
+        ++i;
+        while (i < n && raw[i] != L'"') ++i;
+        if (i < n) ++i;
+    } else {
+        while (i < n && raw[i] != L' ' && raw[i] != L'\t') ++i;
+    }
+
+    auto readSwitchToken = [&](std::wstring& out) -> bool {
+        out.clear();
+        skipWs();
+        if (i >= n) return false;
+        // Special handling for /D= (and "/D=...) so quoted trailing backslashes like /D="C:\Tools\Meridian\" /S never eat `/S`,
+        // partially quoted paths like /D="%LOCALAPPDATA%"\Meridian /S assemble intact, and explicit empty `/D=` / `/D=""` sets `hasDir = true`.
+        const bool leadQuote = (raw[i] == L'"');
+        const size_t probe = leadQuote ? (i + 1) : i;
+        if (probe + 3 <= n && _wcsnicmp(raw.c_str() + probe, L"/D=", 3) == 0) {
+            i = probe + 3;
+            std::wstring val;
+            auto consumeContiguous = [&]() {
+                bool inQ = false;
+                while (i < n) {
+                    const wchar_t c = raw[i];
+                    if (!inQ && (c == L' ' || c == L'\t' || c == L'/')) break;
+                    if (c == L'"') { inQ = !inQ; ++i; continue; }
+                    val.push_back(c);
+                    ++i;
+                }
+            };
+            if (leadQuote) {
+                while (i < n && raw[i] != L'"') val.push_back(raw[i++]);
+                if (i < n && raw[i] == L'"') ++i;
+                consumeContiguous();
+            } else if (i < n && raw[i] == L'"') {
+                ++i;
+                while (i < n && raw[i] != L'"') val.push_back(raw[i++]);
+                if (i < n && raw[i] == L'"') ++i;
+                consumeContiguous();
+            } else {
+                while (i < n) {
+                    if ((raw[i] == L' ' || raw[i] == L'\t') && i + 1 < n) {
+                        size_t j = i;
+                        while (j < n && (raw[j] == L' ' || raw[j] == L'\t')) ++j;
+                        if (j < n && (raw[j] == L'/' || (raw[j] == L'"' && j + 1 < n && raw[j + 1] == L'/'))) break;
+                    }
+                    if (raw[i] == L'"') {
+                        ++i;
+                        while (i < n && raw[i] != L'"') val.push_back(raw[i++]);
+                        if (i < n && raw[i] == L'"') ++i;
+                        continue;
+                    }
+                    val.push_back(raw[i++]);
+                }
+                while (!val.empty() && (val.back() == L' ' || val.back() == L'\t')) val.pop_back();
+            }
+            out = L"/D=" + val;
+            return true;
+        }
+        bool inQ = false;
+        while (i < n) {
+            wchar_t c = raw[i];
+            if (!inQ && (c == L' ' || c == L'\t')) break;
+            if (c == L'"') { inQ = !inQ; ++i; continue; }
+            out.push_back(c);
+            ++i;
+        }
+        return true;
+    };
+
+    std::wstring s;
+    while (readSwitchToken(s)) {
+        if (s.empty()) continue;
         if (startsWithI(s, L"/D=")) {
-            std::wstring v = s.substr(3);
-            while (i + 1 < argc && argv[i + 1][0] != L'/') { v += L' '; v += argv[++i]; }
-            while (!v.empty() && (v.back() == L' ' || v.back() == L'"')) v.pop_back();
-            while (!v.empty() && v.front() == L'"') v.erase(0, 1);
-            a.hasDir = !v.empty(); a.dir = v;
+            a.hasDir = true;
+            a.dir = s.substr(3);
             continue;
         }
         if (!_wcsicmp(s.c_str(), L"/S")) a.silent = true;
@@ -979,7 +1706,7 @@ static Args parseArgs() {
         else if (!_wcsicmp(s.c_str(), L"/_from")) a.fromTemp = true;
         else if (!_wcsicmp(s.c_str(), L"/DeleteSettings")) a.deleteSettings = true;
         else if (startsWithI(s, L"/_dir=")) a.targetDir = s.substr(6);
-        else if (startsWithI(s, L"/_parent=")) a.parentPid = (DWORD)_wtoi(s.c_str() + 9);
+        else if (startsWithI(s, L"/_parent=")) a.parentPid = (DWORD)wcstoul(s.c_str() + 9, nullptr, 10);
         else if (startsWithI(s, L"/_sync=")) a.syncName = s.substr(7);
         else if (startsWithI(s, L"/ScreenSaver=")) { int m = _wtoi(s.c_str() + 13); if (m >= 1) a.saverMin = m; }
         else if (startsWithI(s, L"/SleepAfter=")) { int m = _wtoi(s.c_str() + 12); if (m >= 1) a.sleepMin = m; }
@@ -990,9 +1717,9 @@ static Args parseArgs() {
         else if (!_wcsicmp(s.c_str(), L"/NoGTA")) a.noGta = true;
         else if (!_wcsicmp(s.c_str(), L"/NoHalloween")) a.noHal = true;
     }
-    if (argv) LocalFree(argv);
     return a;
 }
+static Args parseArgs() { return parseArgsFromLine(GetCommandLineW()); }
 static std::wstring selfPath() { wchar_t b[MAX_PATH * 2]; DWORD n = GetModuleFileNameW(nullptr, b, MAX_PATH * 2); return n && n < MAX_PATH * 2 ? std::wstring(b, n) : L""; }
 static void signalSilentSync(const std::wstring& syncName, DWORD rc) {
     if (syncName.empty()) return;
@@ -1006,7 +1733,7 @@ static void signalSilentSync(const std::wstring& syncName, DWORD rc) {
     }
 }
 // Copies this program into %TEMP% and starts the copy as the uninstaller for `dir`.
-// In silent mode (`silentRc != nullptr`), waits until the worker finishes removing the app and reports its real exit code (0/2/3),
+// In silent mode (`silentRc != nullptr`), waits until the worker finishes removing the app and reports its real exit code (0/1/2/3/4/5),
 // then exits so the worker can finish removing uninstall.exe and the empty folder right afterwards.
 static bool startTempUninstaller(const std::wstring& self, const std::wstring& dir, bool silent, bool deleteSettings, int* silentRc) {
     if (self.empty()) return false;
@@ -1028,6 +1755,15 @@ static bool startTempUninstaller(const std::wstring& self, const std::wstring& d
         hMap = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(DWORD), (syncName + L"_rc").c_str());
         if (hMap) { rcPtr = (DWORD*)MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(DWORD)); if (rcPtr) *rcPtr = 2; }
         hEv = CreateEventW(nullptr, TRUE, FALSE, (syncName + L"_ev").c_str());
+    }
+
+    if (silent && silentRc && (!hMap || !rcPtr || !hEv)) {
+        if (rcPtr) UnmapViewOfFile(rcPtr);
+        if (hMap) CloseHandle(hMap);
+        if (hEv) CloseHandle(hEv);
+        DeleteFileW(copy.c_str());
+        *silentRc = 2;
+        return false;
     }
 
     std::wstring cl = L"\"" + copy + L"\" /uninstall /_from \"/_dir=" + cleanDir + L"\"" + (silent ? L" /S" : L"") + (deleteSettings ? L" /DeleteSettings" : L"");
@@ -1080,27 +1816,70 @@ static void deleteSelfLater(const std::wstring& exe) {
     if (CreateProcessW(cmdExe.c_str(), c.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) { CloseHandle(pi.hProcess); CloseHandle(pi.hThread); }
 }
 
+static bool isTempUninstallerCopy(const std::wstring& self) {
+    if (self.empty()) return false;
+    wchar_t tmp[MAX_PATH];
+    const DWORD tn = GetTempPathW(MAX_PATH, tmp);
+    if (tn == 0 || tn >= MAX_PATH) return false;
+    const std::wstring tempDir(tmp, tn);
+    const std::wstring nm = inst::exeName(self);
+    return inst::sameInstallDir(inst::parentDir(self), tempDir) &&
+           nm.size() > 19 && _wcsnicmp(nm.c_str(), L"meridian-uninstall-", 19) == 0;
+}
+
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     Args args = parseArgs();
     const std::wstring self = selfPath();
+    // Never trust unvalidated `/_from` on a non-temp binary (prevents self-deleting Meridian-Setup or bypassing ownership checks!).
+    if (args.fromTemp && !isTempUninstallerCopy(self)) args.fromTemp = false;
+    // RAII guard ensures `%TEMP%\meridian-uninstall-*.exe` is ALWAYS scheduled for deletion on EVERY exit path!
+    struct TempSelfGuard {
+        bool active;
+        std::wstring path;
+        ~TempSelfGuard() { if (active) deleteSelfLater(path); }
+    } tempGuard{args.fromTemp, self};
 
-    // ---- an uninstaller started from the install folder hands over to a temporary copy of itself
-    if (args.uninstall && !args.fromTemp) {
-        std::wstring dir = inst::parentDir(self);
-        if (_wcsicmp(inst::exeName(self).c_str(), L"uninstall.exe") == 0 && inst::looksInstalled(dir)) {      // (also after an uninstall that left a file behind: Meridian.exe may be gone while Windows still lists it)
-            int silentRc = 0;
-            if (startTempUninstaller(self, dir, args.silent, args.deleteSettings, args.silent ? &silentRc : nullptr)) return silentRc;
-            args.targetDir = dir;                           // could not make the copy: uninstall in place (the uninstaller itself may stay behind)
-        }
+    // ---- an uninstaller started from an install folder (whether double-clicked or passed /uninstall) ALWAYS binds strictly to its own folder.
+    // A stale or orphaned uninstall.exe must NEVER open the update wizard or target a different registered installation.
+    std::wstring selfTargetDir;
+    const inst::UninstLaunchAction uAct = inst::resolveUninstallerLaunch(self, args.fromTemp, selfTargetDir);
+    if (uAct == inst::UninstLaunchAction::RejectUnowned) {
+        if (!args.silent) MessageBoxW(nullptr,
+            (L"This uninstaller does not belong to an active Meridian installation in:\n" + selfTargetDir +
+             L"\n\nTo remove Meridian, use Settings > Apps or run uninstall.exe from the current install folder.").c_str(),
+            L"Meridian Setup", MB_ICONWARNING);
+        signalSilentSync(args.syncName, 2);
+        return 2;
+    }
+    if (uAct == inst::UninstLaunchAction::RunForSelfDir) {
+        args.uninstall = true;
+        int silentRc = args.silent ? 2 : 0;
+        if (startTempUninstaller(self, selfTargetDir, args.silent, args.deleteSettings, args.silent ? &silentRc : nullptr)) return silentRc;
+        if (args.silent) return 2;
+        args.targetDir = selfTargetDir;                 // could not make the copy: uninstall in place (the uninstaller itself may stay behind)
     }
 
     // one setup at a time (the uninstaller's temporary copy is a different step, so it is not blocked by the program that started it)
-    HANDLE once = CreateMutexW(nullptr, FALSE, args.fromTemp ? L"Local\\MeridianSetupUninstallStep" : L"Local\\MeridianSetupRunning");
-    if (once && GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (!args.silent) MessageBoxW(nullptr, L"Meridian Setup is already open.", L"Meridian Setup", MB_ICONINFORMATION);
-        signalSilentSync(args.syncName, 4);
-        return 4;
+    const wchar_t* mutexName = args.fromTemp ? L"Local\\MeridianSetupUninstallStep" : L"Local\\MeridianSetupRunning";
+    HANDLE once = nullptr;
+    {
+        const ULONGLONG deadline = (args.silent && args.fromTemp) ? (GetTickCount64() + 8000ULL) : 0ULL;
+        for (;;) {
+            once = CreateMutexW(nullptr, FALSE, mutexName);
+            const DWORD merr = GetLastError();
+            if (!once || merr != ERROR_ALREADY_EXISTS) break;
+            if (deadline == 0ULL || GetTickCount64() >= deadline) {
+                CloseHandle(once);
+                once = nullptr;
+                if (!args.silent) MessageBoxW(nullptr, L"Meridian Setup is already open.", L"Meridian Setup", MB_ICONINFORMATION);
+                signalSilentSync(args.syncName, 4);
+                return 4;
+            }
+            CloseHandle(once);
+            once = nullptr;
+            Sleep(80);
+        }
     }
 
     Payload pl;
@@ -1115,7 +1894,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     app.ex = inst::detect();
     app.mode = args.uninstall ? Mode::Uninstall : Mode::Install;
     if (args.uninstall) {
-        app.targetDir = !args.targetDir.empty() ? args.targetDir : (app.ex.found ? app.ex.dir : L"");
+        std::wstring td = !args.targetDir.empty() ? args.targetDir : (app.ex.found ? app.ex.dir : L"");
+        while (td.size() > 3 && (td.back() == L'\\' || td.back() == L'/')) td.pop_back();
+        app.targetDir = td;
         if (app.targetDir.empty()) {
             if (!args.silent) MessageBoxW(nullptr, L"Meridian does not seem to be installed for this user.", L"Meridian Setup", MB_ICONINFORMATION);
             signalSilentSync(args.syncName, 1);
@@ -1132,23 +1913,244 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
 
     // ---- silent: no window at all, the exit code says how it went
     if (args.silent) {
-        int rc = 0; bool running = false;
+        SetupOperation operation;
+        if (!operation.acquired()) {
+            const int rc = operation.busy() ? 4 : 2;
+            signalSilentSync(args.syncName, rc);
+            return rc;
+        }
+        int rc = 0;
+        bool deferredCleanupReady = false;
         const bool deferSelf = args.uninstall && args.fromTemp && !args.syncName.empty();
         HANDLE hParent = (deferSelf && args.parentPid) ? OpenProcess(SYNCHRONIZE, FALSE, args.parentPid) : nullptr;
         inst::Progress none = [](double, const std::wstring&) {};
-        std::wstring err = args.uninstall ? inst::uninstall(pl, app.targetDir, args.deleteSettings, none, &running, deferSelf) : inst::install(pl, app.opt, none, &running);
-        if (!err.empty()) rc = running ? 3 : 2;
+        if (args.uninstall) {
+            inst::UninstallResult ur = inst::uninstallEx(pl, app.targetDir, args.deleteSettings, none, deferSelf);
+            deferredCleanupReady = ur.filesRemoved;
+            if (!ur.error.empty()) rc = ur.stillRunning ? 3 : 2;
+            else if (!ur.warning.empty()) rc = 5;
+        } else {
+            inst::InstallResult ir = inst::installEx(pl, app.opt, none);
+            if (!ir.error.empty()) rc = ir.stillRunning ? 3 : 2;
+            else if (!ir.actionWarnings.empty()) rc = 5;    // installed, but requested integration or old-folder cleanup failed (F15)
+        }
         if (deferSelf) {
             signalSilentSync(args.syncName, (DWORD)rc);      // wake the waiting caller with the real exit code
-            if (hParent) { WaitForSingleObject(hParent, 10000); CloseHandle(hParent); }
-            if (rc == 0) inst::finishDeferredUninstall(app.targetDir);
-        } else if (hParent) CloseHandle(hParent);
-        if (args.fromTemp) deleteSelfLater(self);
+            if (deferredCleanupReady) {
+                if (hParent) { WaitForSingleObject(hParent, 10000); CloseHandle(hParent); hParent = nullptr; }
+                inst::finishDeferredUninstall(app.targetDir);
+            }
+        }
+        if (hParent) CloseHandle(hParent);
+        if (once) { CloseHandle(once); once = nullptr; }
         return rc;
     }
 
     // ---- the wizard
     if (!app.g.init()) { MessageBoxW(nullptr, L"Setup could not start Direct2D / DirectWrite. Please make sure Windows is up to date.", L"Meridian Setup", MB_ICONERROR); return 1; }
+#ifdef MERIDIAN_SETUP_SHOT
+    {
+        std::wstring shotDir;
+        int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        for (int i = 1; argv && i < argc; ++i) {
+            std::wstring s = argv[i];
+            if (startsWithI(s, L"/shotdir=")) shotDir = s.substr(9);
+        }
+        if (argv) LocalFree(argv);
+        if (!shotDir.empty()) {
+            CreateDirectoryW(shotDir.c_str(), nullptr);
+            if (!app.g.createOffscreenTarget(W, H)) { app.g.shutdown(); if (once) CloseHandle(once); CoUninitialize(); return 5; }
+            app.g.setDpi(96.f);
+            app.init();
+            while (!moonsprite::ready()) Sleep(5);
+            app.pageT = 1.f;
+            app.stepAnim = 1.f;
+            app.stepAnim2 = 1.f;
+            auto snap = [&](const wchar_t* name) {
+                app.pageT = 1.f;
+                for (int k = 0; k < 2; ++k) app.draw();
+                app.g.savePng((shotDir + L"\\" + name + L".png").c_str());
+            };
+            // 1. Fresh Welcome
+            app.mode = Mode::Install; app.ex.found = false; app.uninstallFromSetup = false;
+            app.page = Page::Welcome; app.hover = I_PRIMARY; app.mx = RX + RW - 80; app.my = 498;
+            snap(L"setup_welcome");
+            // 2. Existing install (Update / Uninstall)
+            app.ex.found = true; app.ex.version = L"3.0.0"; app.ex.dir = L"C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian";
+            app.opt.dir = app.ex.dir; app.page = Page::Welcome;
+            snap(L"setup_update");
+            // 3. Uninstall confirmation (active folder)
+            app.mode = Mode::Uninstall; app.uninstallFromSetup = true; app.targetDir = app.ex.dir;
+            app.ex.saver = true; app.deleteSettings = false; app.page = Page::Welcome; app.hover = 0;
+            snap(L"setup_uninstall");
+            // 3b. Uninstall confirmation (cleaning up an older partially-moved folder with a 115-char space-free path — F12)
+            app.targetDir = L"C:\\Users\\VeryLongAccountNameWithoutSpaces\\AppData\\Local\\Programs\\Meridian-Previous-Installation-Folder-Number-One";
+            app.page = Page::Welcome;
+            snap(L"setup_uninstall_old");
+            app.targetDir = app.ex.dir;
+            // 4. Customise
+            app.mode = Mode::Install; app.ex.found = false; app.uninstallFromSetup = false;
+            app.opt.dir = L"C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian";
+            app.opt.startMenu = true; app.opt.desktop = true; app.opt.runAtLogon = false;
+            app.opt.gta = true; app.opt.halloween = true;
+            app.page = Page::Customise;
+            snap(L"setup_customise");
+            // 5. Away (with sleep enabled)
+            app.opt.saver = true; app.opt.saverMinutes = 10; app.opt.sleep = true; app.opt.sleepMinutes = 60;
+            app.page = Page::Away;
+            snap(L"setup_away");
+            // 6. Notes (scrolled + middle-mouse reticle)
+            app.page = Page::Notes; app.draw();
+            app.scrollTarget = app.scrollShown = std::min(app.scrollMax, 140.f);
+            app.midScrollActive = true; app.midScrollOriginX = RX + 230.f; app.midScrollOriginY = 270.f;
+            app.mx = RX + 230.f; app.my = 315.f;
+            snap(L"setup_notes");
+            app.stopNotesScrollModes();
+            // 7. Working (progress)
+            app.page = Page::Working; app.progShown = 0.62;
+            EnterCriticalSection(&app.cs);
+            app.progLog = {{0.0, L"Getting ready"}, {0.25, L"Installing Meridian 3.0.5.3"}, {0.62, L"Setting up Start menu and screen saver"}};
+            LeaveCriticalSection(&app.cs);
+            snap(L"setup_working");
+            // 8. Done
+            app.page = Page::Done; app.progShown = 1.0; app.buildSummary();
+            snap(L"setup_done");
+            // 8b. Done with multiple warnings + partial-move cleanup button + scrollable notes box (F02, F13)
+            EnterCriticalSection(&app.cs);
+            app.lastInstallRes = inst::InstallResult{};
+            app.lastInstallRes.installed = true;
+            app.lastInstallRes.startMenuApplied = true;
+            app.lastInstallRes.desktopApplied = true;
+            app.lastInstallRes.saverApplied = true;
+            app.lastInstallRes.sleepApplied = true;
+            app.lastInstallRes.pendingOldDir = L"C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian-Old";
+            app.warnMsgs = {
+                L"Meridian moved to C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian-New, but these old files in C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian-Old could not be removed: Meridian.exe. Close any program using them and run \"C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian-Old\\uninstall.exe\" /uninstall to finish cleanup.",
+                L"Kept your custom themes\\gta6\\theme.json (packaged copy saved as themes\\gta6\\theme.json.meridian-new).",
+                L"Kept your custom themes\\halloween\\theme.json (packaged copy saved as themes\\halloween\\theme.json.meridian-new).",
+                L"Kept your custom LICENSE (packaged copy saved as LICENSE.meridian-new)."
+            };
+            app.lastInstallRes.warnings = app.warnMsgs;
+            LeaveCriticalSection(&app.cs);
+            app.buildSummary();
+            snap(L"setup_done_warn");
+            EnterCriticalSection(&app.cs); app.warnMsgs.clear(); app.lastInstallRes = inst::InstallResult{}; LeaveCriticalSection(&app.cs);
+            // 9. Error (short)
+            app.go(Page::Error);
+            EnterCriticalSection(&app.cs);
+            app.errMsg = L"Meridian is running and could not be closed automatically. Close Meridian from the taskbar and choose Try again, or install into a new folder.";
+            LeaveCriticalSection(&app.cs);
+            snap(L"setup_error");
+            // 9b. Error (long multi-file locked list — R14 scrollable error details)
+            app.go(Page::Error);
+            EnterCriticalSection(&app.cs);
+            app.errMsg = L"Could not remove all files in C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian. Still locked: "
+                L"Meridian.exe, Meridian.scr, uninstall.exe, README.txt, LICENSE, "
+                L"licenses\\Sora-OFL.txt, licenses\\InstrumentSerif-OFL.txt, licenses\\DMMono-OFL.txt, licenses\\QuakeAlert-CC0.txt, "
+                L"themes\\gta6\\theme.json, themes\\gta6\\bg_day.jpg, themes\\gta6\\bg_night.jpg, themes\\gta6\\bg_dusk.jpg, themes\\gta6\\bg_dawn.jpg, themes\\gta6\\bg_sunset.jpg, "
+                L"themes\\gta6\\font_display.ttf, themes\\gta6\\font_mono.ttf, themes\\gta6\\preview.png, "
+                L"themes\\halloween\\theme.json, themes\\halloween\\bg_day.jpg, themes\\halloween\\bg_night.jpg, themes\\halloween\\bg_dusk.jpg, themes\\halloween\\bg_dawn.jpg, "
+                L"themes\\halloween\\font_display.ttf, themes\\halloween\\preview.png, "
+                L"themes\\_template\\theme.json, themes\\_template\\README.txt, themes\\README.txt. "
+                L"Close any program using them (such as Explorer preview or antivirus) and run uninstall again.";
+            LeaveCriticalSection(&app.cs);
+            snap(L"setup_error_long");
+            // 10. Live Win32 WndProc interactive click-through verification (real SetCapture/ReleaseCapture/WM_CAPTURECHANGED!)
+            {
+                WNDCLASSEXW twc{}; twc.cbSize = sizeof(twc); twc.lpfnWndProc = WndProc; twc.hInstance = hInst; twc.lpszClassName = L"MeridianSetupTestWnd";
+                RegisterClassExW(&twc);
+                HWND th = CreateWindowExW(0, L"MeridianSetupTestWnd", L"", WS_POPUP, -32000, -32000, W, H, nullptr, nullptr, hInst, nullptr);
+                if (!th) { app.g.shutdown(); if (once) CloseHandle(once); CoUninitialize(); return 10; }
+                app.hwnd = th;
+                app.dpi = 96.f;
+                auto findHitCenter = [&](int id, int& px, int& py) -> bool {
+                    app.pageT = 1.f;
+                    app.draw();
+                    for (int i = (int)app.hits.size() - 1; i >= 0; --i) {
+                        if (app.hits[i].id == id) {
+                            px = (int)std::lround(app.hits[i].r.x + app.hits[i].r.w * 0.5f);
+                            py = (int)std::lround(app.hits[i].r.y + app.hits[i].r.h * 0.5f);
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                auto clickId = [&](int id) -> bool {
+                    int px = 0, py = 0;
+                    if (!findHitCenter(id, px, py)) return false;
+                    LPARAM lp = MAKELPARAM(px, py);
+                    SendMessageW(th, WM_MOUSEMOVE, 0, lp);
+                    SendMessageW(th, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+                    SendMessageW(th, WM_LBUTTONUP, 0, lp);
+                    return true;
+                };
+                int failStep = 0;
+                // R14: Verify long error message overflows cleanly into scrollable view, responds to VK_END and WM_MOUSEWHEEL.
+                app.pageT = 1.f; app.draw();
+                if (app.errScrollMax <= 20.f) failStep = 22;
+                if (!failStep) {
+                    SendMessageW(th, WM_KEYDOWN, VK_END, 0);
+                    if (std::fabs(app.errScrollTarget - app.errScrollMax) > 1.f) failStep = 23;
+                }
+                if (!failStep) {
+                    const int ex = (int)std::lround(app.errView.x + app.errView.w * 0.5f);
+                    const int ey = (int)std::lround(app.errView.y + app.errView.h * 0.5f);
+                    SendMessageW(th, WM_MOUSEMOVE, 0, MAKELPARAM(ex, ey));
+                    const float beforeW = app.errScrollTarget;
+                    SendMessageW(th, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+                    if (app.errScrollTarget >= beforeW - 1.f) failStep = 24;
+                }
+                app.mode = Mode::Install; app.ex.found = true; app.ex.version = L"3.0.5.3"; app.ex.dir = L"C:\\MeridianNonExistentTestDir";
+                app.opt.dir = app.ex.dir; app.uninstallFromSetup = false; app.cleanupFromDone = false;
+                app.go(Page::Welcome);
+                // Click Customise link on Update screen
+                if (!clickId(I_LINK_CUSTOM) || app.page != Page::Customise) failStep = 11;
+                // Click Desktop toggle on Customise screen
+                if (!failStep) {
+                    const bool prevDesk = app.opt.desktop;
+                    if (!clickId(I_T_DESK) || app.opt.desktop == prevDesk) failStep = 12;
+                }
+                // Click Next -> Away -> Back -> Customise -> Back -> Welcome
+                if (!failStep && (!clickId(I_PRIMARY) || app.page != Page::Away)) failStep = 13;
+                if (!failStep && (!clickId(I_BACK) || app.page != Page::Customise)) failStep = 14;
+                if (!failStep && (!clickId(I_BACK) || app.page != Page::Welcome)) failStep = 15;
+                // Click What's new link on Update screen -> Notes -> Back -> Welcome
+                if (!failStep && (!clickId(I_LINK_NOTES) || app.page != Page::Notes)) failStep = 16;
+                if (!failStep && (!clickId(I_BACK) || app.page != Page::Welcome)) failStep = 17;
+                // Click Uninstall -> Cancel -> back to Install Welcome
+                if (!failStep && (!clickId(I_UNINSTALL) || app.mode != Mode::Uninstall || app.page != Page::Welcome)) failStep = 18;
+                if (!failStep && (!clickId(I_SECOND) || app.mode != Mode::Install || app.page != Page::Welcome)) failStep = 19;
+                // External capture loss (Alt+Tab mid-press) MUST cancel pending click cleanly!
+                if (!failStep) {
+                    int px = 0, py = 0;
+                    if (!findHitCenter(I_LINK_CUSTOM, px, py)) failStep = 20;
+                    else {
+                        LPARAM lp = MAKELPARAM(px, py);
+                        SendMessageW(th, WM_MOUSEMOVE, 0, lp);
+                        SendMessageW(th, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+                        SendMessageW(th, WM_CAPTURECHANGED, 0, 0);
+                        SendMessageW(th, WM_LBUTTONUP, 0, lp);
+                        if (app.page != Page::Welcome) failStep = 21;
+                    }
+                }
+                app.hwnd = nullptr;
+                DestroyWindow(th);
+                UnregisterClassW(L"MeridianSetupTestWnd", hInst);
+                if (failStep) {
+                    moonsprite::shutdown(); app.g.freeBitmap(app.moonBmp); app.g.shutdown();
+                    if (once) CloseHandle(once); CoUninitialize();
+                    return failStep;
+                }
+            }
+            moonsprite::shutdown();
+            app.g.freeBitmap(app.moonBmp);
+            app.g.shutdown();
+            if (once) CloseHandle(once);
+            CoUninitialize();
+            return 0;
+        }
+    }
+#endif
     WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.lpfnWndProc = WndProc; wc.hInstance = hInst; wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APP)); wc.hIconSm = wc.hIcon;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW); wc.hbrBackground = nullptr; wc.lpszClassName = CLASS_NAME;
     RegisterClassExW(&wc);
@@ -1186,6 +2188,5 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     app.g.shutdown();
     if (once) CloseHandle(once);
     CoUninitialize();
-    if (args.fromTemp) deleteSelfLater(self);
     return 0;
 }

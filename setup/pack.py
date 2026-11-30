@@ -23,6 +23,8 @@ def collect(app, lic):
     def add(rel, absp, group): files.append((rel.replace(os.sep, "/"), absp, group))
     add("Meridian.exe", os.path.join(app, "Meridian.exe"), 0)
     add("README.txt", os.path.join(app, "README.txt"), 0)
+    if os.path.exists(os.path.join(app, "LICENSE")):
+        add("LICENSE", os.path.join(app, "LICENSE"), 0)
     for root, _, names in os.walk(lic):
         for n in sorted(names):
             if n == "Anton-OFL.txt": continue

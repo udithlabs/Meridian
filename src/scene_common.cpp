@@ -110,7 +110,7 @@ void drawGlassEffects(Ctx& c, uint64_t key, const glassfx::Pose& gp, bool active
 void drawButton(Ctx& c, float x, float y, float w, float h, const std::wstring& label, bool active, int hitId, FontId font, float size, uint64_t glassKey, bool allowHover) {
     Gfx& g = c.g; const Palette& P = c.P; const float s = c.s;
     const float mx = c.a.mouseX - c.a.shiftX, my = c.a.mouseY - c.a.shiftY;
-    const bool hover = allowHover && !c.a.showSettings && !c.a.showHelp && !c.a.isSaver && c.a.mouseX >= 0.f && mx >= x && mx <= x + w && my >= y && my <= y + h;
+    const bool hover = allowHover && (!c.a.showSettings || hitId == HIT_QUAKE_DISMISS) && !c.a.showHelp && !c.a.isSaver && c.a.mouseX >= 0.f && mx >= x && mx <= x + w && my >= y && my <= y + h;
     const uint64_t key = glassKey ? glassKey : (hitId ? c.a.glassKeyForHit(hitId) : 0);
     const glassfx::Pose gp = c.a.glass.pose(key, x, y, w, h, h * 0.5f, s, hover, false);
     if (active) {

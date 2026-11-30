@@ -10,6 +10,20 @@ namespace inst {
 //   foo, .\foo  a relative path (it would follow whatever folder the setup was started from)
 //   \\?\C:\x, \\.\x   device paths;   C:\a\..\b   dots in the middle;   C:\a\\b   an empty part;   <>"|?*   characters no folder name may hold
 //   C:\         a whole drive;   a colon anywhere but right after the drive letter
+inline bool isReservedDeviceName(const std::wstring& part) {
+    size_t dot = part.find(L'.');
+    std::wstring stem = (dot == std::wstring::npos) ? part : part.substr(0, dot);
+    while (!stem.empty() && stem.back() == L' ') stem.pop_back();
+    for (wchar_t& c : stem) if (c >= L'a' && c <= L'z') c = (wchar_t)(c - L'a' + L'A');
+    if (stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL" ||
+        stem == L"CONIN$" || stem == L"CONOUT$") return true;
+    if (stem.size() == 4 && (stem.rfind(L"COM", 0) == 0 || stem.rfind(L"LPT", 0) == 0)) {
+        const wchar_t d = stem[3];
+        if ((d >= L'1' && d <= L'9') || d == L'\x00B9' || d == L'\x00B2' || d == L'\x00B3') return true;
+    }
+    return false;
+}
+
 inline bool validInstallDir(std::wstring& d) {
     for (auto& c : d) if (c == L'/') c = L'\\';
     while (d.size() > 3 && d.back() == L'\\') d.pop_back();
@@ -27,9 +41,10 @@ inline bool validInstallDir(std::wstring& d) {
         const std::wstring p = d.substr(i, j - i);
         if (p.empty() || p == L"." || p == L"..") return false;
         if (p.back() == L' ' || p.back() == L'.') return false;                   // Windows silently drops these, so the folder would not be the one asked for
+        if (isReservedDeviceName(p)) return false;                                // CON, NUL, AUX, PRN, COM1-COM9, LPT1-LPT9 resolve to DOS devices
         ++parts; i = j + 1;
     }
-    return unc ? parts >= 2 : parts >= 1;
+    return unc ? parts >= 3 : parts >= 1;
 }
 
 } // namespace inst

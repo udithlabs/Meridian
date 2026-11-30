@@ -1,9 +1,9 @@
-MERIDIAN 3.0.0 "Aurora"  -  Sonnet Edition  -  an always-on clock for Windows
-=============================================================================
+MERIDIAN 3.0.5.3 "Beacon"  -  Sonnet Edition  -  an always-on clock for Windows
+===============================================================================
 
 Source code. Build with build.bat (Windows, MinGW-w64) or build.sh (Linux cross-compile). The result is one
 Meridian.exe; put the "themes" folder next to it to use theme packs.
-The setup wizard (Meridian-Setup-3.0.0.exe) is built from setup\ (a small C++ program, no installer framework): see setup\BUILD.txt.
+The setup wizard (Meridian-Setup-3.0.5.3.exe) is built from setup\ (a small C++ program, no installer framework): see setup\BUILD.txt.
 
 Faces (Left/Right arrows, or 1-6; theme packs add more after Focus)
   Sky      big clock, a rotating left panel (what is special today, sky events, holidays,
@@ -28,28 +28,31 @@ Themes (T)
   Sunlit II (new in 2.5.0) is a richer daylight: a deeper azure overhead burning down to a golden horizon, deep navy text, a
   tangerine accent and frosted panels. Behind the Quiet and Sky tabs, soft rays of sunlight fan out from the Sun (the same
   place the flare follows) and a few wisps of high cloud drift past. Sunlit stays exactly as it was.
-  Midnight (new in 2.5.0) is the night counterpart: near-black blue, pale lavender-white text, a lilac accent. Behind the Quiet and
-  Sky tabs it draws a deep night sky: dim stars (a few twinkling), a faint band of the Milky Way, soft purple and teal nebula,
-  a ringed planet low on the left and a far galaxy at the top right. Every few minutes a meteor streaks through, now and then a
-  comet with a long coloured tail crosses the sky, and once each evening (19:00-23:00, or press U) an unhurried flying saucer
-  glides across with its own stereo-panned soundtrack following it from speaker to speaker (new in 2.9.3). Cloud, fog, rain and
-  storms put the stars out as the weather says.
-  Settings > Themes > "Midnight sky" switches all of the Midnight scenery off (the colours stay).
-  The scenery is only on the Quiet and Sky tabs, like the sun flare; Timer, Almanac and Widgets stay clean. Between events the
-  window only redraws when something moves, so Midnight idles as cheaply as Night.
+  Midnight (remade in 2.9.9) is a handcrafted Prussian-velvet to moonlit indigo-cerulean night theme with champagne-gold and
+  cerulean accents, soft zenith stars and subtle lunar airglow.
+  Galaxy (renamed from the original deep-space theme in 2.9.9) draws the deep-space cosmos behind the Quiet and Sky tabs:
+  ~1,400 spectral stars, the Milky Way with Great Dark Rift, multi-cloud emission nebulae, ringed Saturn with Cassini Division,
+  spiral Andromeda, shooting stars, a comet, and once each evening (19:00-23:00, or press U) an unhurried flying saucer gliding
+  across with its own stereo-panned soundtrack following it from speaker to speaker (new in 2.9.3). Cloud, fog, rain and storms
+  put the stars out as the weather says.
+  Settings > Themes > "Galaxy sky" switches the Galaxy scenery off (the colours stay).
+  The scenery is only on the Quiet and Sky tabs (plus Focus Studio); Timer, Almanac and Widgets stay clean. Between events the
+  window only redraws when something moves, so Midnight and Galaxy idle as cheaply as Night.
 
-Your location (new in 2.1.0)
-  Settings > Place > FIND MY LOCATION asks Windows where you are (GPS, or nearby Wi-Fi networks) and uses that for the sky,
-  sunrise and sunset, the Moon, storms and the weather. If Windows location is off or the PC cannot tell, it asks your internet
-  address instead: that is only city level and can be off by a whole city, so the screen says which one it used and how precise it is.
-  The answer is kept in settings.ini and is NEVER looked up again by itself: only pressing the button asks again.
-  The place on show is remembered too (the "showing=" line in settings.ini): a saved place you picked, or one you typed by hand, is
-  still there after a restart, and the automatic first-start lookup never replaces it.
-  A brand new install (no settings.ini yet) looks once at its very first start; if that fails (for example no internet) it tries
-  again at the next start, and never after the first success.
-  Windows has to allow it: Settings > Privacy & security > Location, with "Location services" and "Let desktop apps access your
-  location" on (the button OPEN WINDOWS LOCATION SETTINGS in the app jumps there when a lookup fails). You can still type a place by hand
-  (latitude and longitude) or add saved places and switch between them with N.
+Your location (updated in 3.0.5)
+  Settings > Place > FIND MY LOCATION defaults to a fast network IP lookup (ipwho.is, ipapi.co, or freeipapi.com) and
+  does not query Windows Location / GPS sensors unless you turn on the opt-in "Use system GPS" toggle.
+  Because ISP routing can point to a hub city, turning on "Use system GPS" switches FIND MY LOCATION to Windows'
+  high-accuracy Geolocation service (GPS and Wi-Fi triangulation). When "Use system GPS" is on, a permission denial or
+  GPS failure returns an error and preserves your saved place rather than silently falling back to an ISP hub city.
+  After coordinates are obtained by either method, latitude and longitude rounded to three decimal places (~100 m) are
+  sent over HTTPS to BigDataCloud (with OpenStreetMap Nominatim as backup) solely to resolve the town name and region.
+  The answer is kept in settings.ini and is NEVER looked up again by itself: only pressing FIND MY LOCATION asks again.
+  A brand new install (no settings.ini yet) runs one automatic network IP lookup at first start (skipped if "Use system
+  GPS" is enabled, so GPS consent is only requested when you ask). A place you typed by hand or picked is never replaced.
+  For System GPS, Windows must allow access in Settings > Privacy & security > Location ("Location services" and
+  "Let desktop apps access your location"; OPEN WINDOWS LOCATION SETTINGS jumps there when a GPS lookup is blocked).
+  You can always type a place by hand (latitude and longitude) or add saved places and switch between them with N.
 
 Theme packs (new in 2.0.0)  -  themes/README.txt has the whole format
   A theme pack is a FOLDER inside the "themes" folder next to Meridian.exe (or %APPDATA%\Meridian\themes).
@@ -186,8 +189,9 @@ Settings (press the comma key, or SETTINGS in the dock)
                when the storm reports were fetched, from where, and a refresh button
   Sky events   meteor showers, planets lining up, solar and lunar eclipses; shown on the sky map only
                when they are N days away or less (default 5). Hover one for the details.
-  Weather      when the weather was last refreshed and which source it came from (plus the storm reports),
-               four free sources tried in order until one answers; status of each; refresh now
+  Weather      when the weather was last refreshed and which source it came from (plus storm reports and opt-in USGS earthquake alerts),
+               eight free weather sources tried in order until one answers (Open-Meteo, MET Norway, wttr.in, 7Timer, Bright Sky, NWS/NOAA,
+               plus optional free-key WeatherAPI.com and OpenWeatherMap); status of each; refresh now
   Place        home location, saved places, add a place
   Holidays     whose holidays to show: Sri Lanka, the United Kingdom, the United States, any mix (or none), picked by your place or by hand
   Away         turn Meridian on when the PC is not used (it becomes your screen saver, after 1-60 minutes) and then put the PC to sleep
@@ -253,7 +257,7 @@ Sky events (all worked out on your PC, no internet)
   linked on the map; eclipses show the Sun or Moon being covered. Hover for time, visibility, Moon conditions.
 
 Keys (press ? or F1 in the app for the same list)
-  ,  settings            T theme            Left/Right or 1-5  face       F / F11 / double-click  fullscreen
+  ,  settings            T theme            Left/Right or 1-6  face       O  Sky Dome / 3D Orrery    F / F11 / double-click  fullscreen
   Space start/pause      R reset   L lap    0-9 type a time on the Timer   + / -  adjust
   S seconds   C degC/degF   H 12/24 hour    P keep on top   K keep screen awake (ON by default; lets go while on battery)
   [ ] dim/brighten (mouse wheel too)         B red Ember theme at bedtime    W refresh weather   N next place
@@ -302,8 +306,8 @@ Away: Meridian on, then sleep (new in 2.8.0)
   Not tried on a real PC by the author: the sleep itself (Windows' SetSuspendState) was only checked with a test hook, so tell me if a PC does
   not go to sleep.
 
-Setup file (Meridian-Setup-3.0.0.exe, a separate download next to this zip)
-  If you would rather have a real installer than a folder, run Meridian-Setup-3.0.0.exe. It is a 64-bit graphical wizard drawn by Meridian's own
+Setup file (Meridian-Setup-3.0.5.3.exe, a separate download next to this zip)
+  If you would rather have a real installer than a folder, run Meridian-Setup-3.0.5.3.exe. It is a 64-bit graphical wizard drawn by Meridian's own
   code (same fonts, same Moon), one file with nothing unpacked beside it, and it needs NO administrator rights: it installs for you alone into
   %LOCALAPPDATA%\Programs\Meridian (or a folder you pick). The pages:
     Welcome        greets you by name, with tonight's real Moon (phase and all) drawn from the same astronomy code as the app
@@ -318,20 +322,77 @@ Setup file (Meridian-Setup-3.0.0.exe, a separate download next to this zip)
   Meridian is listed in Settings > Apps. Uninstalling there (or running uninstall.exe from the install folder) shows a Moon that wanes, puts your
   old screen saver back (only if it is still Meridian's), takes away the shortcuts and the start-up entry, and asks whether to keep your
   settings, places and notes (your own theme packs are always left alone).
-  Run the setup again (or open uninstall.exe in the install folder) once Meridian is installed, and its first page offers Update and Uninstall:
+  Run Meridian-Setup-3.0.5.3.exe again once Meridian is installed, and its first page offers Update and Uninstall (opening uninstall.exe in an install folder goes straight to removing that folder):
   Update brings an older Meridian (2.6.x too, also one made by the old NSIS setup) up to date, or puts the files back, and keeps your settings
   (one click; its away times are kept too, and Customise > Next > While you're away changes them);
   Uninstall is the same as in Settings > Apps (it asks about your settings); Customise and What's new are links beside the buttons.
-  Not code-signed: Windows may say "Windows protected your PC": click "More info", then "Run anyway". Windows 11's Smart App Control, if it is
-  on, can refuse any unsigned program with no "Run anyway" button; then use the plain Meridian.exe from the zip, turn Smart App Control off
-  (Windows Security > App & browser control), or sign the setup with a code-signing certificate (see setup\BUILD.txt).
-  For scripts: Meridian-Setup-3.0.0.exe /S installs silently with the defaults (exit code 0 = fine, 2 = failed, 3 = Meridian would not close,
-  4 = it is already running);  /D=C:\Tools\Meridian picks the folder;  /ScreenSaver=5 also sets the screen saver
+  The application and setup are unsigned. If Windows blocks either file, check your organization's
+  software policy or obtain a publisher-signed build.
+  For scripts: Meridian-Setup-3.0.5.3.exe /S installs silently with the defaults (exit code 0 = fine, 1 = damaged package / not installed,
+  2 = failed, 3 = Meridian would not close, 4 = it is already running, 5 = completed with non-fatal integration or cleanup warnings);  /D=C:\Tools\Meridian picks the folder;  /ScreenSaver=5 also sets the screen saver
   (5 minutes, 1-60);  /SleepAfter=60 also puts the PC to sleep after Meridian has been on 60 more minutes (20-120; it turns the screen saver on
   too, 10 minutes unless /ScreenSaver says otherwise);  /NoSleep takes the sleep step away;  /StartWithWindows opens it at sign-in;
   /NoDesktop  /NoStartMenu  /NoGTA  /NoHalloween leave those out.
   Uninstall from a script: "<folder>\uninstall.exe" /uninstall /S  (add /DeleteSettings to remove settings too).
   Building the setup yourself: see setup\BUILD.txt in the source.
+
+New in 3.0.5.3 "Beacon"  (30 November 2026)
+  Beacon. Authentic Wireless Emergency Alert (WEA / ShakeAlert) earthquake siren plus an engineering-review hardening
+  pass closing remaining installer ACID, recovery, migration, parser, overlay, and poller edge cases:
+  - Authentic Earthquake Alert Sound: replaces the synthesized ringtone with a real CC0 1.0 Public Domain Cell Broadcast
+    / Wireless Emergency Alert attention tone (FCC 47 CFR 10.520 853 Hz + 960 Hz cadence, decoded from embedded M4A via
+    Media Foundation with exact dual-tone fallback) and includes licenses\QuakeAlert-CC0.txt.
+  - Installer ACID, Recovery & Migration: separates registry read errors from missing keys during recovery, writes empty
+    V2 manifests before removing uninstall.exe so locked retries never fall back to legacy deletion, persists durable
+    fallback registry undo snapshots (.meridian-reg-undo), resumes interrupted moves across retries, upgrades V1-manifest
+    Meridian.scr installations safely, shrinks staging/backup prefixes for 140+ char destinations, verifies settings and
+    Uninstall-key removal accurately before reporting success, matches screen savers strictly by resolved path, and never
+    deletes untracked user .old/.new files.
+  - Setup Error UI, Help Overlay, Parsers & Pollers: Setup's Error page renders a full wrapped scrollable details box with
+    always-visible retry guidance; real urgent earthquakes render and stay dismissible on top of Help; wttr.in resolves
+    Pacific date-line offsets (such as Samoa UTC+13); WAQI checks time.iso and time.s without stamping undated readings as
+    fresh; and background earthquake/space-weather pollers hold shared state safely across detached teardown.
+
+New in 3.0.5.2 "Lodestar"  (27 November 2026)
+  Lodestar. Authoritative ACID commit convergence, zero-drift manifest ownership, deep System GPS cancellation,
+  and comprehensive red-team hardening across installer, seismic alerting, weather parsers, and UI:
+  - Operation-ID ACID recovery across locked journals and atomic KTM registration commits (always converging forward
+    after registration and never on ROLLING_BACK), authoritative manifest tracking for optional packs, generated
+    Meridian.scr, pending removals, version-retired files, and .meridian-new sidecars without legacy fallback on locked
+    or corrupt manifests, FAT32/exFAT/SMB directory identity, and directory-scoped process closure (including elevated
+    and windowless instances).
+  - Quoted /uninstall cleanup guidance and direct Clean up old folder action on Setup's completion page (including
+    legacy pre-3.0.5 moves), safe /D= trailing-backslash and empty-path CLI parsing, path-aware wrapping on Uninstall
+    confirmation and Error screens, scrollable multi-warning completion notices, and exact per-integration reporting
+    in both GUI and silent /S installs.
+  - Per-request cancellation threaded through WinRT GPS, legacy COM GPS, reverse geocoding, and WinHTTP; non-freezing
+    re-entrancy-safe GPS consent wait; strict WinRT capability vs. initialization HRESULT classification; multi-worker
+    shutdown tracking; multi-restart deduplicated earthquake acks with immediate save; instant next-event alert dispatch;
+    auto-expiring TEST ALERT preempted by real quakes; and hardened weather/air/storm timestamp and NaN guards.
+
+New in 3.0.5.1 "Quartz"  (26 November 2026)
+  Quartz maintenance update: unified file ownership preserving edited optional packs and independent LICENSE files with
+  .meridian-new sidecars, two-phase file and registry commits with rollback on denied registration, folder-bound
+  uninstall.exe routing, USGS / Earthquakes Canada magnitude wording, and GPS consent generation tracking.
+
+New in 3.0.5 "Quartz"  (25 November 2026)
+  Quartz. Precision, frosted glass, and rock-solid footing — Liquid Glass Setup wizard with fixed layouts, opt-in privacy-first
+  Earthquake Alerts with danger alarm, opt-in True System GPS toggle, middle-mouse scrolling and Liquid Glass sliders,
+  and comprehensive installer, weather, and resilience hardening:
+  - Liquid Glass Setup Wizard & Layout Fixes: every button, gliding toggle switch, chip, stepper, link, mute chip, and
+    scrollbar in Meridian Setup now uses Meridian's Liquid Glass engine, with all text clipping and overlaps resolved.
+  - Opt-in Earthquake Alerts (Privacy-First): off by default with zero network traffic until enabled in Settings > Weather.
+    Polls USGS global seismic feeds every 60 seconds and filters 100% locally by radius (250-2000 km) and minimum
+    magnitude (M3.5+-M6.0+) so your coordinates never leave your PC, with toggles for danger alarm sound and details.
+  - Opt-in True System GPS Toggle: Settings > Place keeps network IP lookup as the default while adding an optional
+    Use system GPS (Windows Location) toggle backed by modern WinRT high-accuracy Windows Geolocation (with legacy COM
+    fallback) so ISP routing does not lock you to the wrong city.
+  - Middle-Mouse Scrolling & Liquid Glass Sliders: Settings > About > What's new and Setup's What's new now support
+    smooth wheel inertia, draggable frosted Liquid Glass scrollbars, and middle-mouse hold-drag or click-to-toggle
+    autoscroll with a frosted anchor reticle.
+  - Production Hardening: counted transactional installer journals, KTM registry commits, cross-process setup lock,
+    directory-identity checks, worker-owned WinHTTP lifetime safety, quantitative PM2.5-only AQI normalization, strict
+    weather date/null validation, non-destructive atomic file saves, and deterministic release linking.
 
 New in 3.0.0 "Aurora"  (24 November 2026)
   Official v3 release introducing Museum-Grade Aurora Borealis & Live NOAA Space Weather, a Modern 3D Fisheye Crystal Sky Dome, a 3D Planetarium Solar System Orrery, photorealistic volumetric fBm Clouds, and Wet-Horizon Clock Reflections on Quiet:
@@ -530,7 +591,7 @@ New in 2.8.0 "Away"  (11 November 2026)
 New in 2.7.0 "Sonnet" - the Sonnet Edition  (11 November 2026)
   Meridian now has an edition name, like other hand-made things do: "Sonnet Edition", shown in Settings > About (with the credit line),
   in the file properties of Meridian.exe, and in the setup.
-  A real setup program replaces the NSIS one from 2.6.1: Meridian-Setup-2.9.1.exe, see "Setup file" above. Meridian itself is unchanged
+  A real setup program replaces the NSIS one from 2.6.1: Meridian-Setup.exe, see "Setup file" above. Meridian itself is unchanged
   (same clock, same faces, same files); only the About page, the version and the credit line are new.
 
 Fixes in 2.6.1 (from a code review of 2.6.0)
@@ -582,8 +643,9 @@ Staying up for months (new in 2.5.1)
 
 Data
   Sun, Moon, planets, stars, sky events and Poya days are computed on your PC. The holiday lists (Sri Lanka, UK, US) are built in.
-  Weather: Open-Meteo, then MET Norway, wttr.in and 7Timer if the first ones fail. Refreshed every
-  15 minutes and cached, so the last forecast still shows when offline.
+  Weather: Open-Meteo, MET Norway, wttr.in, 7Timer, Bright Sky (DWD), NWS / NOAA, plus optional free-key WeatherAPI.com and
+  OpenWeatherMap tried in order until one answers (refreshed every 15 minutes and cached offline). Optional feeds: GDACS / NASA
+  EONET named storms, NOAA SWPC Kp-index geomagnetic storms, and opt-in USGS earthquake feeds (off by default).
   If weather will not load, open Settings > Weather: each source shows why it failed
   (and OPEN LOG shows the details). A proxy or firewall blocking those sites is the usual cause.
 
@@ -593,7 +655,7 @@ Build from source
   Test build: set MERIDIAN_DEV=1 first (build.bat) or run MERIDIAN_DEV=1 ./build.sh. Only that build has the --shot / --bench
   screenshot and benchmark switches and the test hooks; the normal Meridian.exe has none of them.
   Where things are: src/themes.h explains how theme packs are loaded and how to add a new kind of layer;
-  src/locate.cpp is "find my location" (Windows location service, then an internet-address lookup);
+  src/locate.cpp is "find my location" (network IP by default, opt-in Windows System GPS, plus BigDataCloud / Nominatim town lookup);
   src/expr.cpp is the formula language; src/scene_theme.cpp draws a pack; src/scene_quiet.cpp is the Quiet weather (clouds, wind, rain, lightning, flare);
   src/scene_space.cpp is the Midnight sky and the Sunlit II rays; src/main.cpp holds the frame pacing.
   src/textedit.h: the text boxes (caret, selection, undo); src/textesc.h: how a note is stored on one line.
@@ -603,13 +665,37 @@ Build from source
   with SetSuspendState) and the in-app Away switches (making Meridian.scr, remembering and restoring the old screen saver).
   src/robust.cpp: the Windows helpers for running for months (atomic file writes, one copy at a time, crash note, crash dump and restart,
   monitor check, battery, start with Windows, dark menus). src/clockguard.h notices when the system clock is stepped.
-  What is tested and how: tests/ (expr_test, minijson_test, textedit_test, textesc_test, dates_test, alarm_test, locate_test, clockguard_test,
-  holidays_test, holidays_regions_test, reveal_test and pathcheck_test build on their own with g++, no Windows needed; the first line of each file shows the command;
-  "bash tests/run_all.sh" runs them all with the address and undefined-behaviour checkers switched on). "bash tests/smoke_wine.sh" builds the
-  test build and draws every face, theme and settings page under Wine, checking that each picture is really drawn (it needs wine, ImageMagick
-  and mingw-w64; it cannot judge how things look). Nothing here replaces trying the app on a real Windows PC.
+  What is tested and how: tests/ includes 21 portable C++ unit test programs run by "bash tests/run_all.sh" with AddressSanitizer
+  and UndefinedBehaviorSanitizer (expr_test, minijson_test, textesc_test, textedit_test, dates_test, alarm_test, clockguard_test,
+  locate_test, holidays_test, holidays_regions_test, reveal_test, daily_test, ufo_audio_test, regression_292_test through
+  regression_300_test, quakes_test, pathcheck_test, and song_test), plus the native Windows integration suite tests/audit_300_test.cpp.
+  "bash tests/smoke_wine.sh" builds the test build and draws every face, theme and settings page under Wine, checking that each
+  picture is really drawn (it needs wine, ImageMagick and mingw-w64; it cannot judge how things look). Nothing here replaces trying
+  the app on a real Windows PC.
 Fonts: Sora, Instrument Serif, DM Mono; for the GTA VI pack Bungee and Chakra Petch (plus the optional Archivo Black,
 Big Shoulders Display and Anton); for the Halloween pack Creepster and Special Elite. All are SIL Open Font License except
 Special Elite (Apache 2.0). The licence texts are in licenses and in themes/gta6/fonts/licenses and themes/halloween/fonts/licenses.
 The GTA VI pack's Launch Map (themes/gta6/art/world.json) is made from Natural Earth country shapes (public domain) in the form published by the
 world-atlas package (ISC licence); the notice is in themes/gta6/art/world-LICENSE.txt.
+
+MIT License
+
+Copyright (c) 2026 Meridian Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

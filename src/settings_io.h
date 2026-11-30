@@ -49,22 +49,17 @@ inline std::vector<std::string> settingsSplitCsv(const std::string& v) {
 
 // Resolves a saved place's local UTC offset (seconds) with Windows Dynamic DST authority:
 // 1. Saved place's persisted Windows/IANA tz id (`geo.tz`),
-// 2. Known city/coordinate Windows TZ resolution (`resolvePlaceWinTz`),
-// 3. Authoritative remote timezone offset from the weather provider (`wx.valid && wx.hasUtcOffset`),
+// 2. Provider timezone or explicit provider offset,
+// 3. Nearby known city as an offline estimate,
 // 4. Longitude solar zone estimate (never silently falls back to the host PC's unrelated timezone).
 inline int resolvePlaceOffset(const astro::Geo& geo, const weather::Data& wx, double t, bool* dynamicDstOut = nullptr, std::string* resolvedTzOut = nullptr) {
     if (dynamicDstOut) *dynamicDstOut = false;
     if (resolvedTzOut) resolvedTzOut->clear();
     int off = 0;
-    if (!geo.tz.empty() && lookupWinTzOffset(geo.tz, t, off)) {
+    const bool legacyWithProvider = wx.valid && (wx.hasUtcOffset || !ianaToWinTz(wx.timezone).empty()) && mayBeLegacyPlaceGuess(geo);
+    if (!legacyWithProvider && !geo.tz.empty() && lookupWinTzOffset(geo.tz, t, off)) {
         if (dynamicDstOut) *dynamicDstOut = true;
         if (resolvedTzOut) *resolvedTzOut = geo.tz;
-        return off;
-    }
-    const std::string inferred = resolvePlaceWinTz(geo.name, geo.lat, geo.lon);
-    if (!inferred.empty() && lookupWinTzOffset(inferred, t, off)) {
-        if (dynamicDstOut) *dynamicDstOut = true;
-        if (resolvedTzOut) *resolvedTzOut = inferred;
         return off;
     }
     if (wx.valid && !wx.timezone.empty()) {
@@ -78,6 +73,12 @@ inline int resolvePlaceOffset(const astro::Geo& geo, const weather::Data& wx, do
     if (wx.valid && wx.hasUtcOffset) {
         return wx.utcOffset;
     }
+    const std::string inferred = resolvePlaceWinTz(geo.name, geo.lat, geo.lon);
+    if (!inferred.empty() && lookupWinTzOffset(inferred, t, off)) {
+        if (dynamicDstOut) *dynamicDstOut = true;
+        if (resolvedTzOut) *resolvedTzOut = inferred;
+        return off;
+    }
     return (int)(std::lround(geo.lon / 15.0) * 3600);
 }
 
@@ -88,7 +89,7 @@ inline bool isKnownSettingsKey(const std::string& sec, const std::string& key) {
         {"location", "name"}, {"location", "lat"}, {"location", "lon"}, {"location", "tz"},
         {"location", "located"}, {"location", "source"}, {"location", "accuracy_m"}, {"location", "found_at"},
         {"location", "country"}, {"location", "region"}, {"location", "showing"}, {"location", "showing_coords"},
-        {"location", "place_local_time"},
+        {"location", "place_local_time"}, {"location", "use_gps"},
         {"view", "theme"}, {"view", "face"}, {"view", "theme_pack"}, {"view", "face_pack"}, {"view", "face_is_pack"},
         {"view", "h24"}, {"view", "seconds"}, {"view", "fahrenheit"}, {"view", "poya"}, {"view", "pixel_shift"},
         {"view", "keep_awake"}, {"view", "topmost"}, {"view", "fullscreen"}, {"view", "brightness"},
@@ -107,6 +108,8 @@ inline bool isKnownSettingsKey(const std::string& sec, const std::string& key) {
         {"quiet", "sky_rain"}, {"quiet", "midnight_sky"}, {"quiet", "aurora_auto"}, {"quiet", "glass_drops"},
         {"quiet", "aliens"}, {"quiet", "weather_light"}, {"quiet", "weather_light_strength"},
         {"storms", "watch"}, {"storms", "radius_km"},
+        {"earthquakes", "watch"}, {"earthquakes", "sound"}, {"earthquakes", "details"}, {"earthquakes", "radius_km"}, {"earthquakes", "min_mag"},
+        {"earthquakes", "dismissed"}, {"earthquakes", "alerted"},
         {"themes", "disabled"},
         {"widgets", "list"}, {"widgets", "per_page"}, {"widgets", "page_seconds"}, {"widgets", "layout"},
         {"widgets", "pinned"}, {"widgets", "clocks"}, {"widgets", "week_starts_monday"}, {"widgets", "note"},
@@ -165,8 +168,8 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
     a.home.lat = std::max(-89.0, std::min(89.0, ini.getNum("location", "lat", a.home.lat)));
     a.home.lon = std::max(-180.0, std::min(180.0, ini.getNum("location", "lon", a.home.lon)));
     a.home.tz = util::trim(ini.get("location", "tz", a.home.tz));
-    if (a.home.tz.empty()) a.home.tz = resolvePlaceWinTz(a.home.name, a.home.lat, a.home.lon);
     st.placeLocalTime = ini.getBool("location", "place_local_time", st.placeLocalTime);
+    st.useGps = ini.getBool("location", "use_gps", st.useGps);
     a.located = ini.getBool("location", "located", true);
     a.locSource = ini.get("location", "source", "");
     a.locAcc = ini.getNum("location", "accuracy_m", -1);
@@ -193,7 +196,7 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
 
     st.places.clear();
     for (auto& kv : ini.ordered("places")) {
-        if (st.places.size() >= 200) break;
+        if (st.places.size() >= kMaxSavedPlaces) break;
         double la = 0, lo = 0;
         const size_t bar = kv.second.find('|');
         const std::string coords = (bar == std::string::npos) ? kv.second : kv.second.substr(0, bar);
@@ -203,7 +206,7 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
             g.name = kv.first;
             g.lat = la;
             g.lon = lo;
-            g.tz = tz.empty() ? resolvePlaceWinTz(g.name, g.lat, g.lon) : tz;
+            g.tz = tz;
             st.places.push_back(g);
         }
     }
@@ -269,6 +272,55 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
     st.quietFx = ini.getBool("quiet", "weather", st.quietFx);
     st.stormWatch = ini.getBool("storms", "watch", st.stormWatch);
     st.stormRadius = (int)std::max(100.0, std::min(6000.0, ini.getNum("storms", "radius_km", st.stormRadius)));
+    st.quakeWatch = ini.getBool("earthquakes", "watch", st.quakeWatch);
+    st.quakeSound = ini.getBool("earthquakes", "sound", st.quakeSound);
+    st.quakeDetails = ini.getBool("earthquakes", "details", st.quakeDetails);
+    st.quakeRadiusKm = (int)std::max(100.0, std::min(5000.0, ini.getNum("earthquakes", "radius_km", st.quakeRadiusKm)));
+    st.quakeMinMag = std::max(2.5, std::min(8.0, ini.getNum("earthquakes", "min_mag", st.quakeMinMag)));
+    auto loadQuakeAckList = [&](const char* key, std::vector<app::App::QuakeAck>& dst) {
+        dst.clear();
+        // F03 + Aud3 #5: Merge across all occurrences of `key`, filter expired/future timestamps BEFORE insertion so stale/corrupt
+        // tokens can never evict or poison fresh IDs, prune using `now` (not startup `a.now == 0`), and keep 32 newest.
+        const double pruneNow = now > 0.0 ? now : a.now;
+        size_t seenTokens = 0;
+        for (const auto& kv : ini.ordered("earthquakes")) {
+            if (kv.first != key) continue;
+            for (const std::string& rawTok : settingsSplitCsv(kv.second)) {
+                if (++seenTokens > 512) break;
+                const std::string tok = util::trim(rawTok);
+                if (tok.empty()) continue;
+                const size_t at = tok.rfind('@');
+                std::string id = util::trim(iniSingleLine((at == std::string::npos) ? tok : tok.substr(0, at)));
+                if (id.empty() || id.size() > 64 || id.find('@') != std::string::npos || id.find(',') != std::string::npos) continue;
+                bool badChar = false;
+                for (unsigned char c : id) if (c < 0x21u || c > 0x7Eu) { badChar = true; break; }
+                if (badChar) continue;
+                double ts = 0.0;
+                if (at != std::string::npos) {
+                    const std::string tsStr = util::trim(tok.substr(at + 1));
+                    if (tsStr.empty()) continue;
+                    char* endp = nullptr;
+                    ts = std::strtod(tsStr.c_str(), &endp);
+                    if (!endp || *endp != '\0' || !std::isfinite(ts) || ts <= 0.0) continue;
+                    if (pruneNow > 0.0) {
+                        const double age = pruneNow - ts;
+                        if (age > app::App::kQuakeAckKeepSec || age < -86400.0) continue;
+                    }
+                } else {
+                    ts = (pruneNow > 0.0) ? pruneNow : 0.0; // stamp legacy untimestamped entries so they expire naturally
+                }
+                app::App::rememberQuakeId(dst, id, ts);
+            }
+            if (seenTokens > 512) break;
+        }
+        if (pruneNow > 0.0) app::App::pruneQuakeIds(dst, pruneNow);
+        if (dst.size() > 32) {
+            std::stable_sort(dst.begin(), dst.end(), [](const app::App::QuakeAck& x, const app::App::QuakeAck& y) { return x.atSec < y.atSec; });
+            dst.erase(dst.begin(), dst.begin() + (dst.size() - 32));
+        }
+    };
+    loadQuakeAckList("dismissed", a.quakeDismissedIds);
+    loadQuakeAckList("alerted", a.quakeAlertedIds);
     st.quietStrength = (float)std::max(0.5, std::min(2.0, ini.getNum("quiet", "strength", 100.0) / 100.0));
     st.quietFlare = ini.getBool("quiet", "sun_flare", st.quietFlare);
     st.quietSmooth = ini.getBool("quiet", "smooth_motion", st.quietSmooth);
@@ -431,7 +483,7 @@ inline std::string serializeSettingsText(const App& a) {
     o += "; which place is on show: the name and coordinates of one of the [places] below, or empty for the place above. Kept across restarts.\nshowing=" +
          (showSaved ? iniSingleLine(st.places[(size_t)a.placeIdx].name) : std::string()) + "\nshowing_coords=" +
          (showSaved ? fmt("%.4f,%.4f", st.places[(size_t)a.placeIdx].lat, st.places[(size_t)a.placeIdx].lon) : std::string()) +
-         fmt("\n; when viewing a saved place (N), show the clock in that place's local timezone. 1 = on, 0 = off\nplace_local_time=%d\n", st.placeLocalTime ? 1 : 0);
+         fmt("\n; when viewing a saved place (N), show the clock in that place's local timezone. 1 = on, 0 = off\nplace_local_time=%d\n; opt-in Windows system GPS/Wi-Fi location (0 = default network IP lookup only, 1 = system GPS)\nuse_gps=%d\n", st.placeLocalTime ? 1 : 0, st.useGps ? 1 : 0);
     appendExtrasFor(o, "location");
     o += "\n";
 
@@ -441,7 +493,7 @@ inline std::string serializeSettingsText(const App& a) {
         for (char& ch : safe) if (ch == '=' || ch == '\r' || ch == '\n') ch = '-';
         while (!safe.empty() && (safe[0] == ';' || safe[0] == '#' || safe[0] == '[')) safe.erase(safe.begin());
         if (safe.empty()) safe = "Place";
-        std::string tz = p.tz.empty() ? resolvePlaceWinTz(p.name, p.lat, p.lon) : p.tz;
+        std::string tz = p.tz;
         for (char& ch : tz) if (ch == '\r' || ch == '\n' || ch == '|') ch = ' ';
         tz = util::trim(tz);
         if (!tz.empty()) o += safe + fmt("=%.4f,%.4f|%s\n", p.lat, p.lon, tz.c_str());
@@ -505,6 +557,42 @@ inline std::string serializeSettingsText(const App& a) {
 
     o += fmt("[storms]\n; show named storms (cyclones, typhoons, hurricanes) when one is near you: its name, distance and direction. 1 = on, 0 = off\nwatch=%d\n; how far away still counts as near, in km\nradius_km=%d\n", st.stormWatch, st.stormRadius);
     appendExtrasFor(o, "storms");
+    o += "\n";
+
+    o += fmt("[earthquakes]\n; opt-in fast earthquake alerts from USGS global feed (filtered locally on this PC; coordinates are never sent). 0 = off by default\nwatch=%d\nsound=%d\ndetails=%d\nradius_km=%d\nmin_mag=%.1f\n",
+             st.quakeWatch ? 1 : 0, st.quakeSound ? 1 : 0, st.quakeDetails ? 1 : 0, st.quakeRadiusKm, st.quakeMinMag);
+    {
+        auto fmtQuakeAckList = [&](const std::vector<app::App::QuakeAck>& src) {
+            std::vector<app::App::QuakeAck> valid;
+            valid.reserve(src.size());
+            for (const auto& e : src) {
+                if (e.id.empty()) continue;
+                if (a.now > 0.0 && e.atSec > 0.0) {
+                    const double age = a.now - e.atSec;
+                    if (age > app::App::kQuakeAckKeepSec || age < -86400.0) continue;
+                }
+                const std::string sid = iniSingleLine(e.id);
+                if (sid.empty() || sid.find(',') != std::string::npos || sid.find('@') != std::string::npos) continue;
+                valid.push_back({sid, e.atSec});
+            }
+            if (valid.size() > 32) {
+                std::stable_sort(valid.begin(), valid.end(), [](const app::App::QuakeAck& x, const app::App::QuakeAck& y) { return x.atSec < y.atSec; });
+                valid.erase(valid.begin(), valid.begin() + (valid.size() - 32));
+            }
+            std::string out;
+            for (const auto& e : valid) {
+                if (!out.empty()) out += ",";
+                out += e.id;
+                if (e.atSec > 0.0) out += fmt("@%.0f", std::round(e.atSec));
+            }
+            return out;
+        };
+        const std::string dis = fmtQuakeAckList(a.quakeDismissedIds);
+        const std::string alt = fmtQuakeAckList(a.quakeAlertedIds);
+        if (!dis.empty()) o += "dismissed=" + dis + "\n";
+        if (!alt.empty()) o += "alerted=" + alt + "\n";
+    }
+    appendExtrasFor(o, "earthquakes");
     o += "\n";
 
     {
@@ -574,24 +662,16 @@ inline std::string serializeSettingsText(const App& a) {
 inline bool backupNewerSettingsSnapshot(const std::wstring& settingsPath, const std::string& rawText, int fileVersion) {
     if (fileVersion <= SETTINGS_VERSION) return true;
     const std::wstring bak = settingsPath + L".from-newer-version-" + std::to_wstring(fileVersion) + L".bak";
-    auto readAll = [](const std::wstring& p, std::string& out) -> bool {
-        HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return false;
-        LARGE_INTEGER sz{}; GetFileSizeEx(h, &sz);
-        if (sz.QuadPart < 0 || sz.QuadPart > 8 * 1024 * 1024) { CloseHandle(h); return false; }
-        out.assign((size_t)sz.QuadPart, '\0'); DWORD got = 0;
-        bool ok = sz.QuadPart == 0 || ReadFile(h, &out[0], (DWORD)sz.QuadPart, &got, nullptr);
-        CloseHandle(h); out.resize(got);
-        return ok;
-    };
     const std::string writtenBy = util::Ini::parse(rawText).get("meridian", "written_by", "");
     std::string curBak;
-    const bool hasBak = readAll(bak, curBak);
+    const robust::ReadResult backupRead = robust::readText(bak, curBak);
+    if (backupRead == robust::ReadResult::failed) return false;
+    const bool hasBak = backupRead == robust::ReadResult::ok;
     if (hasBak && writtenBy == MERIDIAN_VERSION) return true;   // already backed up; do not overwrite with our own re-save
     if (hasBak && curBak == rawText) return true;
     if (!robust::atomicWrite(bak, rawText)) return false;
     std::string verifyBak;
-    return readAll(bak, verifyBak) && verifyBak == rawText;
+    return robust::readText(bak, verifyBak) == robust::ReadResult::ok && verifyBak == rawText;
 }
 #endif
 

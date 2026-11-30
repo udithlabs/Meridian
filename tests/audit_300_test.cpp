@@ -1,7 +1,7 @@
-// Native Windows engineering verification suite for Meridian 3.0.0 ("Aurora").
+// Native Windows engineering verification suite for Meridian 3.0.5.3 ("Beacon").
 // Exercises every engineering fix end-to-end with zero mocks on real Windows filesystem,
 // Win32 Dynamic TZ, INI persistence, NOAA Poller, Weather/AQI parsers, Settings focus trap,
-// and Media Foundation audio worker failure recovery.
+// Installer ACID/ownership, Earthquake/GPS state machines, and Media Foundation audio recovery.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -12,19 +12,29 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "app.h"
 #include "astro.h"
+#include "gfx.h"
+#include "locate.h"
+#include "locate_flow.h"
+#include "resource.h"
+#include "robust.h"
 #include "settings_io.h"
 #include "skyevents.h"
 #include "spacewx.h"
+#include "storms.h"
 #include "textedit.h"
 #include "ufo_audio.h"
+#include "ufo_audio_codec.h"
 #include "weather.h"
 #include "../setup/install.h"
 
@@ -58,7 +68,36 @@ static fs::path makeTempRoot(const wchar_t* tag) {
 // 1. Installer transactional rollback, lock recovery, and verified move
 // ============================================================================
 static void testInstallerTransactions() {
-    std::puts("[1/7] Installer transactional rollback, lock recovery, and verified move...");
+    {
+        const auto root = makeTempRoot(L"samefolder");
+        writeTextFile(root / L"Meridian.exe", "current");
+        Payload payload;
+        PayloadEntry exe;
+        exe.path = "Meridian.exe";
+        payload.e.push_back(exe);
+        inst::RegOps ops;
+        ops.setStr = [](const wchar_t*, const wchar_t*, const std::wstring&, DWORD) { return true; };
+        ops.setDword = [](const wchar_t*, const wchar_t*, DWORD) { return true; };
+        assert(inst::registerAndRetireMove(payload, root.wstring(), (root / L".").wstring(), 1, &ops).empty());
+        assert(readTextFile(root / L"Meridian.exe") == "current");
+        fs::remove_all(root);
+    }
+    {
+        const auto dir = makeTempRoot(L"journal");
+        const auto log = dir / L".meridian-tx.log";
+        const auto backup = dir / L".meridian-backup-test" / L"README.txt";
+        writeTextFile(backup, "old");
+        const std::string record = "MERIDIAN_TX_V2\nSTAGE \nBACKUP .meridian-backup-test\n"
+                                   "STATE COMMITTING\nFILE 1 README.txt\n";
+        writeTextFile(log, record);
+        assert(!inst::recoverPendingTransaction(dir.wstring()).empty());
+        assert(readTextFile(log) == record && readTextFile(backup) == "old");
+        writeTextFile(log, record + "END 1\n");
+        assert(inst::recoverPendingTransaction(dir.wstring()).empty());
+        assert(readTextFile(dir / L"README.txt") == "old" && !fs::exists(log));
+        fs::remove_all(dir);
+    }
+    std::puts("[1/11] Installer transactional rollback, lock recovery, and verified move...");
 
     // 1a. Lock on later target rolls back earlier replacement completely
     {
@@ -129,7 +168,8 @@ static void testInstallerTransactions() {
         assert(fs::exists(dir / L".meridian-tx.log"));
         bool foundBackup = false;
         for (const auto& ent : fs::directory_iterator(dir)) {
-            if (ent.is_directory() && ent.path().filename().wstring().rfind(L".meridian-backup-", 0) == 0) foundBackup = true;
+            const std::wstring fn = ent.path().filename().wstring();
+            if (ent.is_directory() && (fn.rfind(L".m-b-", 0) == 0 || fn.rfind(L".meridian-backup-", 0) == 0)) foundBackup = true;
         }
         assert(foundBackup);
 
@@ -142,7 +182,8 @@ static void testInstallerTransactions() {
         assert(readTextFile(dir / L"README.txt") == "OLD_README");
         assert(!fs::exists(dir / L".meridian-tx.log"));
         for (const auto& ent : fs::directory_iterator(dir)) {
-            assert(ent.path().filename().wstring().rfind(L".meridian-backup-", 0) != 0);
+            const std::wstring fn = ent.path().filename().wstring();
+            assert(fn.rfind(L".m-b-", 0) != 0 && fn.rfind(L".meridian-backup-", 0) != 0);
         }
         fs::remove_all(root);
     }
@@ -213,7 +254,7 @@ static void testInstallerTransactions() {
 // 2. Live NOAA Space Weather boundaries, staleness, validation, and Poller
 // ============================================================================
 static void testSpaceWx() {
-    std::puts("[2/7] NOAA Space Weather G-scale, freshness, parser validation, and Poller...");
+    std::puts("[2/11] NOAA Space Weather G-scale, freshness, parser validation, and Poller...");
 
     // Official NOAA third-step G-scale boundaries
     assert(spacewx::stormScale(3.67) == 0 && std::string(spacewx::scaleLabel(3.67)) == "Unsettled");
@@ -312,7 +353,31 @@ static void testSpaceWx() {
 // 3. Orrery Moon orientation & Weather missing vs zero measurement tracking
 // ============================================================================
 static void testOrreryAndMeasurements() {
-    std::puts("[3/7] Orrery Moon phase orientation & missing vs zero weather measurements...");
+    {
+        const std::string mixed = R"({
+            "current":{"time":"2024-02-20T00:00","temperature_2m":0,"weather_code":0},
+            "hourly":{"time":["2024-02-20T00:00","2024-02-20T01:00"],"temperature_2m":[null,0],"weather_code":[0,0]},
+            "daily":{"time":["2024-02-20","2024-02-21"],"temperature_2m_min":[0,0],"temperature_2m_max":[null,0],"weather_code":[0,0]}
+        })";
+        weather::Data d; std::string err;
+        assert(weather::parseForecast(mixed, d, err));
+        assert(d.hourly.size() == 1 && d.hourly[0].temp == 0 && d.hourly[0].code == 0);
+        assert(d.daily.size() == 1 && d.daily[0].tmax == 0 && d.daily[0].tmin == 0);
+    }
+    {
+        auto parse = [](const std::string& stamp, weather::Data& out) {
+            std::string err;
+            return weather::parseForecast("{\"current\":{\"temperature_2m\":0,\"weather_code\":0,\"time\":\"" +
+                                          stamp + "\"}}", out, err);
+        };
+        weather::Data d, utc;
+        assert(!parse("2024-02-30T23:59", d));
+        assert(!parse("2024-02-29T23:59extra", d));
+        assert(parse("2024-02-29T23:59:15.25+05:30", d));
+        assert(parse("2024-02-29T18:29:15.25Z", utc) && d.cur.time == utc.cur.time);
+        assert(std::fmod(d.cur.time, 1.0) == 0.25);
+    }
+    std::puts("[3/11] Orrery Moon phase orientation & missing vs zero weather measurements...");
 
     auto angDiff = [](double a, double b) {
         double d = std::fabs(astro::norm360(a - b));
@@ -370,7 +435,17 @@ static void testOrreryAndMeasurements() {
 // 4. Saved-place TZ authority, active sessions, and fired one-shot alarm
 // ============================================================================
 static void testTimezoneSessionsAndAlarm() {
-    std::puts("[4/7] Saved-place TZ authority, active sessions, and fired one-shot alarm...");
+    {
+        astro::Geo maine;
+        maine.name = "Portland"; maine.lat = 43.66; maine.lon = -70.26;
+        weather::Data local;
+        local.valid = true; local.hasUtcOffset = true; local.utcOffset = -5 * 3600;
+        assert(app::resolvePlaceOffset(maine, local, 1795356000.0) == -5 * 3600);
+        maine.tz = "Pacific Standard Time";
+        assert(app::resolvePlaceOffset(maine, local, 1795356000.0) == -5 * 3600);
+        assert(app::resolvePlaceWinTz("Portland", 45.52, -122.68) == "Pacific Standard Time");
+    }
+    std::puts("[4/11] Saved-place TZ authority, active sessions, and fired one-shot alarm...");
 
     // MET Norway for New York while host PC is UTC+05:30 (+19800) must NOT stamp +19800 onto New York
     const double tNov22_2000Utc = astro::daysFromCivil(2026, 11, 22) * 86400.0 + 20 * 3600.0;
@@ -470,7 +545,16 @@ static void testTimezoneSessionsAndAlarm() {
 // 5. AQI scale fidelity, EPA 2024 breakpoints, observation age, & NWS wording
 // ============================================================================
 static void testAqiAndNws() {
-    std::puts("[5/7] AQI scale fidelity, EPA 2024 breakpoints, observation age, & NWS wording...");
+    {
+        weather::Data d; std::string err;
+        const double now = 1795356000.0;
+        assert(!weather::parseAir(R"({"list":[{"dt":1795356000,"main":{"aqi":4}}]})", d, err, 0, 0, now));
+        assert(!weather::parseAir(R"({"current":{"air_quality":{"us-epa-index":4}}})", d, err, 0, 0, now));
+        assert(weather::parseAir(R"({"list":[{"dt":1795356000,"main":{"aqi":4},"components":{"pm2_5":0}}]})",
+                                 d, err, 0, 0, now));
+        assert(d.aqi == 0 && d.aqiScale == weather::AqiScale::Pm25Est);
+    }
+    std::puts("[5/11] AQI scale fidelity, EPA 2024 breakpoints, observation age, & NWS wording...");
 
     const double now = astro::daysFromCivil(2026, 11, 22) * 86400.0 + 15 * 3600.0;
 
@@ -570,7 +654,45 @@ static void testAqiAndNws() {
 // 6. Settings modal keyboard focus trap & repeated newer-schema downgrades
 // ============================================================================
 static void testSettingsFocusAndDowngrade() {
-    std::puts("[6/7] Settings modal focus trap & repeated newer-schema downgrades...");
+    {
+        const auto root = makeTempRoot(L"settingsread");
+        const auto file = root / L"settings.ini";
+        std::string text = "initial";
+        assert(robust::readText(file.wstring(), text) == robust::ReadResult::missing && text == "initial");
+        writeTextFile(file, "");
+        assert(robust::readText(file.wstring(), text) == robust::ReadResult::ok && text.empty());
+        writeTextFile(file, "private settings");
+        HANDLE owner = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(owner != INVALID_HANDLE_VALUE);
+        assert(robust::readText(file.wstring(), text) == robust::ReadResult::failed);
+        CloseHandle(owner);
+        assert(readTextFile(file) == "private settings");
+        fs::resize_file(file, 8 * 1024 * 1024 + 1);
+        assert(robust::readText(file.wstring(), text) == robust::ReadResult::failed);
+        fs::remove_all(root);
+    }
+    {
+        const auto root = makeTempRoot(L"replacement");
+        const auto file = root / L"settings.ini";
+        writeTextFile(file, "previous");
+        HANDLE reader = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(reader != INVALID_HANDLE_VALUE);
+        assert(!robust::atomicWrite(file.wstring(), "new"));
+        CloseHandle(reader);
+        assert(readTextFile(file) == "previous");
+        const std::string a(32768, 'a'), b(65536, 'b');
+        std::atomic<bool> okA{false}, okB{false};
+        std::thread writer([&] { okA = robust::atomicWrite(file.wstring(), a); });
+        okB = robust::atomicWrite(file.wstring(), b);
+        writer.join();
+        assert(okA || okB);
+        const std::string saved = readTextFile(file);
+        assert((okA && saved == a) || (okB && saved == b));
+        assert(std::distance(fs::directory_iterator(root), fs::directory_iterator()) == 1);
+        fs::remove_all(root);
+    }
+    std::puts("[6/11] Settings modal focus trap & repeated newer-schema downgrades...");
 
     // 6a. Modal focus trap isolated from underlying Sky carousel and scrim backdrop
     {
@@ -696,7 +818,7 @@ static void* denyMfLoader(const wchar_t* dllName) {
 }
 
 static void testAudioFailureRecovery() {
-    std::puts("[7/7] Audio worker failure recovery & hourly chime unblocking...");
+    std::puts("[7/11] Audio worker failure recovery & hourly chime unblocking...");
 
     ufoaudio::shutdown();
     ufoaudio::setLibraryLoaderForTest(&denyMfLoader);
@@ -736,7 +858,7 @@ static void testAudioFailureRecovery() {
 //    timer/focus backspace clamp, NWS missing-field flags, uninstall TX cleanup
 // ============================================================================
 static void testOfficialV3AuditFixes() {
-    std::puts("[8/8] Official 3.0.0 audit fixes (pristine .bak, backspace clamp, NWS flags, uninstall TX cleanup)...");
+    std::puts("[8/11] Official 3.0.0 audit fixes (pristine .bak, backspace clamp, NWS flags, uninstall TX cleanup)...");
 
     // 8a. Consecutive launches on older Meridian MUST keep the pristine newer-version .bak untouched,
     //     while a subsequent real downgrade from newer version DOES refresh .bak.
@@ -820,8 +942,8 @@ static void testOfficialV3AuditFixes() {
         weather::Data d2;
         assert(weather::parseProvider(weather::PV_NWS, nwsRange, 40.7128, -74.0060, d2, err));
         assert(d2.cur.hasHumidity && std::fabs(d2.cur.humidity - 62.0) < 0.1);
-        assert(d2.cur.hasWind && d2.cur.hasGust);
-        assert(d2.cur.gust > d2.cur.wind);
+        assert(d2.cur.hasWind && !d2.cur.hasGust);
+        assert(std::fabs(d2.cur.wind - 21.5 * 1.60934) < 0.01);
     }
 
     // 8d. Uninstall TX cleanup removes ONLY owned .meridian-tx.log + listed backup/stage folders, leaving user .meridian-* folders untouched
@@ -982,30 +1104,44 @@ static void testOfficialV3AuditFixes() {
         assert(a.timer.laps.size() == 500);
 
         a.timer.mode = 0;
+        a.timer.entry.clear();
         a.timer.downtimeExpired = true;
-        a.timerDigit('5');
+        a.timerDigit('5'); // out-of-range ASCII value MUST be ignored!
+        assert(a.timer.entry.empty() && a.timer.downtimeExpired);
+        a.timerDigit(1);
+        a.timerDigit(5);
         assert(!a.timer.downtimeExpired);
+        assert(a.timer.entry == "15" && a.timer.durationSec == 15.0);
+        a.timerDigit(-1);
+        assert(a.timer.entry == "15");
 
+        a.focus.entry.clear();
         a.focus.downtimeExpired = true;
-        a.focusDigit('2');
+        a.focusDigit('2'); // out-of-range ASCII value MUST be ignored!
+        assert(a.focus.entry.empty() && a.focus.downtimeExpired);
+        a.focusDigit(2);
+        a.focusDigit(0);
         assert(!a.focus.downtimeExpired);
+        assert(a.focus.entry == "20" && a.focus.durationSec == 20.0);
+        a.focusDigit(10);
+        assert(a.focus.entry == "20");
     }
 
     // 8i. OpenWeatherMap hasHumidity/hasCloud/hasWind tracking + invalid ISO timestamp rejection
     {
-        const std::string owmSparse = R"({"cod":"200","city":{"timezone":0},"list":[
-            {"dt":1795500000,"main":{"temp":21.5},"weather":[{"id":800}],"sys":{"pod":"d"}},
-            {"dt":1795510800,"main":{"temp":22.0,"humidity":60},"clouds":{"all":25},"wind":{"speed":4.0},"weather":[{"id":801}],"sys":{"pod":"d"}}
-        ]})";
+        const long long nowSec = (long long)std::time(nullptr);
+        const std::string owmSparse =
+            std::string(R"({"cod":"200","city":{"timezone":0},"list":[{"dt":)") + std::to_string(nowSec) +
+            R"(,"main":{"temp":21.5},"weather":[{"id":800}],"sys":{"pod":"d"}},{"dt":)" + std::to_string(nowSec + 10800) +
+            R"(,"main":{"temp":22.0,"humidity":60},"clouds":{"all":25},"wind":{"speed":4.0},"weather":[{"id":801}],"sys":{"pod":"d"}}]})";
         weather::Data d; std::string err;
         assert(weather::parseProvider(weather::PV_OPENWEATHER, owmSparse, 51.5, -0.1, d, err));
-        // Current entry selected is closest to wall time (~2026-11-24 = 1795500000), or either way we verify parser succeeded
-        assert(d.valid);
+        assert(d.valid && !d.cur.hasHumidity && !d.cur.hasCloud && !d.cur.hasWind && !d.cur.hasGust);
 
-        const std::string owmAllSparse = R"({"cod":"200","city":{"timezone":0},"list":[
-            {"dt":1795500000,"main":{"temp":21.5},"weather":[{"id":800}],"sys":{"pod":"d"}},
-            {"dt":1795510800,"main":{"temp":22.0},"weather":[{"id":801}],"sys":{"pod":"d"}}
-        ]})";
+        const std::string owmAllSparse =
+            std::string(R"({"cod":"200","city":{"timezone":0},"list":[{"dt":)") + std::to_string(nowSec) +
+            R"(,"main":{"temp":21.5},"weather":[{"id":800}],"sys":{"pod":"d"}},{"dt":)" + std::to_string(nowSec + 10800) +
+            R"(,"main":{"temp":22.0},"weather":[{"id":801}],"sys":{"pod":"d"}}]})";
         weather::Data d2;
         assert(weather::parseProvider(weather::PV_OPENWEATHER, owmAllSparse, 51.5, -0.1, d2, err));
         assert(!d2.cur.hasHumidity && !d2.cur.hasCloud && !d2.cur.hasWind && !d2.cur.hasGust);
@@ -1087,7 +1223,2590 @@ static void testOfficialV3AuditFixes() {
     }
 }
 
-int main() {
+// ============================================================================
+// 9. Meridian 3.0.5 QoL & review-recheck hardening (R01-R18):
+//    Earthquake Alerts (home anchoring, <=20m freshness, multi-ID history, no
+//    false tsunami advisory), installer ownership (truncated V1 backup preservation,
+//    manifest-protected user themes, strict uninstall ownership, locked move warning,
+//    unique atomic TX temps), autoscroll edge safety, and opt-in live WinRT GPS.
+// ============================================================================
+static void testV305FeaturesAndHardening(bool runLiveGps) {
+    std::puts("[9/11] 3.0.5 QoL & review hardening (R01-R18: quakes, installer ownership/V1/locks, scroll, GPS)...");
+
+    // 9a. Privacy-first defaults: Earthquake Alerts & System GPS are BOTH OFF by default
+    {
+        app::App a;
+        assert(!a.st.quakeWatch);
+        assert(a.st.quakeSound);
+        assert(a.st.quakeDetails);
+        assert(a.st.quakeRadiusKm == 500);
+        assert(std::fabs(a.st.quakeMinMag - 4.5) < 1e-6);
+        assert(!a.st.useGps);
+
+        a.st.quakeWatch = true;
+        a.st.quakeSound = false;
+        a.st.quakeDetails = false;
+        a.st.quakeRadiusKm = 1000;
+        a.st.quakeMinMag = 5.0;
+        a.st.useGps = true;
+        const std::string ini = app::serializeSettingsText(a);
+        assert(ini.find("[earthquakes]") != std::string::npos);
+        assert(ini.find("watch=1") != std::string::npos);
+        assert(ini.find("use_gps=1") != std::string::npos);
+
+        app::App b;
+        app::parseSettingsText(b, ini, 1795500000.0);
+        assert(b.st.quakeWatch == true);
+        assert(b.st.quakeSound == false);
+        assert(b.st.quakeDetails == false);
+        assert(b.st.quakeRadiusKm == 1000);
+        assert(std::fabs(b.st.quakeMinMag - 5.0) < 1e-6);
+        assert(b.st.useGps == true);
+    }
+
+    // 9b. R01, R05, R06: Home anchoring, unconfirmed-home suppression, 8h historical suppression, multi-ID history, no tsunami advisory
+    {
+        app::App a;
+        a.now = 1795500000.0;
+        a.home = astro::Geo{6.9271, 79.8612, "Colombo", "LK"};
+        a.st.geo = astro::Geo{35.6762, 139.6503, "Tokyo", "JP"}; // browsing a distant saved city!
+        a.st.quakeWatch = true;
+        a.st.quakeRadiusKm = 500;
+        a.st.quakeMinMag = 4.5;
+        a.st.quakeDetails = true;
+
+        quakes::Quake freshHome;
+        freshHome.id = "us7000fresh1";
+        freshHome.mag = 5.8;
+        freshHome.place = "95 km SW of Galle, Sri Lanka";
+        freshHome.timeSec = a.now - 180.0; // 3 minutes old -> fresh
+        freshHome.lat = 5.45;
+        freshHome.lon = 79.70;
+        freshHome.depthKm = 14.0;
+        freshHome.tsunami = true; // USGS info flag MUST NOT produce "(Tsunami)" or "TSUNAMI ADVISORY"
+
+        quakes::Quake hist8h;
+        hist8h.id = "us7000old8h";
+        hist8h.mag = 6.2;
+        hist8h.place = "110 km S of Colombo";
+        hist8h.timeSec = a.now - 8.0 * 3600.0; // 8 hours old -> Today history ONLY, NEVER urgent alert!
+        hist8h.lat = 5.95;
+        hist8h.lon = 79.86;
+        hist8h.depthKm = 20.0;
+
+        // Unconfirmed home (located=false) MUST suppress filtering & alerting completely
+        a.located = false;
+        a.quakeData.valid = true;
+        a.quakeData.fetched = a.now;
+        a.quakeData.source = "USGS";
+        a.quakeData.list = {freshHome};
+        a.quakesChanged();
+        assert(a.quakeNear.empty());
+        assert(a.activeQuakeAlert() == nullptr);
+
+        // Confirmed home (located=true) watches `home` (Colombo), NOT displayed city `st.geo` (Tokyo)!
+        a.located = true;
+        a.quakeData.list = {hist8h}; // delayed 8-hour-old quake arrives after an empty poll
+        a.quakesChanged();
+        assert(a.quakeNear.size() == 1);
+        assert(a.activeQuakeAlert() == nullptr); // >20m old -> NO urgent banner!
+        bool ring = false;
+        assert(!a.evaluateQuakeUrgentAlert(a.now, ring) && !ring); // >20m old -> NO alarm sound or flash!
+
+        // Fresh 3m-old quake arrives -> triggers urgent alert once, Today omits "(Tsunami)"
+        a.quakeData.list = {freshHome, hist8h};
+        a.quakesChanged();
+        assert(a.quakeNear.size() == 2);
+        const quakes::Quake* active = a.activeQuakeAlert();
+        assert(active != nullptr && active->id == "us7000fresh1");
+        assert(a.evaluateQuakeUrgentAlert(a.now, ring) && ring);
+        // Same ID or reordered feed MUST NOT re-ring!
+        assert(!a.evaluateQuakeUrgentAlert(a.now, ring));
+        quakes::Quake fresh2 = freshHome;
+        fresh2.id = "us7000fresh2";
+        fresh2.timeSec = a.now - 60.0;
+        a.quakeData.list = {fresh2, freshHome};
+        a.quakesChanged();
+        assert(a.evaluateQuakeUrgentAlert(a.now, ring)); // fresh2 alerts once
+        a.quakeData.list = {freshHome, fresh2}; // reorder back -> NEITHER re-alerts!
+        a.quakesChanged();
+        assert(!a.evaluateQuakeUrgentAlert(a.now, ring));
+
+        // Today panel line has NO false "(Tsunami)" tag and respects quakeDetails
+        const auto linesFull = a.stormLines();
+        assert(!linesFull.empty());
+        assert(linesFull[0].title.find("M5.8") != std::string::npos);
+        assert(linesFull[0].title.find("Tsunami") == std::string::npos);
+        assert(linesFull[0].detail.find("Colombo") != std::string::npos);
+        assert(linesFull[0].detail.find("Galle") != std::string::npos);
+
+        a.st.quakeDetails = false;
+        const auto linesCompact = a.stormLines();
+        assert(!linesCompact.empty());
+        assert(linesCompact[0].detail.find("Galle") == std::string::npos);
+
+        // Dismiss clears banner for both fresh quakes cleanly
+        a.dismissActiveQuake();
+        a.dismissActiveQuake();
+        assert(a.activeQuakeAlert() == nullptr);
+    }
+
+    // 9c. R02: Truncated legacy V1 journal MUST preserve unexplained backup directory & block move retirement
+    {
+        fs::path root = makeTempRoot(L"v1_trunc");
+        fs::path oldDir = root / L"old";
+        fs::path newDir = root / L"new";
+        fs::path bakDir = oldDir / L".meridian-backup-111-222";
+        writeTextFile(bakDir / L"README.txt", "ORIGINAL_ONLY_COPY");
+        writeTextFile(oldDir / L"README.txt", "NEW_REPLACEMENT");
+        // V1 journal cut at a line boundary BEFORE its FILE entries
+        writeTextFile(oldDir / L".meridian-tx.log",
+            "MERIDIAN_TX_V1\nSTAGE .meridian-stage-111-222\nBACKUP .meridian-backup-111-222\nSTATE COMMITTING\n");
+
+        const std::wstring err = inst::recoverPendingTransaction(oldDir.wstring());
+        assert(!err.empty());
+        assert(fs::exists(bakDir / L"README.txt"));
+        assert(readTextFile(bakDir / L"README.txt") == "ORIGINAL_ONLY_COPY");
+        assert(fs::exists(oldDir / L".meridian-tx.log"));
+
+        // Move from oldDir must ALSO fail before registering or discarding oldDir's backup!
+        fs::create_directories(newDir);
+        Payload pl;
+        int regCalls = 0;
+        inst::RegOps ops;
+        ops.setStr = [&](const wchar_t*, const wchar_t*, const std::wstring&, DWORD) { ++regCalls; return true; };
+        ops.setDword = [&](const wchar_t*, const wchar_t*, DWORD) { ++regCalls; return true; };
+        const std::wstring moveErr = inst::registerAndRetireMove(pl, newDir.wstring(), oldDir.wstring(), 100, &ops);
+        assert(!moveErr.empty());
+        assert(regCalls == 0);
+        assert(fs::exists(bakDir / L"README.txt"));
+        fs::remove_all(root);
+    }
+
+    // 9d. R03, R04, R07, R12: User-added optional theme survival, strict uninstall ownership, TX temp safety, locked move reporting
+    {
+        fs::path root = makeTempRoot(L"owner_and_move");
+        // R04: Unrelated portable folder with only Meridian.exe is NOT Setup-owned!
+        fs::path portable = root / L"portable";
+        writeTextFile(portable / L"Meridian.exe", "PORTABLE_EXE");
+        assert(!inst::looksInstalled(portable.wstring()));
+        Payload emptyPl;
+        const std::wstring uErr = inst::uninstall(emptyPl, portable.wstring(), false, [](double, const std::wstring&) {});
+        assert(!uErr.empty());
+        assert(fs::exists(portable / L"Meridian.exe"));
+
+        // R03 + R12: Old install with receipt + manually supplied optional theme + locked old Meridian.exe
+        fs::path oldDir = root / L"old_inst";
+        fs::path newDir = root / L"new_inst";
+        fs::create_directories(newDir);
+        writeTextFile(oldDir / L".meridian-install-id", "Meridian installation receipt V1\n");
+        writeTextFile(oldDir / L"Meridian.exe", "OLD_EXE_LOCKED");
+        writeTextFile(oldDir / L"uninstall.exe", "OLD_UNINST");
+        writeTextFile(oldDir / L"themes" / L"gta6" / L"theme.json", "USER_CUSTOM_THEME_DO_NOT_DELETE");
+
+        Payload pl;
+        PayloadEntry peCore; peCore.path = "Meridian.exe"; peCore.group = 0; peCore.size = 14; peCore.crc = 0x12345678u;
+        PayloadEntry peOpt;  peOpt.path = "themes/gta6/theme.json"; peOpt.group = 1; peOpt.size = 999; peOpt.crc = 0xDEADBEEFu;
+        pl.e = {peCore, peOpt};
+
+        inst::RegOps okOps;
+        okOps.setStr = [](const wchar_t*, const wchar_t*, const std::wstring&, DWORD) { return true; };
+        okOps.setDword = [](const wchar_t*, const wchar_t*, DWORD) { return true; };
+
+        // Lock oldDir\Meridian.exe without delete sharing
+        HANDLE hLock = CreateFileW((oldDir / L"Meridian.exe").c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(hLock != INVALID_HANDLE_VALUE);
+        const std::wstring lockMoveMsg = inst::registerAndRetireMove(pl, newDir.wstring(), oldDir.wstring(), 100, &okOps);
+        assert(!lockMoveMsg.empty()); // R12: MUST NOT silently return success!
+        assert(lockMoveMsg.find(L"Meridian.exe") != std::wstring::npos);
+        assert(fs::exists(oldDir / L"Meridian.exe"));
+        assert(fs::exists(oldDir / L"uninstall.exe")); // R12: retry path preserved!
+        assert(fs::exists(oldDir / L".meridian-install-id"));
+        assert(readTextFile(oldDir / L"themes" / L"gta6" / L"theme.json") == "USER_CUSTOM_THEME_DO_NOT_DELETE"); // R03!
+        CloseHandle(hLock);
+
+        // Retry move retirement once unlocked -> removes old core binary & receipt, STILL preserves user's custom optional theme!
+        const std::wstring cleanMoveMsg = inst::registerAndRetireMove(pl, newDir.wstring(), oldDir.wstring(), 100, &okOps);
+        assert(cleanMoveMsg.empty());
+        assert(!fs::exists(oldDir / L"Meridian.exe"));
+        assert(!fs::exists(oldDir / L"uninstall.exe"));
+        assert(readTextFile(oldDir / L"themes" / L"gta6" / L"theme.json") == "USER_CUSTOM_THEME_DO_NOT_DELETE"); // R03!
+
+        // R07: Pre-existing unrelated `.meridian-tx.log.tmp` MUST survive commitStagedFiles (uses unique CREATE_NEW temp names!)
+        fs::path txDir = root / L"tx_tmp_safe";
+        fs::path stageDir = txDir / L".meridian-stage-999-1";
+        writeTextFile(txDir / L".meridian-tx.log.tmp", "USER_PRECIOUS_DOC");
+        writeTextFile(stageDir / L"README.txt", "NEW_README");
+        const std::wstring txErr = inst::commitStagedFiles(txDir.wstring(), stageDir.wstring(), {L"README.txt"});
+        assert(txErr.empty());
+        assert(readTextFile(txDir / L".meridian-tx.log.tmp") == "USER_PRECIOUS_DOC");
+        fs::remove_all(root);
+    }
+
+    // 9e. About What's new smooth scroll, clamping, and middle-mouse / drag scroll cancellation
+    {
+        app::App a;
+        a.showSettings = true;
+        a.settingsTab = 11;
+        a.aboutSub = 1;
+        a.aboutScrollMax = 600.f;
+        a.aboutScroll = 0.f;
+        a.aboutScrollTarget = 0.f;
+        a.settingsWheel(-120);
+        assert(a.aboutScrollTarget > 0.f && a.aboutScrollTarget <= 600.f);
+        assert(a.scrollBusy());
+        a.settingsWheel(12000);
+        assert(a.aboutScrollTarget == 0.f);
+        a.settingsWheel(-120000);
+        assert(a.aboutScrollTarget == 600.f);
+        a.midScrollActive = true;
+        a.aboutScrollDrag = true;
+        assert(a.scrollBusy());
+        a.stopAboutScrollModes();
+        assert(!a.midScrollActive && !a.aboutScrollDrag && !a.midScrollHold);
+    }
+
+    // 9f. robust::readText distinguishes missing vs ok and atomicWrite creates file safely
+    {
+        fs::path root = makeTempRoot(L"robust_io");
+        fs::path missing = root / L"does-not-exist.txt";
+        std::string out;
+        assert(robust::readText(missing.wstring(), out) == robust::ReadResult::missing);
+
+        fs::path target = root / L"data.txt";
+        assert(robust::atomicWrite(target.wstring(), "hello-305"));
+        assert(robust::readText(target.wstring(), out) == robust::ReadResult::ok);
+        assert(out == "hello-305");
+        assert(robust::atomicWrite(target.wstring(), "updated-305"));
+        assert(robust::readText(target.wstring(), out) == robust::ReadResult::ok);
+        assert(out == "updated-305");
+        fs::remove_all(root);
+    }
+
+    // 9g. Q01, Q02, Q03, Q04, Q05, Q06, Q07, Q08, Q15: Full end-to-end installer harness using in-memory registry & synthetic MPK payloads
+    {
+        struct MockReg {
+            std::map<std::wstring, std::pair<std::wstring, DWORD>> strs;
+            std::map<std::wstring, DWORD> dwords;
+            bool denyWrites = false;
+            static std::wstring normKey(const wchar_t* key, const wchar_t* name) {
+                std::wstring k = std::wstring(key) + L"|" + std::wstring(name);
+                for (wchar_t& c : k) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+                return k;
+            }
+            static std::wstring normPrefix(const wchar_t* key) {
+                std::wstring k = std::wstring(key);
+                for (wchar_t& c : k) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+                return k;
+            }
+            inst::RegOps ops() {
+                inst::RegOps o;
+                o.skipShell = true;
+                o.skipCloseCheck = true;
+                o.getStr = [this](const wchar_t* k, const wchar_t* n, std::wstring& out, DWORD* ty) {
+                    auto it = strs.find(normKey(k, n));
+                    if (it == strs.end()) return false;
+                    out = it->second.first;
+                    if (ty) *ty = it->second.second;
+                    return true;
+                };
+                o.getDword = [this](const wchar_t* k, const wchar_t* n, DWORD& out) {
+                    auto it = dwords.find(normKey(k, n));
+                    if (it == dwords.end()) return false;
+                    out = it->second;
+                    return true;
+                };
+                o.setStr = [this](const wchar_t* k, const wchar_t* n, const std::wstring& v, DWORD ty) {
+                    if (denyWrites) return false;
+                    strs[normKey(k, n)] = {v, ty};
+                    return true;
+                };
+                o.setDword = [this](const wchar_t* k, const wchar_t* n, DWORD v) {
+                    if (denyWrites) return false;
+                    dwords[normKey(k, n)] = v;
+                    return true;
+                };
+                o.delValue = [this](const wchar_t* k, const wchar_t* n) {
+                    strs.erase(normKey(k, n));
+                    dwords.erase(normKey(k, n));
+                };
+                o.delTree = [this](const wchar_t* k) {
+                    const std::wstring pfx = normPrefix(k);
+                    auto eraseMap = [&](auto& mp) {
+                        for (auto it = mp.begin(); it != mp.end();) {
+                            const std::wstring& fk = it->first;
+                            if (fk.rfind(pfx + L"|", 0) == 0 || fk.rfind(pfx + L"\\", 0) == 0) it = mp.erase(it);
+                            else ++it;
+                        }
+                    };
+                    eraseMap(strs);
+                    eraseMap(dwords);
+                };
+                return o;
+            }
+            std::wstring getS(const wchar_t* k, const wchar_t* n) const {
+                auto it = strs.find(normKey(k, n));
+                return it == strs.end() ? L"" : it->second.first;
+            }
+        };
+
+        struct SyntheticPayload {
+            std::vector<std::vector<uint8_t>> storage;
+            Payload pl;
+            void add(const std::string& path, uint8_t group, const std::string& content) {
+                std::vector<uint8_t> raw(content.begin(), content.end());
+                const uint32_t c = crc::crc32(raw.data(), raw.size());
+                const uint64_t seed = 0x517CC1B727220A95ULL ^ ((uint64_t)(storage.size() + 1) * 0x9E3779B97F4A7C15ULL);
+                songeng::scramble(raw.data(), raw.size(), seed);
+                storage.push_back(std::move(raw));
+                PayloadEntry en;
+                en.path = path; en.group = group; en.deflated = false;
+                en.size = (uint32_t)content.size(); en.stored = (uint32_t)content.size();
+                en.crc = c; en.seed = seed;
+                pl.e.push_back(std::move(en));
+            }
+            void finalize() {
+                for (size_t i = 0; i < pl.e.size(); ++i) pl.e[i].data = storage[i].data();
+            }
+        };
+
+        auto makeOldPl = [] {
+            auto sp = std::make_unique<SyntheticPayload>();
+            sp->add("Meridian.exe", 0, "MERIDIAN_BIN_V300");
+            sp->add("README.txt", 0, "README_V300");
+            sp->add("themes/gta6/theme.json", 1, "{\"name\":\"gta-v300\"}");
+            sp->add("themes/halloween/theme.json", 2, "{\"name\":\"hal-v300\"}");
+            sp->finalize();
+            return sp;
+        };
+        auto makeNewPl = [] {
+            auto sp = std::make_unique<SyntheticPayload>();
+            sp->add("Meridian.exe", 0, "MERIDIAN_BIN_V3051");
+            sp->add("README.txt", 0, "README_V3051");
+            sp->add("LICENSE", 0, "MIT License\nCopyright (c) 2026 Meridian Contributors\n");
+            sp->add("themes/gta6/theme.json", 1, "{\"name\":\"gta-v3051\"}");
+            sp->add("themes/halloween/theme.json", 2, "{\"name\":\"hal-v3051\"}");
+            sp->finalize();
+            return sp;
+        };
+        const inst::Progress nop = [](double, const std::wstring&) {};
+
+        // --- Q01 + Q03 + Q08: Upgrade/repair preserves edited installed pack, manually supplied pack, independent LICENSE, and unrelated .meridian-tx.log.tmp
+        {
+            fs::path root = makeTempRoot(L"q01_q03_q08");
+            fs::path dirA = root / L"instA";
+            fs::path dirC = root / L"instC";
+            MockReg reg;
+            auto ro = reg.ops();
+            auto oldP = makeOldPl();
+            auto newP = makeNewPl();
+
+            inst::Options opt;
+            opt.dir = dirA.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = true; opt.halloween = false;
+            std::vector<std::wstring> warns;
+            assert(inst::install(oldP->pl, opt, nop, nullptr, &warns, &ro).empty());
+            assert(readTextFile(dirA / L"Meridian.exe") == "MERIDIAN_BIN_V300");
+            // User edits installed GTA theme, manually drops custom Halloween pack, adds independent LICENSE, and unrelated .meridian-tx.log.tmp
+            writeTextFile(dirA / L"themes" / L"gta6" / L"theme.json", "USER_EDITED_GTA_KEEP");
+            writeTextFile(dirA / L"themes" / L"halloween" / L"theme.json", "USER_MANUAL_HAL_KEEP");
+            writeTextFile(dirA / L"LICENSE", "INDEPENDENT_USER_LICENSE_NOTICE");
+            writeTextFile(dirA / L".meridian-tx.log.tmp", "USER_UNRELATED_TMP_KEEP");
+
+            // Upgrade/repair in-place with new payload (including newly claimed LICENSE, and both packs selected as detect() would)
+            opt.gta = true; opt.halloween = true;
+            assert(inst::install(newP->pl, opt, nop, nullptr, &warns, &ro).empty());
+            assert(readTextFile(dirA / L"Meridian.exe") == "MERIDIAN_BIN_V3051");
+            assert(readTextFile(dirA / L"themes" / L"gta6" / L"theme.json") == "USER_EDITED_GTA_KEEP");       // Q01 edited installed pack preserved!
+            assert(readTextFile(dirA / L"themes" / L"gta6" / L"theme.json.meridian-new") == "{\"name\":\"gta-v3051\"}");
+            assert(readTextFile(dirA / L"themes" / L"halloween" / L"theme.json") == "USER_MANUAL_HAL_KEEP");  // Q01 manually supplied pack preserved!
+            assert(readTextFile(dirA / L"LICENSE") == "INDEPENDENT_USER_LICENSE_NOTICE");                     // Q03 independent LICENSE preserved!
+            assert(readTextFile(dirA / L"LICENSE.meridian-new").find("Meridian Contributors") != std::string::npos);
+            assert(readTextFile(dirA / L".meridian-tx.log.tmp") == "USER_UNRELATED_TMP_KEEP");                // Q08 preserved!
+
+            // Second repair must STILL preserve every user edit/file!
+            assert(inst::install(newP->pl, opt, nop, nullptr, &warns, &ro).empty());
+            assert(readTextFile(dirA / L"themes" / L"gta6" / L"theme.json") == "USER_EDITED_GTA_KEEP");
+            assert(readTextFile(dirA / L"themes" / L"halloween" / L"theme.json") == "USER_MANUAL_HAL_KEEP");
+            assert(readTextFile(dirA / L"LICENSE") == "INDEPENDENT_USER_LICENSE_NOTICE");
+
+            // Move from dirA -> dirC: independent LICENSE & custom packs & unrelated .meridian-tx.log.tmp in dirA MUST SURVIVE move retirement!
+            opt.dir = dirC.wstring();
+            assert(inst::install(newP->pl, opt, nop, nullptr, &warns, &ro).empty());
+            assert(!fs::exists(dirA / L"Meridian.exe"));
+            assert(!fs::exists(dirA / L"LICENSE.meridian-new"));                                               // owned sidecar cleaned up!
+            assert(readTextFile(dirA / L"LICENSE") == "INDEPENDENT_USER_LICENSE_NOTICE");                     // Q03 survived move!
+            assert(readTextFile(dirA / L"themes" / L"gta6" / L"theme.json") == "USER_EDITED_GTA_KEEP");       // Q01 survived move!
+            assert(readTextFile(dirA / L".meridian-tx.log.tmp") == "USER_UNRELATED_TMP_KEEP");                // Q08 survived move!
+            assert(readTextFile(dirC / L"LICENSE").find("Meridian Contributors") != std::string::npos);
+
+            // Q08: Unrelated `.meridian-tx.log.tmp` MUST also survive full uninstall!
+            writeTextFile(dirC / L".meridian-tx.log.tmp", "USER_KEEP_ON_UNINSTALL");
+            assert(inst::uninstall(newP->pl, dirC.wstring(), false, nop, nullptr, false, &ro).empty());
+            assert(!fs::exists(dirC / L"Meridian.exe"));
+            assert(readTextFile(dirC / L".meridian-tx.log.tmp") == "USER_KEEP_ON_UNINSTALL");
+            fs::remove_all(root);
+        }
+
+        // --- Q07: Locked optional pack file during deselection retains manifest ownership & fails exclusive-locked uninstall cleanly
+        {
+            fs::path root = makeTempRoot(L"q07_locked_opt");
+            fs::path dirB = root / L"instB";
+            MockReg reg;
+            auto ro = reg.ops();
+            auto newP = makeNewPl();
+
+            inst::Options opt;
+            opt.dir = dirB.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = true; opt.halloween = false;
+            std::vector<std::wstring> warns;
+            assert(inst::install(newP->pl, opt, nop, nullptr, &warns, &ro).empty());
+            const fs::path gtaPath = dirB / L"themes" / L"gta6" / L"theme.json";
+            assert(fs::exists(gtaPath));
+
+            // Lock with read-sharing (denies delete) and deselect GTA
+            HANDLE hReadLock = CreateFileW(gtaPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            assert(hReadLock != INVALID_HANDLE_VALUE);
+            opt.gta = false;
+            assert(inst::install(newP->pl, opt, nop, nullptr, &warns, &ro).empty());
+            assert(fs::exists(gtaPath)); // still locked
+            assert(!warns.empty());
+            assert(readTextFile(dirB / L".meridian-manifest").find("themes/gta6/theme.json") != std::string::npos); // Q07: manifest retained!
+            CloseHandle(hReadLock);
+
+            // Exclusive lock (denies even read!) during uninstall MUST fail and preserve uninstaller + manifest for retry!
+            HANDLE hExcl = CreateFileW(gtaPath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            assert(hExcl != INVALID_HANDLE_VALUE);
+            const std::wstring lockedUninst = inst::uninstall(newP->pl, dirB.wstring(), false, nop, nullptr, false, &ro);
+            assert(!lockedUninst.empty());
+            assert(fs::exists(dirB / L"uninstall.exe"));
+            assert(fs::exists(dirB / L".meridian-manifest"));
+            CloseHandle(hExcl);
+
+            // Retry uninstall after unlocking removes the owned optional file cleanly!
+            assert(inst::uninstall(newP->pl, dirB.wstring(), false, nop, nullptr, false, &ro).empty());
+            assert(!fs::exists(gtaPath));
+            assert(!fs::exists(dirB / L"uninstall.exe"));
+            fs::remove_all(root);
+        }
+
+        // --- Q04 + Q05 + Q06 + Q02 + Q15: Denied registration rollback (fresh/upgrade/move), interrupted-swap move, silent move RUN_KEY, uninstaller routing
+        {
+            fs::path root = makeTempRoot(L"q02_q04_q05_q06");
+            auto oldP = makeOldPl();
+            auto newP = makeNewPl();
+
+            // Q04a: Denied registration on FRESH install rolls back all newly placed files
+            {
+                fs::path freshDir = root / L"fresh_deny";
+                MockReg reg; reg.denyWrites = true;
+                auto ro = reg.ops();
+                inst::Options opt; opt.dir = freshDir.wstring(); opt.startMenu = false; opt.desktop = false;
+                const std::wstring err = inst::install(newP->pl, opt, nop, nullptr, nullptr, &ro);
+                assert(!err.empty());
+                assert(!fs::exists(freshDir / L"Meridian.exe"));
+                assert(!fs::exists(freshDir / L"uninstall.exe"));
+                assert(!fs::exists(freshDir / L".meridian-tx.log"));
+            }
+
+            // Q04b: Denied registration on IN-PLACE UPGRADE restores old files so disk agrees with old registration
+            {
+                fs::path upgDir = root / L"upg_deny";
+                MockReg reg; auto ro = reg.ops();
+                inst::Options opt; opt.dir = upgDir.wstring(); opt.startMenu = false; opt.desktop = false;
+                assert(inst::install(oldP->pl, opt, nop, nullptr, nullptr, &ro).empty());
+                assert(readTextFile(upgDir / L"Meridian.exe") == "MERIDIAN_BIN_V300");
+                reg.denyWrites = true;
+                const std::wstring err = inst::install(newP->pl, opt, nop, nullptr, nullptr, &ro);
+                assert(!err.empty());
+                assert(readTextFile(upgDir / L"Meridian.exe") == "MERIDIAN_BIN_V300"); // rolled back!
+                assert(!fs::exists(upgDir / L"LICENSE"));                              // newly added file removed on rollback!
+                assert(!fs::exists(upgDir / L".meridian-tx.log"));
+            }
+
+            // Q04c: Denied registration on RELOCATION rolls back new folder and leaves old folder + registration untouched
+            {
+                fs::path oldDir = root / L"move_deny_old";
+                fs::path newDir = root / L"move_deny_new";
+                MockReg reg; auto ro = reg.ops();
+                inst::Options opt; opt.dir = oldDir.wstring(); opt.startMenu = false; opt.desktop = false;
+                assert(inst::install(oldP->pl, opt, nop, nullptr, nullptr, &ro).empty());
+                reg.denyWrites = true;
+                opt.dir = newDir.wstring();
+                const std::wstring err = inst::install(newP->pl, opt, nop, nullptr, nullptr, &ro);
+                assert(!err.empty());
+                assert(!fs::exists(newDir / L"Meridian.exe"));
+                assert(readTextFile(oldDir / L"Meridian.exe") == "MERIDIAN_BIN_V300");
+                assert(inst::pathsEqual(reg.getS(L"Software\\Meridian", L"InstallDir"), oldDir.wstring()));
+            }
+
+            // Q05: Interrupted executable swap (Meridian.exe inside backup dir) -> detect() still finds it and move recovers before switching registration!
+            {
+                fs::path oldDir = root / L"q05_old";
+                fs::path newDir = root / L"q05_new";
+                MockReg reg; auto ro = reg.ops();
+                inst::Options opt; opt.dir = oldDir.wstring(); opt.startMenu = false; opt.desktop = false;
+                assert(inst::install(oldP->pl, opt, nop, nullptr, nullptr, &ro).empty());
+                // Simulate crash right after moving Meridian.exe into backup folder
+                fs::path bakDir = oldDir / L".meridian-backup-777-888";
+                fs::create_directories(bakDir);
+                fs::rename(oldDir / L"Meridian.exe", bakDir / L"Meridian.exe");
+                writeTextFile(oldDir / L".meridian-tx.log",
+                    "MERIDIAN_TX_V2\nSTAGE \nBACKUP .meridian-backup-777-888\nSTATE COMMITTING\nFILE 1 Meridian.exe\nEND 1\n");
+                assert(!fs::exists(oldDir / L"Meridian.exe"));
+                const inst::Existing ex = inst::detect(&ro);
+                assert(ex.found && inst::pathsEqual(ex.dir, oldDir.wstring()) && ex.hasPendingTx);
+
+                opt.dir = newDir.wstring();
+                assert(inst::install(newP->pl, opt, nop, nullptr, nullptr, &ro).empty());
+                assert(readTextFile(newDir / L"Meridian.exe") == "MERIDIAN_BIN_V3051");
+                assert(!fs::exists(oldDir / L".meridian-tx.log"));
+                assert(!fs::exists(bakDir));
+            }
+
+            // Q06 + Q02 + Q15: Partial SILENT move updates RUN_KEY to new folder AND old uninstall.exe double-click routes ONLY to oldDir!
+            {
+                fs::path oldDir = root / L"q06_old";
+                fs::path newDir = root / L"q06_new";
+                MockReg reg; auto ro = reg.ops();
+                inst::Options opt; opt.dir = oldDir.wstring(); opt.startMenu = false; opt.desktop = false; opt.runAtLogon = true;
+                assert(inst::install(oldP->pl, opt, nop, nullptr, nullptr, &ro).empty());
+                assert(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"DisplayVersion") == L"3.0.5.3");
+                assert(reg.getS(L"Software\\Meridian", L"DisplayCodename") == L"Beacon");
+
+                // Lock oldDir\Meridian.exe and run SILENT move (warnings == nullptr)
+                HANDLE hLock = CreateFileW((oldDir / L"Meridian.exe").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                assert(hLock != INVALID_HANDLE_VALUE);
+                opt.dir = newDir.wstring();
+                const std::wstring silentMsg = inst::install(newP->pl, opt, nop, nullptr, nullptr, &ro);
+                assert(!silentMsg.empty()); // reports incomplete retirement separately
+                assert(inst::pathsEqual(reg.getS(L"Software\\Meridian", L"InstallDir"), newDir.wstring()));
+                // Q06: Startup entry MUST ALREADY point to newDir\Meridian.exe (NOT oldDir)!
+                assert(inst::pathsEqual(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"Meridian"),
+                                        L"\"" + (newDir / L"Meridian.exe").wstring() + L"\""));
+
+                // Q02: Double-clicking oldDir\uninstall.exe (fromTemp=false, NO /uninstall flag needed!) MUST bind to oldDir, NEVER newDir!
+                std::wstring resolvedTarget;
+                assert(inst::resolveUninstallerLaunch((oldDir / L"uninstall.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::RunForSelfDir);
+                assert(inst::pathsEqual(resolvedTarget, oldDir.wstring()));
+
+                // Unowned portable folder containing uninstall.exe + Meridian.exe MUST be rejected!
+                fs::path portDir = root / L"q02_portable";
+                writeTextFile(portDir / L"Meridian.exe", "PORT");
+                writeTextFile(portDir / L"uninstall.exe", "UNINST");
+                assert(inst::resolveUninstallerLaunch((portDir / L"uninstall.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::RejectUnowned);
+
+                // Regular setup binary is NotUninstaller
+                assert(inst::resolveUninstallerLaunch((newDir / L"Meridian-Setup-3.0.5.3.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::NotUninstaller);
+
+                CloseHandle(hLock);
+                // Retrying uninstall strictly on oldDir cleans oldDir WITHOUT touching active newDir registration!
+                assert(inst::uninstall(newP->pl, oldDir.wstring(), false, nop, nullptr, false, &ro).empty());
+                assert(!fs::exists(oldDir / L"Meridian.exe"));
+                assert(fs::exists(newDir / L"Meridian.exe"));
+                assert(inst::pathsEqual(reg.getS(L"Software\\Meridian", L"InstallDir"), newDir.wstring()));
+            }
+            fs::remove_all(root);
+        }
+    }
+
+    // 9h. Q09, Q10, Q11, F08, F09: Deterministic offline GPS consent races, Unspecified/Denied/Unavailable handling & multi-worker completion tracking
+    {
+        // Q10 + F09: Denied & Unspecified MUST NOT launch worker; Unavailable launches explicit SystemGpsLegacyOnly worker
+        for (locate::GpsAccess status : {locate::GpsAccess::Denied, locate::GpsAccess::Unspecified, locate::GpsAccess::Unavailable}) {
+            app::App a;
+            a.st.useGps = true;
+            locflow::Locator loc;
+            bool running = true;
+            int workerCalls = 0;
+            locate::GpsMode seenMode = locate::GpsMode::NetworkIp;
+            const bool launched = locflow::beginLocateRequest(
+                a, loc, false, running, "Meridian-Test",
+                [status](std::string& detail) { detail = "synthetic"; return status; },
+                [&](const std::string&, locate::GpsMode mode, const std::atomic<bool>&) {
+                    ++workerCalls; seenMode = mode; locate::Found f; f.ok = false; f.err = "done"; return f;
+                },
+                nullptr, nullptr);
+            if (status == locate::GpsAccess::Unavailable) {
+                assert(launched);
+                assert(loc.finish(2000));
+                assert(workerCalls == 1);
+                assert(seenMode == locate::GpsMode::SystemGpsLegacyOnly);
+            } else {
+                assert(!launched);
+                assert(workerCalls == 0);
+                assert(!a.locBusy);
+                assert(!a.locErr.empty());
+            }
+        }
+
+        // Q09a: GPS method toggled OFF during consent -> request cancelled cleanly, locBusy==false, immediate next lookup works!
+        {
+            app::App a;
+            a.st.useGps = true;
+            locflow::Locator loc;
+            bool running = true;
+            int workerCalls = 0;
+            const bool launched = locflow::beginLocateRequest(
+                a, loc, false, running, "Meridian-Test",
+                [&](std::string&) {
+                    // Simulate user clicking Use system GPS OFF while consent dialog is open
+                    a.st.useGps = false; ++a.locGen; a.locBusy = false;
+                    return locate::GpsAccess::Allowed;
+                },
+                [&](const std::string&, locate::GpsMode, const std::atomic<bool>&) { ++workerCalls; locate::Found f; f.ok = true; f.name = "Wrong"; return f; },
+                nullptr, nullptr);
+            assert(!launched);
+            assert(workerCalls == 0);
+            assert(!a.locBusy);
+            // Immediately starting an IP lookup now succeeds (Find button is NOT stuck!)
+            const bool launched2 = locflow::beginLocateRequest(
+                a, loc, false, running, "Meridian-Test", nullptr,
+                [&](const std::string&, locate::GpsMode mode, const std::atomic<bool>&) {
+                    assert(mode == locate::GpsMode::NetworkIp);
+                    locate::Found f; f.ok = true; f.lat = 6.9271; f.lon = 79.8612; f.name = "Colombo"; f.source = "IP address"; return f;
+                }, nullptr, nullptr);
+            assert(launched2);
+            assert(loc.finish(2000));
+            locate::Found f; uint64_t g = 0; bool au = false, gp = false;
+            assert(loc.poll(f, g, au, gp));
+            assert(locflow::completeLocateResult(a, f, g, au, gp, 1795500000.0, nullptr, nullptr, nullptr));
+            assert(!a.locBusy && a.home.name == "Colombo");
+        }
+
+        // Q09b: Manual home edit DURING consent -> consent returns Allowed, worker NOT launched, manual home preserved!
+        {
+            app::App a;
+            a.st.useGps = true;
+            locflow::Locator loc;
+            bool running = true;
+            int workerCalls = 0;
+            const bool launched = locflow::beginLocateRequest(
+                a, loc, false, running, "Meridian-Test",
+                [&](std::string&) {
+                    a.home = astro::Geo{7.2906, 80.6337, "Kandy", "LK"};
+                    a.located = true; ++a.locGen; a.locBusy = false;
+                    return locate::GpsAccess::Allowed;
+                },
+                [&](const std::string&, locate::GpsMode, const std::atomic<bool>&) { ++workerCalls; locate::Found f; f.ok = true; f.name = "StaleGPS"; return f; },
+                nullptr, nullptr);
+            assert(!launched);
+            assert(workerCalls == 0);
+            assert(!a.locBusy);
+            assert(a.home.name == "Kandy");
+        }
+
+        // Q11 + F08: Per-worker completion & cancellation tracking across ALL workers (including superseded ones!)
+        {
+            locflow::Locator loc;
+            std::atomic<bool> w1Done{false}, w2Gate{false}, w2Done{false};
+            loc.start(1, false, locate::GpsMode::SystemGpsWinRt, "ua", [&](const std::string&, locate::GpsMode, const std::atomic<bool>&) {
+                w1Done.store(true, std::memory_order_release);
+                locate::Found f; f.ok = true; f.name = "OldFast"; return f;
+            });
+            loc.start(2, false, locate::GpsMode::NetworkIp, "ua", [&](const std::string&, locate::GpsMode, const std::atomic<bool>&) {
+                while (!w2Gate.load(std::memory_order_acquire)) Sleep(5);
+                w2Done.store(true, std::memory_order_release);
+                locate::Found f; f.ok = true; f.name = "NewSlow"; return f;
+            });
+            for (int i = 0; i < 200 && !w1Done.load(std::memory_order_acquire); ++i) Sleep(5);
+            assert(w1Done.load(std::memory_order_acquire));
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool joined = loc.finish(25);
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            assert(!joined);
+            assert(elapsedMs < 200); // proved finish(25) stayed bounded while worker 2 remained blocked!
+            w2Gate.store(true, std::memory_order_release);
+            for (int i = 0; i < 200 && !w2Done.load(std::memory_order_acquire); ++i) Sleep(5);
+            assert(w2Done.load(std::memory_order_acquire));
+
+            // F08: Slow superseded worker #3 + fast newer worker #4 -> finish(30) MUST return FALSE while worker #3 is still running,
+            // AND worker #3 MUST observe cancelled == true!
+            std::atomic<bool> gate{false};
+            std::atomic<bool> w3SawCancel{false};
+            std::atomic<bool> w3Done{false};
+            std::atomic<bool> w4Done{false};
+            loc.start(3, false, locate::GpsMode::SystemGpsWinRt, "ua", [&](const std::string&, locate::GpsMode, const std::atomic<bool>& cancel) {
+                while (!gate.load(std::memory_order_acquire)) Sleep(5);
+                w3SawCancel.store(cancel.load(std::memory_order_acquire), std::memory_order_release);
+                w3Done.store(true, std::memory_order_release);
+                locate::Found f; f.ok = false; f.err = "cancelled"; return f;
+            });
+            loc.start(4, false, locate::GpsMode::NetworkIp, "ua", [&](const std::string&, locate::GpsMode, const std::atomic<bool>&) {
+                w4Done.store(true, std::memory_order_release);
+                locate::Found f; f.ok = true; f.name = "NewFast"; return f;
+            });
+            for (int i = 0; i < 200 && !w4Done.load(std::memory_order_acquire); ++i) Sleep(5);
+            assert(w4Done.load(std::memory_order_acquire));
+            assert(!loc.finish(30)); // F08: MUST NOT report clean exit while superseded worker #3 is still alive!
+            gate.store(true, std::memory_order_release);
+            for (int i = 0; i < 200 && !w3Done.load(std::memory_order_acquire); ++i) Sleep(5);
+            assert(w3Done.load() && w3SawCancel.load());
+
+            // F08 cooperative cancellation: when superseded worker #5 checks `cancel`, finish(500) joins BOTH workers cleanly and returns TRUE!
+            loc.start(5, false, locate::GpsMode::SystemGpsWinRt, "ua", [](const std::string&, locate::GpsMode, const std::atomic<bool>& cancel) {
+                for (int i = 0; i < 200 && !cancel.load(std::memory_order_acquire); ++i) Sleep(5);
+                locate::Found f; f.ok = false; return f;
+            });
+            loc.start(6, false, locate::GpsMode::NetworkIp, "ua", [](const std::string&, locate::GpsMode, const std::atomic<bool>&) {
+                locate::Found f; f.ok = true; f.name = "Fast"; return f;
+            });
+            assert(loc.finish(500));
+        }
+    }
+
+    // 9i. Q12 + Q16: Unified quake event ID across sound/banner/dismiss + cross-restart dismissal persistence
+    {
+        app::App a;
+        const double t0 = 1795500000.0;
+        a.now = t0;
+        a.located = true;
+        a.home = astro::Geo{6.9271, 79.8612, "Colombo", "LK"};
+        a.st.quakeWatch = true;
+        a.st.quakeSound = true;
+        a.st.quakeRadiusKm = 500;
+        a.st.quakeMinMag = 4.5;
+
+        quakes::Quake qa, qb;
+        qa.id = "eq_newest_A"; qa.mag = 5.4; qa.timeSec = t0 - 60.0;  qa.lat = 6.5; qa.lon = 79.8; qa.place = "South of Colombo";
+        qb.id = "eq_second_B"; qb.mag = 5.1; qb.timeSec = t0 - 120.0; qb.lat = 6.6; qb.lon = 79.8; qb.place = "Near Galle";
+        a.quakeData.valid = true; a.quakeData.fetched = t0; a.quakeData.source = "USGS";
+        a.quakeData.list = {qa, qb};
+        a.quakesChanged();
+
+        // Poll 1: banner shows A, sound announces A
+        assert(a.activeQuakeAlert() && a.activeQuakeAlert()->id == "eq_newest_A");
+        bool ring = false; std::string announced;
+        assert(a.evaluateQuakeUrgentAlert(t0, ring, &announced) && ring && announced == "eq_newest_A");
+
+        // Q12: Poll 2 while A is STILL displayed MUST NOT ring for hidden event B!
+        assert(a.activeQuakeAlert() && a.activeQuakeAlert()->id == "eq_newest_A");
+        assert(!a.evaluateQuakeUrgentAlert(t0 + 60.0, ring, &announced) && !ring && announced.empty());
+
+        // Dismiss acknowledges A; banner advances to B, and ONLY now can B be announced & dismissed
+        assert(a.dismissActiveQuake(t0 + 65.0) == "eq_newest_A");
+        assert(a.activeQuakeAlert() && a.activeQuakeAlert()->id == "eq_second_B");
+        assert(a.evaluateQuakeUrgentAlert(t0 + 70.0, ring, &announced) && ring && announced == "eq_second_B");
+
+        // Q16: Serialize settings after dismissing A, restart fresh App within 20m window -> A MUST stay dismissed & silent!
+        const std::string ini = app::serializeSettingsText(a);
+        assert(ini.find("dismissed=eq_newest_A@") != std::string::npos);
+        assert(ini.find("alerted=") != std::string::npos);
+
+        app::App restarted;
+        restarted.now = t0 + 120.0;
+        app::parseSettingsText(restarted, ini, restarted.now);
+        restarted.located = true;
+        restarted.home = a.home;
+        restarted.quakeData = a.quakeData;
+        restarted.quakesChanged();
+        // A is dismissed across restart; B was already alerted across restart so B does NOT re-ring either!
+        assert(restarted.activeQuakeAlert() && restarted.activeQuakeAlert()->id == "eq_second_B");
+        assert(!restarted.evaluateQuakeUrgentAlert(restarted.now, ring, &announced) && !ring);
+        assert(restarted.dismissActiveQuake(restarted.now) == "eq_second_B");
+        assert(restarted.activeQuakeAlert() == nullptr);
+    }
+
+    // 9j. Q14: Strict MERIDIAN_LIVE_GPS_TEST env-flag parsing + clean opt-in hardware GPS check
+    if (runLiveGps) {
+        std::string detail;
+        const locate::GpsAccess acc = locate::requestSystemGpsAccess(detail);
+        std::printf("      [opt-in --live-gps] RequestAccessAsync -> %d (%s)\n", (int)acc, detail.c_str());
+        if (acc == locate::GpsAccess::Denied || acc == locate::GpsAccess::Unavailable) {
+            std::printf("      [opt-in --live-gps] SKIP: host Windows Location is %s\n",
+                        acc == locate::GpsAccess::Denied ? "denied by privacy settings" : "unavailable");
+        } else if (acc == locate::GpsAccess::Unspecified) {
+            std::fprintf(stderr, "FAIL: opt-in --live-gps returned Unspecified (%s)\n", detail.c_str());
+            assert(false);
+        } else {
+            std::atomic<bool> done{false}, cancelGps{false};
+            locate::Found res;
+            std::thread worker([&] {
+                res = locate::findEx("Meridian-Audit/3.0.5.2", locate::GpsMode::SystemGpsWinRt, &cancelGps);
+                done.store(true);
+            });
+            const auto t0 = std::chrono::steady_clock::now();
+            bool timedOut = false;
+            while (!done.load()) {
+                if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count() > 8000) {
+                    cancelGps.store(true, std::memory_order_release);
+                    timedOut = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            worker.join();
+            std::printf("      [opt-in --live-gps] find(gps) -> ok=%d src=%s err=%s\n", (int)res.ok, res.source.c_str(), res.err.c_str());
+            if (res.ok) {
+                assert(std::isfinite(res.lat) && res.lat >= -90.0 && res.lat <= 90.0);
+                assert(std::isfinite(res.lon) && res.lon >= -180.0 && res.lon <= 180.0);
+                assert(!res.source.empty());
+            } else if (!timedOut) {
+                std::fprintf(stderr, "FAIL: opt-in --live-gps allowed access but provider failed: %s\n", res.err.c_str());
+                assert(false);
+            }
+        }
+    } else {
+        std::puts("      (live hardware GPS check skipped by default; pass --live-gps or set MERIDIAN_LIVE_GPS_TEST=1 to exercise)");
+    }
+}
+
+// ============================================================================
+// 10. Meridian 3.0.5.2 ("Lodestar") core hardening regressions (F01-F15):
+//     ACID opId forward convergence, move /uninstall command & dir-scoped process match,
+//     multi-restart quake INI dedup, authoritative manifest & Meridian.scr ownership,
+//     locked manifest durability, sidecar adoption cleanup, instant quake visible-ID dispatch,
+//     GPS preflight HRESULT classification & cancel-immediate findEx, selective reg failures.
+// ============================================================================
+static void testV3052QuartzHardening() {
+    std::puts("[10/11] 3.0.5.2 core hardening (F01-F15: ACID opId, ownership, scr, quakes, GPS, InstallResult)...");
+
+    struct MockReg10 {
+        std::map<std::wstring, std::pair<std::wstring, DWORD>> strs;
+        std::map<std::wstring, DWORD> dwords;
+        bool denyAll = false;
+        std::wstring denyKeySubstr; // case-insensitive substring of key to reject writes on
+        static std::wstring lowerW(std::wstring s) {
+            for (wchar_t& c : s) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+            return s;
+        }
+        static std::wstring normKey(const wchar_t* key, const wchar_t* name) {
+            return lowerW(std::wstring(key) + L"|" + std::wstring(name));
+        }
+        bool isDenied(const wchar_t* key) const {
+            if (denyAll) return true;
+            if (!denyKeySubstr.empty() && lowerW(key).find(lowerW(denyKeySubstr)) != std::wstring::npos) return true;
+            return false;
+        }
+        inst::RegOps ops() {
+            inst::RegOps o;
+            o.skipShell = true;
+            o.skipCloseCheck = true;
+            o.getStr = [this](const wchar_t* k, const wchar_t* n, std::wstring& out, DWORD* ty) {
+                auto it = strs.find(normKey(k, n));
+                if (it == strs.end()) return false;
+                out = it->second.first;
+                if (ty) *ty = it->second.second;
+                return true;
+            };
+            o.getDword = [this](const wchar_t* k, const wchar_t* n, DWORD& out) {
+                auto it = dwords.find(normKey(k, n));
+                if (it == dwords.end()) return false;
+                out = it->second;
+                return true;
+            };
+            o.setStr = [this](const wchar_t* k, const wchar_t* n, const std::wstring& v, DWORD ty) {
+                if (isDenied(k)) return false;
+                strs[normKey(k, n)] = {v, ty};
+                return true;
+            };
+            o.setDword = [this](const wchar_t* k, const wchar_t* n, DWORD v) {
+                if (isDenied(k)) return false;
+                dwords[normKey(k, n)] = v;
+                return true;
+            };
+            o.delValue = [this](const wchar_t* k, const wchar_t* n) {
+                strs.erase(normKey(k, n));
+                dwords.erase(normKey(k, n));
+            };
+            o.delTree = [this](const wchar_t* k) {
+                const std::wstring pfx = lowerW(k);
+                auto eraseMap = [&](auto& mp) {
+                    for (auto it = mp.begin(); it != mp.end();) {
+                        const std::wstring& fk = it->first;
+                        if (fk.rfind(pfx + L"|", 0) == 0 || fk.rfind(pfx + L"\\", 0) == 0) it = mp.erase(it);
+                        else ++it;
+                    }
+                };
+                eraseMap(strs);
+                eraseMap(dwords);
+            };
+            return o;
+        }
+        std::wstring getS(const wchar_t* k, const wchar_t* n) const {
+            auto it = strs.find(normKey(k, n));
+            return it == strs.end() ? L"" : it->second.first;
+        }
+    };
+
+    struct SynthPl {
+        std::vector<std::vector<uint8_t>> storage;
+        Payload pl;
+        void add(const std::string& path, uint8_t group, const std::string& content) {
+            std::vector<uint8_t> raw(content.begin(), content.end());
+            const uint32_t c = crc::crc32(raw.data(), raw.size());
+            const uint64_t seed = 0x517CC1B727220A95ULL ^ ((uint64_t)(storage.size() + 1) * 0x9E3779B97F4A7C15ULL);
+            songeng::scramble(raw.data(), raw.size(), seed);
+            storage.push_back(std::move(raw));
+            PayloadEntry en;
+            en.path = path; en.group = group; en.deflated = false;
+            en.size = (uint32_t)content.size(); en.stored = (uint32_t)content.size();
+            en.crc = c; en.seed = seed;
+            pl.e.push_back(std::move(en));
+        }
+        void finalize() { for (size_t i = 0; i < pl.e.size(); ++i) pl.e[i].data = storage[i].data(); }
+    };
+    auto makePl = [](const std::string& tag) {
+        auto sp = std::make_unique<SynthPl>();
+        sp->add("Meridian.exe", 0, "MERIDIAN_EXE_" + tag);
+        sp->add("README.txt", 0, "README_" + tag);
+        sp->add("LICENSE", 0, "MIT License\n" + tag + "\n");
+        sp->add("themes/gta6/theme.json", 1, "{\"gta\":\"" + tag + "\"}");
+        sp->add("themes/halloween/theme.json", 2, "{\"hal\":\"" + tag + "\"}");
+        sp->finalize();
+        return sp;
+    };
+    const inst::Progress nop = [](double, const std::wstring&) {};
+
+    // 10a. F01: Locked .meridian-tx.log after registration MUST report retryable warning AND converge forward on recovery (NEVER roll back!)
+    {
+        fs::path root = makeTempRoot(L"f01_acid");
+        auto pl1 = makePl("V3052A");
+        auto pl2 = makePl("V3052B");
+
+        // Fresh install with locked journal after registration
+        {
+            fs::path dir = root / L"fresh";
+            MockReg10 reg;
+            HANDLE hLogLock = INVALID_HANDLE_VALUE;
+            auto ro = reg.ops();
+            ro.afterRegistrationHook = [&](const std::wstring& d) {
+                hLogLock = CreateFileW((d + L"\\.meridian-tx.log").c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            };
+            inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false;
+            inst::InstallResult r = inst::installEx(pl1->pl, opt, nop, &ro);
+            assert(hLogLock != INVALID_HANDLE_VALUE);
+            assert(r.error.empty() && r.installed);
+            assert(!r.actionWarnings.empty()); // MUST NOT silently succeed!
+            assert(fs::exists(dir / L".meridian-tx.log"));
+            assert(!reg.getS(L"Software\\Meridian", L"LastInstallOpId").empty());
+            CloseHandle(hLogLock);
+
+            // Recovery called TWICE -> MUST converge forward and KEEP Meridian.exe + uninstall.exe intact!
+            auto roPlain = reg.ops();
+            assert(inst::recoverPendingTransaction(dir.wstring(), &roPlain).empty());
+            assert(inst::recoverPendingTransaction(dir.wstring(), &roPlain).empty());
+            assert(!fs::exists(dir / L".meridian-tx.log"));
+            assert(readTextFile(dir / L"Meridian.exe") == "MERIDIAN_EXE_V3052A");
+            assert(fs::exists(dir / L"uninstall.exe"));
+
+            // Same-version in-place repair with locked journal after registration -> converges forward to V3052B!
+            HANDLE hLogLock2 = INVALID_HANDLE_VALUE;
+            auto ro2 = reg.ops();
+            ro2.afterRegistrationHook = [&](const std::wstring& d) {
+                hLogLock2 = CreateFileW((d + L"\\.meridian-tx.log").c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            };
+            inst::InstallResult r2 = inst::installEx(pl2->pl, opt, nop, &ro2);
+            assert(hLogLock2 != INVALID_HANDLE_VALUE);
+            assert(r2.error.empty() && r2.installed && !r2.actionWarnings.empty());
+            CloseHandle(hLogLock2);
+            assert(inst::recoverPendingTransaction(dir.wstring(), &roPlain).empty());
+            assert(readTextFile(dir / L"Meridian.exe") == "MERIDIAN_EXE_V3052B");
+
+            // Same-version in-place repair where registration FAILS right after file swap -> rolls back cleanly to V3052B!
+            const std::wstring opBefore = reg.getS(L"Software\\Meridian", L"LastInstallOpId");
+            auto ro3 = reg.ops();
+            ro3.afterFilesSwappedHook = [&](const std::wstring&) { reg.denyAll = true; };
+            inst::InstallResult r3 = inst::installEx(pl1->pl, opt, nop, &ro3);
+            reg.denyAll = false;
+            assert(!r3.error.empty() && !r3.installed);
+            assert(reg.getS(L"Software\\Meridian", L"LastInstallOpId") == opBefore);
+            assert(readTextFile(dir / L"Meridian.exe") == "MERIDIAN_EXE_V3052B");
+
+            // Relocation move with locked journal in newDir after registration -> converges forward in newDir!
+            fs::path dir2 = root / L"moved";
+            HANDLE hLogLock3 = INVALID_HANDLE_VALUE;
+            auto ro4 = reg.ops();
+            ro4.afterRegistrationHook = [&](const std::wstring& d) {
+                hLogLock3 = CreateFileW((d + L"\\.meridian-tx.log").c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            };
+            opt.dir = dir2.wstring();
+            inst::InstallResult r4 = inst::installEx(pl2->pl, opt, nop, &ro4);
+            assert(hLogLock3 != INVALID_HANDLE_VALUE);
+            assert(r4.error.empty() && r4.installed && !r4.actionWarnings.empty());
+            CloseHandle(hLogLock3);
+            assert(inst::recoverPendingTransaction(dir2.wstring(), &roPlain).empty());
+            assert(readTextFile(dir2 / L"Meridian.exe") == "MERIDIAN_EXE_V3052B");
+        }
+        fs::remove_all(root);
+    }
+
+    // 10b. F02 + F11: Move cleanup warning includes quoted `"oldDir\uninstall.exe" /uninstall` + pendingOldDir; processMatchesInstallDir is directory-scoped
+    {
+        fs::path root = makeTempRoot(L"f02_f11");
+        fs::path oldDir = root / L"old dir with spaces";
+        fs::path newDir = root / L"new dir";
+        auto pl = makePl("V3052");
+        MockReg10 reg;
+        auto ro = reg.ops();
+        inst::Options opt; opt.dir = oldDir.wstring(); opt.startMenu = false; opt.desktop = false;
+        assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+
+        HANDLE hLock = CreateFileW((oldDir / L"Meridian.exe").c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(hLock != INVALID_HANDLE_VALUE);
+        opt.dir = newDir.wstring();
+        inst::InstallResult r = inst::installEx(pl->pl, opt, nop, &ro);
+        CloseHandle(hLock);
+        assert(r.installed && inst::pathsEqual(r.pendingOldDir, oldDir.wstring()));
+        assert(!r.actionWarnings.empty());
+        const std::wstring expectCmd = L"\"" + (oldDir / L"uninstall.exe").wstring() + L"\" /uninstall";
+        assert(r.actionWarnings[0].find(expectCmd) != std::wstring::npos);
+
+        // F11: directory-scoped process image check
+        assert(inst::processMatchesInstallDir((oldDir / L"Meridian.exe").wstring(), oldDir.wstring()));
+        assert(inst::processMatchesInstallDir((oldDir / L"Meridian.exe").wstring(), oldDir.wstring() + L"\\"));
+        assert(!inst::processMatchesInstallDir((newDir / L"Meridian.exe").wstring(), oldDir.wstring()));
+        assert(!inst::processMatchesInstallDir(L"", oldDir.wstring()));
+        fs::remove_all(root);
+    }
+
+    // 10c. F03: Multi-restart earthquake INI deduplication + self-healing pre-duplicated INI
+    {
+        const double t0 = 1795600000.0;
+        auto countPrefix = [](const std::string& text, const std::string& pfx) {
+            int n = 0; size_t pos = 0;
+            while (pos < text.size()) {
+                size_t nl = text.find('\n', pos);
+                std::string line = nl == std::string::npos ? text.substr(pos) : text.substr(pos, nl - pos);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.rfind(pfx, 0) == 0) ++n;
+                if (nl == std::string::npos) break;
+                pos = nl + 1;
+            }
+            return n;
+        };
+
+        std::string ini;
+        for (int cycle = 1; cycle <= 3; ++cycle) {
+            app::App a;
+            a.now = t0 + cycle * 10.0;
+            if (!ini.empty()) app::parseSettingsText(a, ini, a.now);
+            a.st.quakeWatch = true;
+            a.rememberQuakeId(a.quakeDismissedIds, "eq_cycle_" + std::to_string(cycle), a.now);
+            a.rememberQuakeId(a.quakeAlertedIds,   "eq_cycle_" + std::to_string(cycle), a.now);
+            ini = app::serializeSettingsText(a);
+            assert(countPrefix(ini, "dismissed=") == 1);
+            assert(countPrefix(ini, "alerted=") == 1);
+        }
+        app::App finalA;
+        app::parseSettingsText(finalA, ini, t0 + 40.0);
+        assert(finalA.hasQuakeId(finalA.quakeDismissedIds, "eq_cycle_1"));
+        assert(finalA.hasQuakeId(finalA.quakeDismissedIds, "eq_cycle_2"));
+        assert(finalA.hasQuakeId(finalA.quakeDismissedIds, "eq_cycle_3"));
+        assert(finalA.hasQuakeId(finalA.quakeAlertedIds,   "eq_cycle_3"));
+
+        // Pre-duplicated legacy 3.0.5.1 INI self-heals by merging BOTH lines on load and writing 1 canonical line on save!
+        const std::string dupIni =
+            "[earthquakes]\nwatch=1\n"
+            "dismissed=eq_old_1@1795600000\n"
+            "dismissed=eq_old_2@1795600005\n"
+            "alerted=eq_old_1@1795600000\n"
+            "alerted=eq_old_2@1795600005\n";
+        app::App healed;
+        app::parseSettingsText(healed, dupIni, t0 + 30.0);
+        assert(healed.hasQuakeId(healed.quakeDismissedIds, "eq_old_1"));
+        assert(healed.hasQuakeId(healed.quakeDismissedIds, "eq_old_2"));
+        assert(healed.hasQuakeId(healed.quakeAlertedIds,   "eq_old_1"));
+        assert(healed.hasQuakeId(healed.quakeAlertedIds,   "eq_old_2"));
+        const std::string healedIni = app::serializeSettingsText(healed);
+        assert(countPrefix(healedIni, "dismissed=") == 1);
+        assert(countPrefix(healedIni, "alerted=") == 1);
+        assert(healedIni.find("eq_old_1@") != std::string::npos && healedIni.find("eq_old_2@") != std::string::npos);
+    }
+
+    // 10d. F04, F05, F06, F07: Authoritative manifest, independent Meridian.scr, locked-manifest durability, sidecar adoption cleanup
+    {
+        fs::path root = makeTempRoot(L"f04_f07");
+        auto pl = makePl("V3052");
+
+        // F04: Manually supplied stock-matching optional pack while pack is NOT in manifest MUST survive repair with pack unchecked!
+        {
+            fs::path dir = root / L"f04";
+            MockReg10 reg; auto ro = reg.ops();
+            inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false; opt.halloween = false;
+            assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+            // Manually copy exact stock bytes of themes/gta6/theme.json
+            writeTextFile(dir / L"themes" / L"gta6" / L"theme.json", "{\"gta\":\"V3052\"}");
+            // Run repair with gta still unchecked -> MUST NOT delete user's manually supplied file!
+            assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+            assert(readTextFile(dir / L"themes" / L"gta6" / L"theme.json") == "{\"gta\":\"V3052\"}");
+        }
+
+        // F05: Independent Meridian.scr survives repair (saver off AND saver on), move, and uninstall; Setup-owned Meridian.scr IS tracked & removed!
+        {
+            fs::path dir1 = root / L"f05_a";
+            fs::path dir2 = root / L"f05_b";
+            MockReg10 reg; auto ro = reg.ops();
+            inst::Options opt; opt.dir = dir1.wstring(); opt.startMenu = false; opt.desktop = false; opt.saver = false;
+            assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+            writeTextFile(dir1 / L"Meridian.scr", "USER_INDEPENDENT_SAVER");
+
+            // Repair with saver=false keeps independent Meridian.scr
+            assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+            assert(readTextFile(dir1 / L"Meridian.scr") == "USER_INDEPENDENT_SAVER");
+
+            // Repair with saver=true preserves independent Meridian.scr, does NOT enable saver, and warns!
+            opt.saver = true;
+            inst::InstallResult rSaver = inst::installEx(pl->pl, opt, nop, &ro);
+            assert(rSaver.installed && !rSaver.saverApplied && !rSaver.actionWarnings.empty());
+            assert(readTextFile(dir1 / L"Meridian.scr") == "USER_INDEPENDENT_SAVER");
+
+            // Move to dir2 (with saver=true in dir2) -> independent Meridian.scr in dir1 survives, while dir2 creates & tracks its own!
+            opt.dir = dir2.wstring(); opt.saver = true;
+            inst::InstallResult rMove = inst::installEx(pl->pl, opt, nop, &ro);
+            assert(rMove.installed && rMove.saverApplied);
+            assert(readTextFile(dir1 / L"Meridian.scr") == "USER_INDEPENDENT_SAVER");
+            assert(readTextFile(dir2 / L".meridian-manifest").find("Meridian.scr") != std::string::npos);
+
+            // Disable saver in dir2 -> Setup-owned Meridian.scr IS cleanly removed and dropped from manifest!
+            opt.saver = false;
+            assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+            assert(!fs::exists(dir2 / L"Meridian.scr"));
+            assert(readTextFile(dir2 / L".meridian-manifest").find("Meridian.scr") == std::string::npos);
+        }
+
+        // F06: Locked deselected pack AND locked .meridian-manifest during post-commit shrink retains durable ownership for retry/uninstall!
+        {
+            fs::path dir = root / L"f06";
+            MockReg10 reg;
+            inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = true; opt.halloween = true;
+            { auto ro = reg.ops(); assert(inst::installEx(pl->pl, opt, nop, &ro).installed); }
+
+            // Lock gta6/theme.json AND lock .meridian-manifest right before post-removal shrink (while halloween deletes cleanly!)
+            HANDLE hGtaLock = CreateFileW((dir / L"themes" / L"gta6" / L"theme.json").c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            assert(hGtaLock != INVALID_HANDLE_VALUE);
+            HANDLE hManLock = INVALID_HANDLE_VALUE;
+            auto ro = reg.ops();
+            ro.beforeFinalManifestHook = [&](const std::wstring& d) {
+                hManLock = CreateFileW((d + L"\\.meridian-manifest").c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            };
+            opt.gta = false; opt.halloween = false;
+            inst::InstallResult r = inst::installEx(pl->pl, opt, nop, &ro);
+            assert(hManLock != INVALID_HANDLE_VALUE);
+            assert(r.installed && r.actionWarnings.size() >= 2);
+            CloseHandle(hManLock);
+            CloseHandle(hGtaLock);
+
+            // Manifest on disk MUST still list themes/gta6/theme.json so uninstall cleanly deletes it once unlocked!
+            assert(readTextFile(dir / L".meridian-manifest").find("themes/gta6/theme.json") != std::string::npos);
+            auto roPlain = reg.ops();
+            assert(inst::uninstall(pl->pl, dir.wstring(), false, nop, nullptr, false, &roPlain).empty());
+            assert(!fs::exists(dir / L"themes" / L"gta6" / L"theme.json"));
+        }
+
+        // F07: Adopting a `.meridian-new` sidecar over an edited theme cleans up the obsolete sidecar and re-adopts ownership cleanly!
+        {
+            fs::path dir = root / L"f07";
+            MockReg10 reg; auto ro = reg.ops();
+            inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = true; opt.halloween = false;
+            assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+            const fs::path gta = dir / L"themes" / L"gta6" / L"theme.json";
+            const fs::path sc  = dir / L"themes" / L"gta6" / L"theme.json.meridian-new";
+            writeTextFile(gta, "USER_EDIT_BEFORE_ADOPT");
+
+            // Repair #1 produces sidecar
+            assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+            assert(fs::exists(sc) && readTextFile(gta) == "USER_EDIT_BEFORE_ADOPT");
+            // User adopts sidecar bytes into theme.json
+            writeTextFile(gta, readTextFile(sc));
+            // Repair #2 re-adopts theme.json AND removes obsolete `.meridian-new` sidecar!
+            assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+            assert(!fs::exists(sc));
+            assert(readTextFile(dir / L".meridian-manifest").find("themes/gta6/theme.json\n") != std::string::npos);
+            // Uninstall deletes theme.json cleanly
+            assert(inst::uninstall(pl->pl, dir.wstring(), false, nop, nullptr, false, &ro).empty());
+            assert(!fs::exists(gta) && !fs::exists(sc));
+        }
+        fs::remove_all(root);
+    }
+
+    // 10e. F08 + F09: Instant cancel in locate::findEx + strict WinRT preflight HRESULT classification
+    {
+        // F08: Pre-cancelled findEx exits immediately without touching network
+        std::atomic<bool> cancelled{true};
+        const auto t0 = std::chrono::steady_clock::now();
+        const locate::Found f = locate::findEx("Meridian-Test/3.0.5.2", locate::GpsMode::NetworkIp, &cancelled);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        assert(!f.ok && ms < 250);
+
+        // F09: Runtime/allocation preflight errors -> Unspecified (with hex HRESULT); true missing WinRT API -> Unavailable
+        std::string d;
+        assert(locate::classifyWinRtPreflightHr(E_OUTOFMEMORY, d) == locate::GpsAccess::Unspecified && d.find("0x8007000E") != std::string::npos);
+        assert(locate::classifyWinRtPreflightHr(E_ACCESSDENIED, d) == locate::GpsAccess::Unspecified && !d.empty());
+        assert(locate::classifyWinRtPreflightHr(CO_E_SERVER_EXEC_FAILURE, d) == locate::GpsAccess::Unspecified && !d.empty());
+        assert(locate::classifyWinRtPreflightHr(REGDB_E_CLASSNOTREG, d) == locate::GpsAccess::Unavailable);
+        assert(locate::classifyWinRtPreflightHr(E_NOINTERFACE, d) == locate::GpsAccess::Unavailable);
+        assert(locate::classifyWinRtPreflightHr(CLASS_E_CLASSNOTAVAILABLE, d) == locate::GpsAccess::Unavailable);
+        assert(locate::classifyWinRtPreflightHr(TYPE_E_ELEMENTNOTFOUND, d) == locate::GpsAccess::Unavailable);
+
+        // Allowed consent passes explicit SystemGpsWinRt mode
+        app::App a; a.st.useGps = true;
+        locflow::Locator loc;
+        bool running = true;
+        locate::GpsMode gotMode = locate::GpsMode::NetworkIp;
+        assert(locflow::beginLocateRequest(
+            a, loc, false, running, "Meridian-Test",
+            [](std::string&) { return locate::GpsAccess::Allowed; },
+            [&](const std::string&, locate::GpsMode m, const std::atomic<bool>&) { gotMode = m; return locate::Found{}; },
+            nullptr, nullptr));
+        assert(loc.finish(2000));
+        assert(gotMode == locate::GpsMode::SystemGpsWinRt);
+    }
+
+    // 10f. F10: Dismissing event A announces newly revealed eligible event B on the very next UI poll tick (NO new network feed required!)
+    {
+        app::App a;
+        const double t0 = 1795600000.0;
+        a.now = t0;
+        a.located = true;
+        a.home = astro::Geo{6.9271, 79.8612, "Colombo", "LK"};
+        a.st.quakeWatch = true;
+        a.st.quakeSound = true;
+        a.st.quakeRadiusKm = 500;
+        a.st.quakeMinMag = 4.5;
+
+        quakes::Quake qa, qb;
+        qa.id = "eq_A_newest"; qa.mag = 5.3; qa.timeSec = t0 - 60.0;     qa.lat = 6.5; qa.lon = 79.8; qa.place = "Near Colombo";
+        qb.id = "eq_B_urgent"; qb.mag = 5.0; qb.timeSec = t0 - 1195.0;   qb.lat = 6.6; qb.lon = 79.8; qb.place = "Near Galle"; // 19m 55s old!
+        a.quakeData.valid = true; a.quakeData.fetched = t0; a.quakeData.source = "USGS";
+        a.quakeData.list = {qa, qb};
+        a.quakesChanged();
+
+        bool ring = false; std::string announced;
+        assert(a.stepQuakeAlertDispatch(t0, true, ring, &announced) && ring && announced == "eq_A_newest");
+        assert(!a.stepQuakeAlertDispatch(t0 + 0.5, false, ring, &announced));
+
+        // User dismisses A at t0 + 1.0 -> on the VERY NEXT UI tick (`newData = false`), B is immediately announced BEFORE it ages out at t0 + 6.0!
+        assert(a.dismissActiveQuake(t0 + 1.0) == "eq_A_newest");
+        assert(a.stepQuakeAlertDispatch(t0 + 1.0, false, ring, &announced) && ring && announced == "eq_B_urgent");
+        // Subsequent idle tick does NOT re-announce B
+        assert(!a.stepQuakeAlertDispatch(t0 + 2.0, false, ring, &announced));
+    }
+
+    // 10g. F14 + F15: Selective registry failure reports exact per-integration flags AND non-empty silent-mode error
+    {
+        fs::path root = makeTempRoot(L"f14_f15");
+        auto pl = makePl("V3052");
+
+        // Deny Control Panel\Desktop writes -> saverApplied==false, prior SCRNSAVE.EXE intact, silent mode returns error
+        {
+            fs::path dir = root / L"deny_desktop";
+            MockReg10 reg;
+            reg.strs[MockReg10::normKey(L"Control Panel\\Desktop", L"SCRNSAVE.EXE")] = {L"C:\\Windows\\System32\\ribbons.scr", REG_SZ};
+            reg.denyKeySubstr = L"Control Panel\\Desktop";
+            auto ro = reg.ops();
+            inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.saver = true; opt.sleep = true;
+            inst::InstallResult r = inst::installEx(pl->pl, opt, nop, &ro);
+            assert(r.error.empty() && r.installed);
+            assert(!r.saverApplied && !r.sleepApplied);
+            assert(!r.actionWarnings.empty());
+            assert(reg.getS(L"Control Panel\\Desktop", L"SCRNSAVE.EXE") == L"C:\\Windows\\System32\\ribbons.scr");
+            // Silent mode (`warnings == nullptr`) surfaces the non-fatal integration failure instead of returning empty!
+            const std::wstring silentErr = inst::install(pl->pl, opt, nop, nullptr, nullptr, &ro);
+            assert(!silentErr.empty());
+        }
+
+        // Deny CurrentVersion\Run writes -> runAtLogonApplied==false, silent mode returns error
+        {
+            fs::path dir = root / L"deny_run";
+            MockReg10 reg;
+            reg.denyKeySubstr = L"CurrentVersion\\Run";
+            auto ro = reg.ops();
+            inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.runAtLogon = true;
+            inst::InstallResult r = inst::installEx(pl->pl, opt, nop, &ro);
+            assert(r.error.empty() && r.installed);
+            assert(!r.runAtLogonApplied && !r.actionWarnings.empty());
+            const std::wstring silentErr = inst::install(pl->pl, opt, nop, nullptr, nullptr, &ro);
+            assert(!silentErr.empty());
+        }
+        fs::remove_all(root);
+    }
+}
+
+// ============================================================================
+// 11. Meridian 3.0.5.2 ("Lodestar") adversarial red-team regressions:
+//     Fail-closed locked/corrupt manifest, ROLLING_BACK never converges forward,
+//     LastInstallOpId written last, backup cleanup preserves journal on lock,
+//     legacy Meridian.scr retirement & lock retry, legacy pre-3.0.5 partial move stamping,
+//     leaf-directory target & MPK payload fuzzing, aborted fresh-install uninstall,
+//     UninstallResult warning vs error, ScreenSaveActive=0, failed saver restore,
+//     version-retired manifest files, warning ordering, huge-timestamp & NaN parsers,
+//     quake demo expiry/preemption, live age tick, and zero-now INI quake pruning.
+// ============================================================================
+static void testV3052LodestarRedTeamFixes() {
+    std::puts("[11/11] 3.0.5.2 Lodestar red-team fixes (fail-closed manifest, ROLLING_BACK, legacy moves, payload fuzz, quakes, parsers)...");
+
+    struct MockReg11 {
+        std::map<std::wstring, std::pair<std::wstring, DWORD>> strs;
+        std::map<std::wstring, DWORD> dwords;
+        std::vector<std::wstring> writeOrder;
+        bool denyAll = false;
+        std::wstring denyKeySubstr;
+        static std::wstring lowerW(std::wstring s) {
+            for (wchar_t& c : s) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+            return s;
+        }
+        static std::wstring normKey(const wchar_t* key, const wchar_t* name) {
+            return lowerW(std::wstring(key) + L"|" + std::wstring(name));
+        }
+        bool isDenied(const wchar_t* key) const {
+            if (denyAll) return true;
+            if (!denyKeySubstr.empty() && lowerW(key).find(lowerW(denyKeySubstr)) != std::wstring::npos) return true;
+            return false;
+        }
+        inst::RegOps ops() {
+            inst::RegOps o;
+            o.skipShell = true;
+            o.skipCloseCheck = true;
+            o.getStr = [this](const wchar_t* k, const wchar_t* n, std::wstring& out, DWORD* ty) {
+                auto it = strs.find(normKey(k, n));
+                if (it == strs.end()) return false;
+                out = it->second.first;
+                if (ty) *ty = it->second.second;
+                return true;
+            };
+            o.getDword = [this](const wchar_t* k, const wchar_t* n, DWORD& out) {
+                auto it = dwords.find(normKey(k, n));
+                if (it == dwords.end()) return false;
+                out = it->second;
+                return true;
+            };
+            o.setStr = [this](const wchar_t* k, const wchar_t* n, const std::wstring& v, DWORD ty) {
+                if (isDenied(k)) return false;
+                writeOrder.push_back(std::wstring(k) + L"|" + std::wstring(n));
+                strs[normKey(k, n)] = {v, ty};
+                return true;
+            };
+            o.setDword = [this](const wchar_t* k, const wchar_t* n, DWORD v) {
+                if (isDenied(k)) return false;
+                writeOrder.push_back(std::wstring(k) + L"|" + std::wstring(n));
+                dwords[normKey(k, n)] = v;
+                return true;
+            };
+            o.delValue = [this](const wchar_t* k, const wchar_t* n) {
+                strs.erase(normKey(k, n));
+                dwords.erase(normKey(k, n));
+            };
+            o.delTree = [this](const wchar_t* k) {
+                const std::wstring pfx = lowerW(k);
+                auto eraseMap = [&](auto& mp) {
+                    for (auto it = mp.begin(); it != mp.end();) {
+                        const std::wstring& fk = it->first;
+                        if (fk.rfind(pfx + L"|", 0) == 0 || fk.rfind(pfx + L"\\", 0) == 0) it = mp.erase(it);
+                        else ++it;
+                    }
+                };
+                eraseMap(strs);
+                eraseMap(dwords);
+            };
+            return o;
+        }
+        std::wstring getS(const wchar_t* k, const wchar_t* n) const {
+            auto it = strs.find(normKey(k, n));
+            return it == strs.end() ? L"" : it->second.first;
+        }
+    };
+
+    struct SynthPl11 {
+        std::vector<std::vector<uint8_t>> storage;
+        Payload pl;
+        void add(const std::string& path, uint8_t group, const std::string& content) {
+            std::vector<uint8_t> raw(content.begin(), content.end());
+            const uint32_t c = crc::crc32(raw.data(), raw.size());
+            const uint64_t seed = 0x517CC1B727220A95ULL ^ ((uint64_t)(storage.size() + 1) * 0x9E3779B97F4A7C15ULL);
+            songeng::scramble(raw.data(), raw.size(), seed);
+            storage.push_back(std::move(raw));
+            PayloadEntry en;
+            en.path = path; en.group = group; en.deflated = false;
+            en.size = (uint32_t)content.size(); en.stored = (uint32_t)content.size();
+            en.crc = c; en.seed = seed;
+            pl.e.push_back(std::move(en));
+        }
+        void finalize() { for (size_t i = 0; i < pl.e.size(); ++i) pl.e[i].data = storage[i].data(); }
+    };
+    auto makePl11 = [](const std::string& tag, bool withRetired = false) {
+        auto sp = std::make_unique<SynthPl11>();
+        sp->add("Meridian.exe", 0, "MERIDIAN_EXE_" + tag);
+        sp->add("README.txt", 0, "README_" + tag);
+        if (withRetired) sp->add("docs/obsolete.txt", 0, "OLD_DOC_" + tag);
+        sp->add("themes/gta6/theme.json", 1, "{\"gta\":\"" + tag + "\"}");
+        sp->finalize();
+        return sp;
+    };
+    const inst::Progress nop = [](double, const std::wstring&) {};
+
+    // 11a. H1: Locked OR corrupt .meridian-manifest MUST fail closed (never fall back to legacy mode!)
+    {
+        fs::path root = makeTempRoot(L"h1_manifest");
+        fs::path dir = root / L"app";
+        auto pl = makePl11("V1");
+        MockReg11 reg; auto ro = reg.ops();
+        inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false;
+        assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+        // User supplies stock-matching optional theme manually (NOT in manifest)
+        writeTextFile(dir / L"themes" / L"gta6" / L"theme.json", "{\"gta\":\"V1\"}");
+
+        // Exclusive lock on .meridian-manifest -> repair & uninstall MUST fail closed and leave user theme untouched!
+        HANDLE hMan = CreateFileW((dir / L".meridian-manifest").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(hMan != INVALID_HANDLE_VALUE);
+        inst::InstallResult rLock = inst::installEx(pl->pl, opt, nop, &ro);
+        assert(!rLock.installed && !rLock.error.empty());
+        inst::UninstallResult uLock = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+        assert(!uLock.filesRemoved && !uLock.error.empty());
+        assert(readTextFile(dir / L"themes" / L"gta6" / L"theme.json") == "{\"gta\":\"V1\"}");
+        assert(fs::exists(dir / L"Meridian.exe"));
+        CloseHandle(hMan);
+
+        // Corrupt .meridian-manifest -> repair & uninstall MUST also fail closed!
+        writeTextFile(dir / L".meridian-manifest", "CORRUPT_GARBAGE_HEADER\n");
+        inst::InstallResult rBad = inst::installEx(pl->pl, opt, nop, &ro);
+        assert(!rBad.installed && !rBad.error.empty());
+        inst::UninstallResult uBad = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+        assert(!uBad.filesRemoved && !uBad.error.empty());
+        assert(readTextFile(dir / L"themes" / L"gta6" / L"theme.json") == "{\"gta\":\"V1\"}");
+        fs::remove_all(root);
+    }
+
+    // 11b. H2: STATE ROLLING_BACK NEVER converges forward even if OPID matches LastInstallOpId; LastInstallOpId is written LAST!
+    {
+        fs::path root = makeTempRoot(L"h2_rb");
+        fs::path dir = root / L"app";
+        auto pl = makePl11("V1");
+        MockReg11 reg; auto ro = reg.ops();
+        inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false;
+        assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+        assert(!reg.writeOrder.empty());
+        // LastInstallOpId MUST be the final write in registration
+        assert(reg.writeOrder.back().find(L"LastInstallOpId") != std::wstring::npos);
+
+        const std::wstring opId = reg.getS(L"Software\\Meridian", L"LastInstallOpId");
+        assert(!opId.empty());
+        writeTextFile(dir / L"Meridian.exe", "BROKEN_HALF_SWAP");
+        writeTextFile(dir / L".meridian-backup-rb" / L"Meridian.exe", "SAFE_BACKUP_COPY");
+        const std::string narrowOp(opId.begin(), opId.end());
+        writeTextFile(dir / L".meridian-tx.log",
+            "MERIDIAN_TX_V2\nSTAGE \nBACKUP .meridian-backup-rb\nSTATE ROLLING_BACK\nOP " + narrowOp + "\nFILE 1 Meridian.exe\nEND 1\n");
+        assert(inst::recoverPendingTransaction(dir.wstring(), &ro).empty());
+        assert(readTextFile(dir / L"Meridian.exe") == "SAFE_BACKUP_COPY"); // rolled back, NEVER discarded!
+        assert(!fs::exists(dir / L".meridian-tx.log"));
+        fs::remove_all(root);
+    }
+
+    // 11c. H3: Locked backup directory preserves .meridian-tx.log during cleanup so backups are never orphaned!
+    {
+        fs::path root = makeTempRoot(L"h3_baklock");
+        fs::path dir = root / L"app";
+        fs::path bakFile = dir / L".meridian-backup-lock" / L"Meridian.exe";
+        writeTextFile(dir / L"Meridian.exe", "COMMITTED_NEW");
+        writeTextFile(bakFile, "OLD_BAK");
+        MockReg11 reg;
+        reg.strs[MockReg11::normKey(L"Software\\Meridian", L"InstallDir")] = {dir.wstring(), REG_SZ};
+        reg.strs[MockReg11::normKey(L"Software\\Meridian", L"LastInstallOpId")] = {L"op-lock-1", REG_SZ};
+        writeTextFile(dir / L".meridian-tx.log",
+            "MERIDIAN_TX_V2\nSTAGE \nBACKUP .meridian-backup-lock\nSTATE COMMITTING\nOP op-lock-1\nFILE 1 Meridian.exe\nEND 1\n");
+        auto ro = reg.ops();
+        HANDLE hBak = CreateFileW(bakFile.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(hBak != INVALID_HANDLE_VALUE);
+        assert(!inst::recoverPendingTransaction(dir.wstring(), &ro).empty());
+        assert(fs::exists(dir / L".meridian-tx.log")); // journal preserved until backup folder actually deletes!
+        CloseHandle(hBak);
+        assert(inst::recoverPendingTransaction(dir.wstring(), &ro).empty());
+        assert(!fs::exists(dir / L".meridian-tx.log"));
+        assert(!fs::exists(dir / L".meridian-backup-lock"));
+        fs::remove_all(root);
+    }
+
+    // 11d. H4 + H5: Legacy pre-manifest Meridian.scr cleanup, locked legacy Meridian.scr retry, and legacy pre-3.0.5 partial move stamping!
+    {
+        fs::path root = makeTempRoot(L"h4_h5_legacy");
+        auto pl = makePl11("V3052");
+
+        // H4a: Legacy pre-manifest upgrade with saver=false deletes legacy Meridian.scr
+        {
+            fs::path dir = root / L"leg_upg";
+            writeTextFile(dir / L".meridian-install-id", "Meridian installation receipt V1\n");
+            writeTextFile(dir / L"Meridian.exe", "LEGACY_EXE");
+            writeTextFile(dir / L"Meridian.scr", "LEGACY_EXE"); // identical copy created by legacy installer
+            writeTextFile(dir / L"uninstall.exe", "LEGACY_UNINST");
+            MockReg11 reg;
+            reg.strs[MockReg11::normKey(L"Software\\Meridian", L"InstallDir")] = {dir.wstring(), REG_SZ};
+            auto ro = reg.ops();
+            inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.saver = false; opt.gta = false;
+            assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+            assert(!fs::exists(dir / L"Meridian.scr"));
+        }
+
+        // H4b: Legacy partial uninstall with locked Meridian.scr MUST keep Meridian.exe so retry removes both!
+        {
+            fs::path dir = root / L"leg_uninst";
+            writeTextFile(dir / L".meridian-install-id", "Meridian installation receipt V1\n");
+            writeTextFile(dir / L"Meridian.exe", "LEGACY_EXE");
+            writeTextFile(dir / L"Meridian.scr", "LEGACY_EXE");
+            writeTextFile(dir / L"uninstall.exe", "LEGACY_UNINST");
+            MockReg11 reg;
+            reg.strs[MockReg11::normKey(L"Software\\Meridian", L"InstallDir")] = {dir.wstring(), REG_SZ};
+            auto ro = reg.ops();
+            HANDLE hScr = CreateFileW((dir / L"Meridian.scr").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            assert(hScr != INVALID_HANDLE_VALUE);
+            inst::UninstallResult ur1 = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+            assert(!ur1.filesRemoved && !ur1.error.empty());
+            assert(fs::exists(dir / L"Meridian.exe")); // preserved for safe retry!
+            assert(fs::exists(dir / L"uninstall.exe"));
+            CloseHandle(hScr);
+            inst::UninstallResult ur2 = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+            assert(ur2.filesRemoved && ur2.error.empty());
+            assert(!fs::exists(dir / L"Meridian.scr") && !fs::exists(dir / L"Meridian.exe"));
+        }
+
+        // H5: Legacy pre-3.0.5 move (no receipt, no manifest, only registered InstallDir) with locked Meridian.exe stamps ownership in oldDir!
+        {
+            fs::path oldDir = root / L"leg_move_old";
+            fs::path newDir = root / L"leg_move_new";
+            writeTextFile(oldDir / L"Meridian.exe", "LEGACY_26_EXE");
+            writeTextFile(oldDir / L"uninstall.exe", "LEGACY_26_UNINST");
+            MockReg11 reg;
+            reg.strs[MockReg11::normKey(L"Software\\Meridian", L"InstallDir")] = {oldDir.wstring(), REG_SZ};
+            auto ro = reg.ops();
+            HANDLE hOld = CreateFileW((oldDir / L"Meridian.exe").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            assert(hOld != INVALID_HANDLE_VALUE);
+            inst::Options opt; opt.dir = newDir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false;
+            inst::InstallResult rMove = inst::installEx(pl->pl, opt, nop, &ro);
+            assert(rMove.installed && inst::pathsEqual(rMove.pendingOldDir, oldDir.wstring()));
+            assert(fs::exists(oldDir / L".meridian-install-id"));
+            assert(fs::exists(oldDir / L".meridian-manifest"));
+            assert(inst::looksInstalled(oldDir.wstring(), &ro));
+            CloseHandle(hOld);
+            inst::UninstallResult ur = inst::uninstallEx(pl->pl, oldDir.wstring(), false, nop, false, &ro);
+            assert(ur.filesRemoved && ur.error.empty());
+            assert(!fs::exists(oldDir / L"Meridian.exe"));
+            assert(fs::exists(newDir / L"Meridian.exe"));
+            assert(inst::pathsEqual(reg.getS(L"Software\\Meridian", L"InstallDir"), newDir.wstring()));
+        }
+        fs::remove_all(root);
+    }
+
+    // 11e. H8 + Payload fuzzing: leaf directory target rolls back cleanly; malformed MPK blobs & unpack bounds rejected safely!
+    {
+        fs::path root = makeTempRoot(L"h8_leafdir");
+        fs::path dir = root / L"app";
+        fs::path stage = dir / L".meridian-stage-leaf";
+        writeTextFile(dir / L"Meridian.exe", "OLD_EXE");
+        fs::create_directories(dir / L"README.txt"); // directory where regular file README.txt is expected!
+        writeTextFile(stage / L"Meridian.exe", "NEW_EXE");
+        writeTextFile(stage / L"README.txt", "NEW_README");
+        assert(!inst::commitStagedFiles(dir.wstring(), stage.wstring(), {L"Meridian.exe", L"README.txt"}).empty());
+        assert(readTextFile(dir / L"Meridian.exe") == "OLD_EXE");
+        assert(fs::is_directory(dir / L"README.txt"));
+        assert(!fs::exists(dir / L".meridian-tx.log"));
+        fs::remove_all(root);
+
+        auto makeMultiBlob = [](const std::vector<std::tuple<std::string, uint8_t, uint8_t, uint32_t, uint32_t>>& items) {
+            std::vector<uint8_t> b;
+            auto push = [&](const void* ptr, size_t n) { const auto* p = (const uint8_t*)ptr; b.insert(b.end(), p, p + n); };
+            push("MPK1", 4);
+            uint32_t count = (uint32_t)items.size();
+            push(&count, 4);
+            uint32_t off = 0;
+            for (const auto& it : items) {
+                const auto& path = std::get<0>(it);
+                uint16_t pl = (uint16_t)path.size();
+                uint8_t grp = std::get<1>(it), flg = std::get<2>(it);
+                uint32_t sz = std::get<3>(it), st = std::get<4>(it), crcV = 0;
+                push(&pl, 2); push(path.data(), path.size());
+                push(&grp, 1); push(&flg, 1);
+                push(&sz, 4); push(&st, 4); push(&crcV, 4); push(&off, 4);
+                off += st;
+            }
+            b.resize(b.size() + off, 0x41);
+            return b;
+        };
+        Payload pl;
+        // Case-insensitive duplicates
+        { auto b = makeMultiBlob({{"README.txt", 0, 0, 4, 4}, {"readme.txt", 0, 0, 4, 4}}); assert(!pl.loadFromBuffer(b.data(), b.size(), 1)); }
+        // File/directory prefix collision
+        { auto b = makeMultiBlob({{"themes", 0, 0, 4, 4}, {"themes/a.txt", 0, 0, 4, 4}}); assert(!pl.loadFromBuffer(b.data(), b.size(), 1)); }
+        // Reserved control names & DOS device names
+        for (const char* bad : {"uninstall.exe", "Meridian.scr", ".meridian-manifest", ".meridian-tx.log", "CON", "NUL.txt", "themes/com1/theme.json", "themes/a /b.txt", "themes/a./b.txt"}) {
+            auto b = makeMultiBlob({{bad, 0, 0, 4, 4}});
+            assert(!pl.loadFromBuffer(b.data(), b.size(), 1));
+        }
+        // Invalid group / unknown flag / stored!=size when uncompressed / >256 MiB
+        { auto b = makeMultiBlob({{"ok.txt", 3, 0, 4, 4}}); assert(!pl.loadFromBuffer(b.data(), b.size(), 1)); }
+        { auto b = makeMultiBlob({{"ok.txt", 0, 2, 4, 4}}); assert(!pl.loadFromBuffer(b.data(), b.size(), 1)); }
+        { auto b = makeMultiBlob({{"ok.txt", 0, 0, 8, 4}}); assert(!pl.loadFromBuffer(b.data(), b.size(), 1)); }
+        { auto b = makeMultiBlob({{"ok.txt", 0, 1, 300u * 1024u * 1024u, 4}}); assert(!pl.loadFromBuffer(b.data(), b.size(), 1)); }
+        // Direct unpack() rejects absurd size before allocating (no bad_alloc crash!)
+        {
+            PayloadEntry badEn;
+            uint8_t dummy[4] = {1, 2, 3, 4};
+            badEn.data = dummy; badEn.deflated = true; badEn.size = 0xFFFFFFFFu; badEn.stored = 4;
+            std::vector<uint8_t> out;
+            assert(!Payload::unpack(badEn, out));
+        }
+    }
+
+    // 11f. M1, Aud2#3, M2, M3, F13: aborted fresh install, UninstallResult warning, version-retired file cleanup, ScreenSaveActive=0, failed saver restore, warning ordering
+    {
+        fs::path root = makeTempRoot(L"m1_m3_f13");
+        auto plV1 = makePl11("V1", true);  // includes docs/obsolete.txt
+        auto plV2 = makePl11("V2", false); // retires docs/obsolete.txt
+
+        // M1: Aborted uncommitted fresh install uninstalls cleanly
+        {
+            fs::path dir = root / L"aborted_fresh";
+            writeTextFile(dir / L"Meridian.exe", "HALF_FRESH");
+            fs::create_directories(dir / L".meridian-backup-ab");
+            writeTextFile(dir / L".meridian-tx.log", "MERIDIAN_TX_V2\nSTAGE \nBACKUP .meridian-backup-ab\nSTATE COMMITTING\nOP op-aborted\nFILE 0 Meridian.exe\nEND 1\n");
+            MockReg11 reg; auto ro = reg.ops();
+            inst::UninstallResult ur = inst::uninstallEx(plV2->pl, dir.wstring(), false, nop, false, &ro);
+            assert(ur.filesRemoved && ur.error.empty());
+            assert(!fs::exists(dir / L"Meridian.exe") && !fs::exists(dir / L".meridian-tx.log"));
+        }
+
+        // M2: Version-retired manifest file is removed on upgrade & dropped from manifest
+        {
+            fs::path dir = root / L"retired";
+            MockReg11 reg; auto ro = reg.ops();
+            inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false;
+            assert(inst::installEx(plV1->pl, opt, nop, &ro).installed);
+            assert(fs::exists(dir / L"docs" / L"obsolete.txt"));
+            assert(inst::installEx(plV2->pl, opt, nop, &ro).installed);
+            assert(!fs::exists(dir / L"docs" / L"obsolete.txt"));
+            assert(readTextFile(dir / L".meridian-manifest").find("docs/obsolete.txt") == std::string::npos);
+        }
+
+        // Aud2 #3 + M3: uninstallEx on non-active copy with deleteSettings=true returns filesRemoved=true, empty error, non-empty warning;
+        // detect() ignores ScreenSaveActive=0; failed restoreScreenSaver preserves BACKUP_KEY & emits warning
+        {
+            fs::path dirOld = root / L"nonactive_old";
+            fs::path dirAct = root / L"active_cur";
+            MockReg11 reg; auto ro = reg.ops();
+            inst::Options opt; opt.dir = dirOld.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false;
+            assert(inst::installEx(plV2->pl, opt, nop, &ro).installed);
+            // Move registration to dirAct without deleting dirOld
+            reg.strs[MockReg11::normKey(L"Software\\Meridian", L"InstallDir")] = {dirAct.wstring(), REG_SZ};
+            writeTextFile(dirAct / L"Meridian.exe", "ACT");
+            inst::UninstallResult ur = inst::uninstallEx(plV2->pl, dirOld.wstring(), true, nop, false, &ro);
+            assert(ur.filesRemoved && ur.error.empty() && !ur.warning.empty());
+
+            // M3a: detect() ignores ScreenSaveActive == "0"
+            reg.strs[MockReg11::normKey(L"Control Panel\\Desktop", L"SCRNSAVE.EXE")] = {(dirAct / L"Meridian.scr").wstring(), REG_SZ};
+            reg.strs[MockReg11::normKey(L"Control Panel\\Desktop", L"ScreenSaveActive")] = {L"0", REG_SZ};
+            assert(!inst::detect(&ro).saver);
+            reg.strs[MockReg11::normKey(L"Control Panel\\Desktop", L"ScreenSaveActive")] = {L"1", REG_SZ};
+            assert(inst::detect(&ro).saver);
+
+            // M3b: Failed restoreScreenSaver preserves BACKUP_KEY & returns warning
+            fs::path dirSav = root / L"saver_fail";
+            MockReg11 reg2;
+            reg2.strs[MockReg11::normKey(L"Control Panel\\Desktop", L"SCRNSAVE.EXE")] = {L"C:\\Windows\\System32\\mystify.scr", REG_SZ};
+            auto ro2 = reg2.ops();
+            opt.dir = dirSav.wstring(); opt.saver = true;
+            assert(inst::installEx(plV2->pl, opt, nop, &ro2).saverApplied);
+            assert(reg2.getS(L"Software\\Meridian\\ScreenSaverBackup", L"Scr") == L"C:\\Windows\\System32\\mystify.scr");
+            reg2.denyKeySubstr = L"Control Panel\\Desktop";
+            inst::UninstallResult urSav = inst::uninstallEx(plV2->pl, dirSav.wstring(), false, nop, false, &ro2);
+            assert(urSav.filesRemoved && urSav.error.empty() && !urSav.warning.empty());
+            assert(reg2.getS(L"Software\\Meridian\\ScreenSaverBackup", L"Scr") == L"C:\\Windows\\System32\\mystify.scr"); // preserved!
+        }
+
+        // F13: Actionable warnings are ordered BEFORE informational custom-file notes in InstallResult::warnings
+        {
+            fs::path dir = root / L"warn_order";
+            MockReg11 reg; auto ro = reg.ops();
+            inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = true;
+            assert(inst::installEx(plV2->pl, opt, nop, &ro).installed);
+            writeTextFile(dir / L"themes" / L"gta6" / L"theme.json", "USER_CUSTOM_GTA"); // triggers informational sidecar note
+            reg.denyKeySubstr = L"CurrentVersion\\Run";
+            opt.runAtLogon = true; // triggers actionable failure warning
+            inst::InstallResult r = inst::installEx(plV2->pl, opt, nop, &ro);
+            assert(r.installed && r.warnings.size() >= 2 && !r.actionWarnings.empty());
+            assert(r.warnings[0] == r.actionWarnings[0]);
+        }
+        fs::remove_all(root);
+    }
+
+    // 11g. Round 1 & Round 2 parser, installer, quake INI, storm & audio regressions
+    {
+        // Extreme 1e20 timestamps in WeatherAPI & OpenWeatherMap MUST NOT hang/OOM in resampleHourly
+        {
+            const std::string oneValidWapi = R"({"location":{"tz_id":"UTC"},"current":{"last_updated_epoch":1795600000,"temp_c":20,"is_day":1,"condition":{"code":1000}},"forecast":{"forecastday":[{"date":"2026-11-27","day":{"maxtemp_c":24,"mintemp_c":16,"condition":{"code":1000}},"hour":[{"time_epoch":1795600000,"temp_c":20,"condition":{"code":1000}},{"time_epoch":1e20,"temp_c":21,"condition":{"code":1000}}]}]}})";
+            weather::Data dBad; std::string err;
+            assert(!weather::parseProvider(weather::PV_WEATHERAPI, oneValidWapi, 51.5, -0.1, dBad, err));
+
+            const std::string twoValidWapi = R"({"location":{"tz_id":"UTC"},"current":{"last_updated_epoch":1795600000,"temp_c":20,"is_day":1,"condition":{"code":1000}},"forecast":{"forecastday":[{"date":"2026-11-27","day":{"maxtemp_c":24,"mintemp_c":16,"condition":{"code":1000}},"hour":[{"time_epoch":1795600000,"temp_c":20,"condition":{"code":1000}},{"time_epoch":1795603600,"temp_c":21,"condition":{"code":1000}},{"time_epoch":1e20,"temp_c":22,"condition":{"code":1000}}]}]}})";
+            weather::Data d;
+            assert(weather::parseProvider(weather::PV_WEATHERAPI, twoValidWapi, 51.5, -0.1, d, err));
+            assert(d.hourly.size() <= 337);
+
+            const std::string oneValidOwm = R"({"cod":"200","city":{"timezone":0},"list":[{"dt":1795600000,"main":{"temp":20},"weather":[{"id":800}],"sys":{"pod":"d"}},{"dt":1e20,"main":{"temp":21},"weather":[{"id":800}],"sys":{"pod":"d"}}]})";
+            weather::Data d2Bad;
+            assert(!weather::parseProvider(weather::PV_OPENWEATHER, oneValidOwm, 51.5, -0.1, d2Bad, err));
+
+            const std::string twoValidOwm = R"({"cod":"200","city":{"timezone":0},"list":[{"dt":1795600000,"main":{"temp":20},"weather":[{"id":800}],"sys":{"pod":"d"}},{"dt":1795603600,"main":{"temp":21},"weather":[{"id":800}],"sys":{"pod":"d"}},{"dt":1e20,"main":{"temp":22},"weather":[{"id":800}],"sys":{"pod":"d"}}]})";
+            weather::Data d2;
+            assert(weather::parseProvider(weather::PV_OPENWEATHER, twoValidOwm, 51.5, -0.1, d2, err));
+            assert(d2.hourly.size() <= 337);
+
+            // 7Timer sentinel -9999 temp2m must be rejected cleanly
+            const std::string bad7T = R"({"init":"2026112700","dataseries":[{"timepoint":3,"temp2m":-9999,"cloudcover":2,"prec_type":"none"},{"timepoint":6,"temp2m":-9999,"cloudcover":2,"prec_type":"none"}]})";
+            weather::Data d7;
+            assert(!weather::parseProvider(weather::PV_7TIMER, bad7T, 51.5, -0.1, d7, err));
+        }
+        // NaN / Inf air cache header + negative AQI / out-of-range WAQI geo MUST be rejected atomically
+        {
+            weather::Data d; std::string err;
+            assert(!weather::parseAirCache("nan,nan 1795600000\n{\"meridian_air\":2,\"scale\":\"us\",\"aqi\":25,\"obs_time\":1795600000}\n", 0, 0, 1795600000.0, 3600.0, d, err));
+            assert(err.find("header") != std::string::npos);
+            assert(!weather::parseAirCache("inf,0 nan\n{\"meridian_air\":2,\"scale\":\"us\",\"aqi\":25,\"obs_time\":1795600000}\n", 0, 0, 1795600000.0, 3600.0, d, err));
+            assert(err.find("header") != std::string::npos);
+
+            weather::Data air;
+            air.hasAir = true; air.aqi = 42; air.airSource = "existing";
+            assert(!weather::parseAir(R"({"current":{"us_aqi":-5,"pm2_5":-12}})", air, err, 51.5, -0.1));
+            assert(air.hasAir && air.aqi == 42 && air.airSource == "existing"); // untouched on failure!
+            weather::Data airFallback;
+            assert(weather::parseAir(R"({"current":{"us_aqi":-5,"pm2_5":12}})", airFallback, err, 51.5, -0.1));
+            assert(airFallback.aqiScale == weather::AqiScale::Pm25Est && airFallback.aqi > 0.0);
+            assert(!weather::parseAir(R"({"status":"ok","data":{"aqi":35,"city":{"geo":[999.0,0.0],"name":"Bad"}}})", air, err, 51.5, -0.1));
+            assert(air.hasAir && air.aqi == 42);
+        }
+        // Storms ISO parser rejects trailing garbage; audio codec guards NaN pan/gain
+        {
+            const double nowS = 1795782600.0; // 2026-11-27T12:30:00Z
+            std::vector<storms::Storm> sv; std::string serr;
+            const std::string okEonet = R"({"events":[{"title":"Cyclone Alpha","categories":[{"id":"severeStorms"}],"geometry":[{"date":"2026-11-27T12:30:00+05:30","coordinates":[80.0,10.0],"magnitudeValue":60,"magnitudeUnit":"kts"}]}]})";
+            assert(storms::parseEonet(okEonet, nowS, sv, serr) && sv.size() == 1 && sv[0].updated > 0.0);
+            std::vector<storms::Storm> sv2;
+            const std::string badDateEonet = R"({"events":[{"title":"Cyclone Beta","categories":[{"id":"severeStorms"}],"geometry":[{"date":"2026-11-27T12:30:00Zgarbage","coordinates":[80.0,10.0],"magnitudeValue":60,"magnitudeUnit":"kts"}]}]})";
+            assert(storms::parseEonet(badDateEonet, nowS, sv2, serr) && sv2.empty());
+
+            const auto pg = ufoaudio::equalPowerPan(std::nanf(""));
+            assert(std::isfinite(pg.left) && std::isfinite(pg.right));
+            float panOut = 0.f, gainOut = 0.f;
+            ufoaudio::flybyParams(std::nanf(""), std::nanf(""), panOut, gainOut);
+            assert(std::isfinite(panOut) && std::isfinite(gainOut) && gainOut >= 0.f);
+        }
+        // Round-2 Installer & Payload regressions:
+        //  (a) Locked uninstall.exe during uninstall MUST retain .meridian-install-id so retry succeeds
+        //  (b) Exclusively locked .meridian-install-id MUST fail uninstall (never silently skipped)
+        //  (c) Silent deferred rollback of uncommitted fresh install keeps uninstall.exe on disk
+        //  (d) Payload parser rejects Unicode case collision, .meridian-new, root .old/.new, CONIN$, COM superscript
+        {
+            fs::path root = makeTempRoot(L"r2_inst");
+            auto pl = makePl11("V3052R2");
+            MockReg11 reg; auto ro = reg.ops();
+
+            // (a) Locked uninstall.exe keeps OWNER_FILE for retry
+            {
+                fs::path dir = root / L"lock_uninst";
+                inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false;
+                assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+                HANDLE hU = CreateFileW((dir / L"uninstall.exe").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                assert(hU != INVALID_HANDLE_VALUE);
+                inst::UninstallResult ur1 = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+                assert(!ur1.filesRemoved && !ur1.error.empty());
+                assert(fs::exists(dir / L".meridian-install-id")); // preserved so retry is allowed!
+                CloseHandle(hU);
+                inst::UninstallResult ur2 = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+                assert(ur2.filesRemoved && ur2.error.empty());
+                assert(!fs::exists(dir / L"uninstall.exe") && !fs::exists(dir / L".meridian-install-id"));
+            }
+
+            // (b) Exclusively locked .meridian-install-id MUST fail uninstall
+            {
+                fs::path dir = root / L"lock_owner";
+                inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false;
+                assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+                HANDLE hOwn = CreateFileW((dir / L".meridian-install-id").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                assert(hOwn != INVALID_HANDLE_VALUE);
+                inst::UninstallResult ur1 = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+                assert(!ur1.filesRemoved && !ur1.error.empty());
+                CloseHandle(hOwn);
+                inst::UninstallResult ur2 = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+                assert(ur2.filesRemoved && ur2.error.empty());
+            }
+
+            // (c) Silent deferred uninstall of aborted fresh install keeps uninstall.exe intact during rollback
+            {
+                fs::path dir = root / L"defer_fresh_rb";
+                writeTextFile(dir / L".meridian-install-id", "Meridian installation receipt V1\n");
+                writeTextFile(dir / L"uninstall.exe", "UNINST_BIN");
+                writeTextFile(dir / L"Meridian.exe", "HALF_BIN");
+                fs::create_directories(dir / L".meridian-backup-defer");
+                writeTextFile(dir / L".meridian-tx.log",
+                    "MERIDIAN_TX_V2\nSTAGE \nBACKUP .meridian-backup-defer\nSTATE COMMITTING\nOP op-uncommitted-fresh\nFILE 0 Meridian.exe\nFILE 0 uninstall.exe\nEND 2\n");
+                inst::UninstallResult ur = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, true, &ro);
+                assert(ur.filesRemoved && ur.error.empty());
+                assert(fs::exists(dir / L"uninstall.exe")); // deferred for caller cleanup, never deleted mid-flight!
+            }
+
+            // (d) Payload hardened rejections: Unicode case collision, .meridian-new, root .old/.new, CONIN$, COM¹
+            auto buildMpk = [](const std::vector<std::string>& names) {
+                std::vector<uint8_t> b{'M','P','K','1', 0,0,0,0};
+                uint32_t cnt = (uint32_t)names.size();
+                std::memcpy(b.data() + 4, &cnt, 4);
+                auto putU16 = [&](uint16_t v) { size_t o = b.size(); b.resize(o + 2); std::memcpy(b.data() + o, &v, 2); };
+                auto putU32 = [&](uint32_t v) { size_t o = b.size(); b.resize(o + 4); std::memcpy(b.data() + o, &v, 4); };
+                uint32_t off = 0;
+                for (const auto& nm : names) {
+                    putU16((uint16_t)nm.size());
+                    b.insert(b.end(), nm.begin(), nm.end());
+                    b.push_back(0); // group
+                    b.push_back(0); // flags (stored)
+                    putU32(1);      // size
+                    putU32(1);      // stored
+                    putU32(0);      // crc
+                    putU32(off);    // offset
+                    off += 1;
+                }
+                for (size_t i = 0; i < names.size(); ++i) b.push_back('x');
+                return b;
+            };
+            {
+                Payload p;
+                auto bOk = buildMpk({"themes/caf\xC3\xA9/a.json"});
+                assert(p.loadFromBuffer(bOk.data(), bOk.size(), 1ULL));
+                auto b1 = buildMpk({"themes/caf\xC3\xA9/a.json", "themes/caf\xC3\x89/a.json"});
+                assert(!p.loadFromBuffer(b1.data(), b1.size(), 1ULL));
+                auto b2 = buildMpk({"foo.meridian-new"});
+                assert(!p.loadFromBuffer(b2.data(), b2.size(), 1ULL));
+                auto b3 = buildMpk({"Meridian.exe.old"});
+                assert(!p.loadFromBuffer(b3.data(), b3.size(), 1ULL));
+                auto b4 = buildMpk({"themes/CONIN$/x.txt"});
+                assert(!p.loadFromBuffer(b4.data(), b4.size(), 1ULL));
+                auto b5 = buildMpk({"themes/COM\xC2\xB9/x.txt"});
+                assert(!p.loadFromBuffer(b5.data(), b5.size(), 1ULL));
+            }
+            fs::remove_all(root);
+        }
+        // TEST ALERT expires cleanly past quakeDemoUntil AND is immediately preempted by a real urgent earthquake!
+        {
+            app::App a;
+            const double t0 = 1795600000.0;
+            a.now = t0; a.located = true;
+            a.home = astro::Geo{6.9271, 79.8612, "Colombo", "LK"};
+            a.st.quakeWatch = true; a.st.quakeSound = true; a.st.quakeDetails = true;
+            a.quakeDemo.id = "meridian_test_quake"; a.quakeDemo.mag = 6.2;
+            a.quakeDemoActive = true; a.quakeDemoUntil = t0 + 25.0;
+            assert(a.activeQuakeAlertAt(t0 + 10.0) == &a.quakeDemo);
+            assert(a.activeQuakeAlertAt(t0 + 26.0) == nullptr); // auto-expired!
+
+            quakes::Quake realQ;
+            realQ.id = "us_real_urgent"; realQ.mag = 5.9; realQ.timeSec = t0 - 60.0;
+            realQ.lat = 6.5; realQ.lon = 79.8; realQ.depthKm = 15.0; realQ.place = "South of Colombo";
+            a.quakeData.valid = true; a.quakeData.fetched = t0; a.quakeData.list = {realQ};
+            a.quakesChanged();
+            // Real urgent quake preempts active TEST ALERT immediately!
+            assert(a.activeQuakeAlertAt(t0 + 5.0) != nullptr && a.activeQuakeAlertAt(t0 + 5.0)->id == "us_real_urgent");
+            bool ring = false; std::string announced;
+            assert(a.stepQuakeAlertDispatch(t0 + 5.0, true, ring, &announced) && ring && announced == "us_real_urgent");
+            assert(!a.quakeDemoActive);
+
+            // Live minute age tick updates quakeSig & Today list
+            const std::string sig1 = a.quakeSig;
+            a.now = t0 + 120.0; // age advances from "1m ago" -> "3m ago"
+            a.quakesChanged();
+            assert(a.quakeSig != sig1);
+        }
+        // parseSettingsText prunes expired & future-poisoned quake acks BEFORE cap eviction, and fmtQuakeAckList keeps newest 32!
+        {
+            const double t0 = 1795600000.0;
+            std::string hugeDismissed;
+            for (int i = 0; i < 260; ++i) hugeDismissed += "stale_" + std::to_string(i) + "@1795500000,";
+            hugeDismissed += "future_poison@1799999999,fresh_eq@1795599900";
+            const std::string ini =
+                "[earthquakes]\nwatch=1\n"
+                "dismissed=" + hugeDismissed + "\n"
+                "alerted=old_eq@1795500000,fresh_eq@1795599900\n";
+            app::App a;
+            assert(a.now == 0.0);
+            app::parseSettingsText(a, ini, t0);
+            assert(!a.hasQuakeId(a.quakeDismissedIds, "stale_0"));
+            assert(!a.hasQuakeId(a.quakeDismissedIds, "future_poison"));
+            assert(a.hasQuakeId(a.quakeDismissedIds, "fresh_eq")); // NOT evicted by 260 stale tokens!
+            assert(!a.hasQuakeId(a.quakeAlertedIds, "old_eq"));
+            assert(a.hasQuakeId(a.quakeAlertedIds, "fresh_eq"));
+
+            // fmtQuakeAckList filters stale/future and sorts newest-first before capping to 32
+            a.quakeDismissedIds.clear();
+            for (int i = 0; i < 40; ++i) a.quakeDismissedIds.push_back({"eq_" + std::to_string(i), t0 - 1000.0 + (double)i});
+            a.quakeDismissedIds.push_back({"eq_expired", t0 - 100000.0});
+            a.quakeDismissedIds.push_back({"eq_newest", t0 - 10.0});
+            a.now = t0;
+            const std::string saved = app::serializeSettingsText(a);
+            assert(saved.find("eq_newest@") != std::string::npos);
+            assert(saved.find("eq_expired@") == std::string::npos);
+            assert(saved.find("eq_0@") == std::string::npos); // oldest evicted beyond 32
+        }
+    }
+}
+
+// ============================================================================
+// 12. Meridian 3.0.5.3 ("Beacon") engineering-review fixes (R01-R16, Poller, WEA):
+//     R01 registry read-error preservation, R02 empty V2 manifest retry safety,
+//     R03 durable fallback reg-undo recovery, R04 resumed move retirement/cleanup,
+//     R05 V1 Meridian.scr upgrade migration, R06 compact staging & 140+ char path,
+//     R07 accurate settings-deletion reporting, R08 Uninstall-key delete failure,
+//     R09 strict path-based screen saver ownership, R10 user .old/.new preservation,
+//     R11 real quake banner over Help, R12 wttr Apia UTC+13 date-line resolution,
+//     R13 WAQI time.iso/time.s & no fabricated fresh timestamp, Scoped Poller UAF
+//     safety, and embedded CC0 WEA earthquake alarm decoder check.
+// ============================================================================
+static void testV3053BeaconReviewFixes() {
+    std::puts("[12/12] 3.0.5.3 Beacon review fixes (R01-R13, scoped Pollers, WEA alarm)...");
+
+    struct MockReg12 {
+        std::map<std::wstring, std::pair<std::wstring, DWORD>> strs;
+        std::map<std::wstring, DWORD> dwords;
+        bool denyReadAppKey = false;
+        bool denyReadAsError = true; // when false, simulates legacy bool getStr failure without status hook
+        bool denyDeleteUninstallKey = false;
+        std::wstring failOnceVal;
+        static std::wstring lowerW(std::wstring s) {
+            for (wchar_t& c : s) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+            return s;
+        }
+        static std::wstring normKey(const wchar_t* key, const wchar_t* name) {
+            return lowerW(std::wstring(key) + L"|" + std::wstring(name));
+        }
+        inst::RegOps ops(bool includeStatusHook = true) {
+            inst::RegOps o;
+            o.skipShell = true;
+            o.skipCloseCheck = true;
+            if (includeStatusHook) {
+                o.getStrStatus = [this](const wchar_t* k, const wchar_t* n, std::wstring& out, DWORD* ty) {
+                    if (denyReadAppKey && lowerW(k).find(L"software\\meridian") != std::wstring::npos) {
+                        return inst::RegReadStatus::Error;
+                    }
+                    auto it = strs.find(normKey(k, n));
+                    if (it == strs.end()) return inst::RegReadStatus::Missing;
+                    out = it->second.first;
+                    if (ty) *ty = it->second.second;
+                    return inst::RegReadStatus::Ok;
+                };
+            }
+            o.getStr = [this](const wchar_t* k, const wchar_t* n, std::wstring& out, DWORD* ty) {
+                if (denyReadAppKey && lowerW(k).find(L"software\\meridian") != std::wstring::npos) {
+                    if (denyReadAsError) SetLastError(ERROR_ACCESS_DENIED);
+                    else SetLastError(ERROR_FILE_NOT_FOUND);
+                    return false;
+                }
+                auto it = strs.find(normKey(k, n));
+                if (it == strs.end()) { SetLastError(ERROR_FILE_NOT_FOUND); return false; }
+                out = it->second.first;
+                if (ty) *ty = it->second.second;
+                return true;
+            };
+            o.getDword = [this](const wchar_t* k, const wchar_t* n, DWORD& out) {
+                if (denyReadAppKey && lowerW(k).find(L"software\\meridian") != std::wstring::npos) return false;
+                auto it = dwords.find(normKey(k, n));
+                if (it == dwords.end()) return false;
+                out = it->second;
+                return true;
+            };
+            o.setStr = [this](const wchar_t* k, const wchar_t* n, const std::wstring& v, DWORD ty) {
+                if (!failOnceVal.empty() && lowerW(n) == lowerW(failOnceVal)) { failOnceVal.clear(); return false; }
+                strs[normKey(k, n)] = {v, ty};
+                return true;
+            };
+            o.setDword = [this](const wchar_t* k, const wchar_t* n, DWORD v) {
+                if (!failOnceVal.empty() && lowerW(n) == lowerW(failOnceVal)) { failOnceVal.clear(); return false; }
+                dwords[normKey(k, n)] = v;
+                return true;
+            };
+            o.delValue = [this](const wchar_t* k, const wchar_t* n) {
+                strs.erase(normKey(k, n));
+                dwords.erase(normKey(k, n));
+            };
+            o.delTreeOk = [this](const wchar_t* k) {
+                if (denyDeleteUninstallKey && lowerW(k).find(L"uninstall\\meridian") != std::wstring::npos) return false;
+                const std::wstring pfx = lowerW(k);
+                auto eraseMap = [&](auto& mp) {
+                    for (auto it = mp.begin(); it != mp.end();) {
+                        const std::wstring& fk = it->first;
+                        if (fk.rfind(pfx + L"|", 0) == 0 || fk.rfind(pfx + L"\\", 0) == 0) it = mp.erase(it);
+                        else ++it;
+                    }
+                };
+                eraseMap(strs);
+                eraseMap(dwords);
+                return true;
+            };
+            o.keyExists = [this](const wchar_t* k) {
+                const std::wstring pfx = lowerW(k);
+                for (const auto& kv : strs) if (kv.first.rfind(pfx + L"|", 0) == 0 || kv.first.rfind(pfx + L"\\", 0) == 0) return true;
+                for (const auto& kv : dwords) if (kv.first.rfind(pfx + L"|", 0) == 0 || kv.first.rfind(pfx + L"\\", 0) == 0) return true;
+                return false;
+            };
+            return o;
+        }
+        std::wstring getS(const wchar_t* k, const wchar_t* n) const {
+            auto it = strs.find(normKey(k, n));
+            return it == strs.end() ? L"" : it->second.first;
+        }
+    };
+
+    struct SynthPl12 {
+        std::vector<std::vector<uint8_t>> storage;
+        Payload pl;
+        void add(const std::string& path, uint8_t group, const std::string& content) {
+            std::vector<uint8_t> raw(content.begin(), content.end());
+            const uint32_t c = crc::crc32(raw.data(), raw.size());
+            const uint64_t seed = 0x517CC1B727220A95ULL ^ ((uint64_t)(storage.size() + 1) * 0x9E3779B97F4A7C15ULL);
+            songeng::scramble(raw.data(), raw.size(), seed);
+            storage.push_back(std::move(raw));
+            PayloadEntry en;
+            en.path = path; en.group = group; en.deflated = false;
+            en.size = (uint32_t)content.size(); en.stored = (uint32_t)content.size();
+            en.crc = c; en.seed = seed;
+            pl.e.push_back(std::move(en));
+        }
+        void finalize() { for (size_t i = 0; i < pl.e.size(); ++i) pl.e[i].data = storage[i].data(); }
+    };
+    auto makePl12 = [](const std::string& tag) {
+        auto sp = std::make_unique<SynthPl12>();
+        sp->add("Meridian.exe", 0, "MERIDIAN_EXE_" + tag);
+        sp->add("README.txt", 0, "README_" + tag);
+        sp->add("themes/gta6/theme.json", 1, "{\"gta\":\"" + tag + "\"}");
+        sp->add("themes/halloween/theme.json", 2, "{\"hal\":\"" + tag + "\"}");
+        sp->finalize();
+        return sp;
+    };
+    const inst::Progress nop = [](double, const std::wstring&) {};
+
+    // 12a. R01: Registry read failure during recovery MUST preserve committed files, journal & backups (never roll back!)
+    {
+        fs::path root = makeTempRoot(L"r01_reg_read");
+        fs::path dir = root / L"app";
+        auto plOld = makePl12("OLD_R01");
+        auto plNew = makePl12("NEW_R01");
+        MockReg12 reg;
+        auto ro = reg.ops(true);
+        inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false; opt.halloween = false;
+        assert(inst::installEx(plOld->pl, opt, nop, &ro).installed);
+
+        // Lock journal right after registration so upgrade leaves COMMITTING journal + backups on disk while registry has NEW opId
+        HANDLE hJ = INVALID_HANDLE_VALUE;
+        ro.afterRegistrationHook = [&](const std::wstring& d) {
+            hJ = CreateFileW((fs::path(d) / L".meridian-tx.log").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        };
+        inst::InstallResult up = inst::installEx(plNew->pl, opt, nop, &ro);
+        assert(up.installed && hJ != INVALID_HANDLE_VALUE);
+        CloseHandle(hJ);
+        assert(fs::exists(dir / L".meridian-tx.log"));
+        assert(readTextFile(dir / L"Meridian.exe") == "MERIDIAN_EXE_NEW_R01");
+
+        // Case 1: getStrStatus returns Error on APP_KEY -> recovery MUST fail closed and preserve NEW files + journal!
+        reg.denyReadAppKey = true;
+        auto roDenied = reg.ops(true);
+        std::wstring rerr = inst::recoverPendingTransaction(dir.wstring(), &roDenied);
+        assert(!rerr.empty());
+        assert(readTextFile(dir / L"Meridian.exe") == "MERIDIAN_EXE_NEW_R01");
+        assert(fs::exists(dir / L".meridian-tx.log"));
+
+        // Case 2: Even if a caller only supplies bool getStr returning false (without status hook), UNINSTALL_KEY\InstallLocation == dir
+        // with META hadAppDir=1 MUST still block rollback and preserve NEW files + journal!
+        reg.denyReadAsError = false;
+        auto roBoolOnly = reg.ops(false);
+        rerr = inst::recoverPendingTransaction(dir.wstring(), &roBoolOnly);
+        assert(!rerr.empty());
+        assert(readTextFile(dir / L"Meridian.exe") == "MERIDIAN_EXE_NEW_R01");
+        assert(fs::exists(dir / L".meridian-tx.log"));
+
+        // Once APP_KEY is readable again, recovery converges forward and cleans journal + backups cleanly!
+        reg.denyReadAppKey = false;
+        auto roOk = reg.ops(true);
+        assert(inst::recoverPendingTransaction(dir.wstring(), &roOk).empty());
+        assert(readTextFile(dir / L"Meridian.exe") == "MERIDIAN_EXE_NEW_R01");
+        assert(!fs::exists(dir / L".meridian-tx.log"));
+        fs::remove_all(root);
+    }
+
+    // 12b. R02: Locked uninstall.exe retry MUST preserve edited README.txt AND independently copied stock GTA theme!
+    {
+        fs::path root = makeTempRoot(L"r02_manifest_retry");
+        fs::path dir = root / L"app";
+        auto pl = makePl12("R02");
+        MockReg12 reg; auto ro = reg.ops();
+        inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false; opt.halloween = false;
+        assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+
+        // User edits README.txt AND drops an independent stock-identical themes\gta6\theme.json (not installed by Setup!)
+        writeTextFile(dir / L"README.txt", "USER_CUSTOM_README_DO_NOT_DELETE");
+        writeTextFile(dir / L"themes" / L"gta6" / L"theme.json", "{\"gta\":\"R02\"}");
+
+        // Lock uninstall.exe during first uninstall attempt
+        HANDLE hU = CreateFileW((dir / L"uninstall.exe").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(hU != INVALID_HANDLE_VALUE);
+        inst::UninstallResult u1 = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+        assert(!u1.filesRemoved && !u1.error.empty());
+        // Manifest MUST still exist as empty V2 (MERIDIAN_MANIFEST_V2 / END 0) so retry does NOT fall back to legacy mode!
+        assert(fs::exists(dir / L".meridian-manifest"));
+        const std::string emptyMan = readTextFile(dir / L".meridian-manifest");
+        assert(emptyMan.find("MERIDIAN_MANIFEST_V2") != std::string::npos && emptyMan.find("END 0") != std::string::npos);
+        assert(!fs::exists(dir / L"Meridian.exe"));
+        assert(readTextFile(dir / L"README.txt") == "USER_CUSTOM_README_DO_NOT_DELETE");
+        assert(readTextFile(dir / L"themes" / L"gta6" / L"theme.json") == "{\"gta\":\"R02\"}");
+        CloseHandle(hU);
+
+        // Second uninstall deletes ONLY uninstall.exe, .meridian-manifest, .meridian-install-id — preserving BOTH user files!
+        inst::UninstallResult u2 = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+        assert(u2.filesRemoved && u2.error.empty());
+        assert(!fs::exists(dir / L"uninstall.exe"));
+        assert(!fs::exists(dir / L".meridian-manifest"));
+        assert(!fs::exists(dir / L".meridian-install-id"));
+        assert(readTextFile(dir / L"README.txt") == "USER_CUSTOM_README_DO_NOT_DELETE");
+        assert(readTextFile(dir / L"themes" / L"gta6" / L"theme.json") == "{\"gta\":\"R02\"}");
+        fs::remove_all(root);
+    }
+
+    // 12c. R03: Interrupted fallback registration restores prior registry keys from crash-durable .meridian-reg-undo!
+    {
+        fs::path root = makeTempRoot(L"r03_reg_undo");
+        fs::path oldDir = root / L"old_app";
+        fs::path newDir = root / L"new_app";
+        auto plOld = makePl12("OLD_R03");
+        auto plNew = makePl12("NEW_R03");
+        MockReg12 reg; auto ro = reg.ops();
+        inst::Options opt; opt.dir = oldDir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false; opt.halloween = false;
+        assert(inst::installEx(plOld->pl, opt, nop, &ro).installed);
+        assert(inst::pathsEqual(reg.getS(L"Software\\Meridian", L"InstallDir"), oldDir.wstring()));
+
+        // Abort fallback registration mid-way right after EstimatedSize (before LastInstallOpId is written!),
+        // AND snapshot the real on-disk `.meridian-reg-undo`, `.meridian-tx.log`, and partial registry state at crash point!
+        std::string capturedRegUndo, capturedTxLog;
+        std::map<std::wstring, std::pair<std::wstring, DWORD>> capturedStrs;
+        std::map<std::wstring, DWORD> capturedDwords;
+        reg.failOnceVal = L"LastInstallOpId";
+        auto roAbort = reg.ops();
+        auto baseSetD = roAbort.setDword;
+        roAbort.setDword = [&](const wchar_t* k, const wchar_t* n, DWORD v) {
+            const bool ok = baseSetD(k, n, v);
+            if (ok && _wcsicmp(n, L"EstimatedSize") == 0) {
+                // Verify crash-durable `.meridian-reg-undo` is ALREADY on disk before registration completes!
+                assert(fs::exists(newDir / L".meridian-reg-undo"));
+                assert(fs::exists(newDir / L".meridian-tx.log"));
+                capturedRegUndo = readTextFile(newDir / L".meridian-reg-undo");
+                capturedTxLog = readTextFile(newDir / L".meridian-tx.log");
+                capturedStrs = reg.strs;
+                capturedDwords = reg.dwords;
+            }
+            return ok;
+        };
+        opt.dir = newDir.wstring();
+        inst::InstallResult failMove = inst::installEx(plNew->pl, opt, nop, &roAbort);
+        assert(!failMove.installed && !failMove.error.empty());
+        assert(!capturedRegUndo.empty() && capturedRegUndo.find("MERIDIAN_REGUNDO_V1") == 0);
+        assert(capturedTxLog.find("REGUNDO .meridian-reg-undo") != std::string::npos);
+        // In-process rollback restored BOTH APP_KEY and UNINSTALL_KEY to oldDir!
+        assert(inst::pathsEqual(reg.getS(L"Software\\Meridian", L"InstallDir"), oldDir.wstring()));
+        assert(inst::pathsEqual(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"InstallLocation"), oldDir.wstring()));
+
+        // Now replay the EXACT captured hard-crash state (power loss right after EstimatedSize, before in-process rollback)
+        // and verify fresh out-of-process recovery restores BOTH registry keys AND rolls back files!
+        reg.failOnceVal.clear();
+        reg.strs = capturedStrs;
+        reg.dwords = capturedDwords;
+        assert(inst::pathsEqual(reg.getS(L"Software\\Meridian", L"InstallDir"), newDir.wstring())); // half-written!
+        assert(inst::pathsEqual(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"InstallLocation"), newDir.wstring()));
+        writeTextFile(newDir / L"Meridian.exe", "HALF_NEW");
+        writeTextFile(newDir / L".meridian-reg-undo", capturedRegUndo);
+        writeTextFile(newDir / L".meridian-tx.log", capturedTxLog);
+        // Create the backup directory referenced in capturedTxLog if present
+        {
+            const size_t bp = capturedTxLog.find("BACKUP ");
+            if (bp != std::string::npos) {
+                const size_t be = capturedTxLog.find('\n', bp);
+                std::string bName = capturedTxLog.substr(bp + 7, be - (bp + 7));
+                if (!bName.empty() && bName.back() == '\r') bName.pop_back();
+                if (!bName.empty()) fs::create_directories(newDir / bName);
+            }
+        }
+
+        auto roRec = reg.ops();
+        assert(inst::recoverPendingTransaction(newDir.wstring(), &roRec).empty());
+        assert(inst::pathsEqual(reg.getS(L"Software\\Meridian", L"InstallDir"), oldDir.wstring()));
+        assert(inst::pathsEqual(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"InstallLocation"), oldDir.wstring()));
+        assert(!fs::exists(newDir / L"Meridian.exe"));
+        assert(!fs::exists(newDir / L".meridian-reg-undo"));
+        assert(!fs::exists(newDir / L".meridian-tx.log"));
+        fs::remove_all(root);
+    }
+
+    // 12d. R04: Interrupted move resumes Phase 3/4 post-registration cleanup (clears old Run entry & retires oldDir on retry)!
+    {
+        fs::path root = makeTempRoot(L"r04_move_resume");
+        fs::path oldDir = root / L"old_move";
+        fs::path newDir = root / L"new_move";
+        auto plOld = makePl12("OLD_R04");
+        auto plNew = makePl12("NEW_R04");
+        MockReg12 reg; auto ro = reg.ops();
+        inst::Options opt; opt.dir = oldDir.wstring(); opt.startMenu = false; opt.desktop = false; opt.runAtLogon = true; opt.gta = false; opt.halloween = false;
+        assert(inst::installEx(plOld->pl, opt, nop, &ro).installed);
+        assert(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"Meridian").find(oldDir.wstring()) != std::wstring::npos);
+
+        // Simulate crash immediately after registration during move to newDir with runAtLogon=false:
+        // save real oldDir files + manifest, complete registration, then restore oldDir + stale Run entry + COMMITTED PREVDIR journal!
+        const std::string savedOldExe = readTextFile(oldDir / L"Meridian.exe");
+        const std::string savedOldReadme = readTextFile(oldDir / L"README.txt");
+        const std::string savedOldMan = readTextFile(oldDir / L".meridian-manifest");
+        const std::string savedOldOwner = readTextFile(oldDir / L".meridian-install-id");
+        opt.dir = newDir.wstring(); opt.runAtLogon = false;
+        assert(inst::installEx(plNew->pl, opt, nop, &ro).installed);
+        writeTextFile(oldDir / L"Meridian.exe", savedOldExe);
+        writeTextFile(oldDir / L"README.txt", savedOldReadme);
+        writeTextFile(oldDir / L".meridian-manifest", savedOldMan);
+        writeTextFile(oldDir / L".meridian-install-id", savedOldOwner);
+        reg.strs[MockReg12::normKey(L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"Meridian")] = {L"\"" + (oldDir / L"Meridian.exe").wstring() + L"\"", REG_SZ};
+        const std::wstring opW = reg.getS(L"Software\\Meridian", L"LastInstallOpId");
+        const std::string opId(opW.begin(), opW.end());
+        writeTextFile(newDir / L".meridian-tx.log",
+            "MERIDIAN_TX_V2\nSTAGE \nBACKUP \nSTATE COMMITTED\nOP " + opId + "\nPREVDIR " + oldDir.string() + "\nPOST 0 0 0 0 10 0 60\nEND 0\n");
+
+        // Re-running Setup on newDir recovers the COMMITTED journal's PREVDIR, clears old Run entry, and retires oldDir!
+        inst::InstallResult res2 = inst::installEx(plNew->pl, opt, nop, &ro);
+        assert(res2.installed && res2.error.empty());
+        assert(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"Meridian").empty());
+        assert(!fs::exists(oldDir / L"Meridian.exe"));
+        assert(!fs::exists(newDir / L".meridian-tx.log"));
+        fs::remove_all(root);
+    }
+
+    // 12e. R05: V1 manifest upgrade with verified Meridian.scr replaces & tracks Meridian.scr, and uninstall deletes it!
+    {
+        fs::path root = makeTempRoot(L"r05_v1_scr");
+        fs::path dir = root / L"app";
+        auto plOld = makePl12("OLD_R05");
+        auto plNew = makePl12("NEW_R05");
+        MockReg12 reg; auto ro = reg.ops();
+        inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.saver = false; opt.gta = false; opt.halloween = false;
+        assert(inst::installEx(plOld->pl, opt, nop, &ro).installed);
+
+        // Simulate 3.0.5.1 V1 manifest (omitting Meridian.scr) + identical Meridian.scr + SCRNSAVE.EXE pointing to it!
+        writeTextFile(dir / L"Meridian.scr", readTextFile(dir / L"Meridian.exe"));
+        const std::string v2Man = readTextFile(dir / L".meridian-manifest");
+        std::string v1Man = v2Man;
+        const size_t hdrPos = v1Man.find("MERIDIAN_MANIFEST_V2");
+        assert(hdrPos != std::string::npos);
+        v1Man.replace(hdrPos, 20, "MERIDIAN_MANIFEST_V1");
+        writeTextFile(dir / L".meridian-manifest", v1Man);
+        reg.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"SCRNSAVE.EXE")] = {(dir / L"Meridian.scr").wstring(), REG_SZ};
+
+        // Upgrade with saver=true MUST replace Meridian.scr with new binary and track it in V2 manifest!
+        opt.saver = true;
+        inst::InstallResult up = inst::installEx(plNew->pl, opt, nop, &ro);
+        assert(up.installed && up.saverApplied);
+        assert(readTextFile(dir / L"Meridian.scr") == "MERIDIAN_EXE_NEW_R05");
+        const std::string upgradedMan = readTextFile(dir / L".meridian-manifest");
+        assert(upgradedMan.find("MERIDIAN_MANIFEST_V2") != std::string::npos);
+        assert(upgradedMan.find("Meridian.scr") != std::string::npos);
+
+        // Uninstall deletes Meridian.scr cleanly!
+        inst::UninstallResult ur = inst::uninstallEx(plNew->pl, dir.wstring(), false, nop, false, &ro);
+        assert(ur.filesRemoved && ur.error.empty());
+        assert(!fs::exists(dir / L"Meridian.scr"));
+        fs::remove_all(root);
+    }
+
+    // 12f. R06: Compact .m-s-/.m-b- prefixes & accurate preflight allow 140+ char install destinations cleanly!
+    {
+        fs::path root = makeTempRoot(L"r06_path");
+        fs::path deepDir = root / L"aaaaaaaaaaaaaaaaaaaaaaaa" / L"bbbbbbbbbbbbbbbbbbbbbbbb" / L"cccccccccccccccccccccccc" / L"Meridian";
+        assert(deepDir.wstring().size() >= 140);
+        auto pl = makePl12("R06");
+        MockReg12 reg; auto ro = reg.ops();
+        inst::Options opt; opt.dir = deepDir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false; opt.halloween = false;
+        inst::InstallResult ir = inst::installEx(pl->pl, opt, nop, &ro);
+        assert(ir.installed && ir.error.empty());
+        assert(readTextFile(deepDir / L"Meridian.exe") == "MERIDIAN_EXE_R06");
+        inst::UninstallResult ur = inst::uninstallEx(pl->pl, deepDir.wstring(), false, nop, false, &ro);
+        assert(ur.filesRemoved && ur.error.empty());
+        fs::remove_all(root);
+    }
+
+    // 12g. R07: Locked settings.ini during deleteSettings=true reports settingsDeleted==false, settingsOwned==true & warning!
+    {
+        fs::path root = makeTempRoot(L"r07_settings");
+        fs::path dir = root / L"app";
+        fs::path setDir = root / L"settings_roaming";
+        writeTextFile(setDir / L"settings.ini", "[clock]\nface=0\n");
+        writeTextFile(setDir / L"themes" / L"mytheme" / L"theme.json", "{\"name\":\"keep\"}");
+        auto pl = makePl12("R07");
+        MockReg12 reg; auto ro = reg.ops();
+        ro.settingsDirsOverride = {setDir.wstring()};
+        inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false; opt.halloween = false;
+        assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+
+        HANDLE hSet = CreateFileW((setDir / L"settings.ini").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(hSet != INVALID_HANDLE_VALUE);
+        inst::UninstallResult ur = inst::uninstallEx(pl->pl, dir.wstring(), true, nop, false, &ro);
+        CloseHandle(hSet);
+        assert(ur.filesRemoved);
+        assert(ur.settingsOwned && !ur.settingsDeleted);
+        assert(ur.warning.find(L"settings.ini") != std::wstring::npos);
+        assert(fs::exists(setDir / L"themes" / L"mytheme" / L"theme.json")); // user themes always preserved!
+        fs::remove_all(root);
+    }
+
+    // 12h. R08: Denied UNINSTALL_KEY deletion keeps uninstall.exe on disk, sets regRemoved=false & returns error; retry succeeds!
+    {
+        fs::path root = makeTempRoot(L"r08_reg_del");
+        fs::path dir = root / L"app";
+        auto pl = makePl12("R08");
+        MockReg12 reg; auto ro = reg.ops();
+        inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false; opt.halloween = false;
+        assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+
+        reg.denyDeleteUninstallKey = true;
+        inst::UninstallResult u1 = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+        assert(!u1.regRemoved && !u1.error.empty());
+        assert(fs::exists(dir / L"uninstall.exe")); // kept alive so Installed Apps never points to a dead file!
+        assert(fs::exists(dir / L".meridian-install-id"));
+
+        reg.denyDeleteUninstallKey = false;
+        inst::UninstallResult u2 = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+        assert(u2.regRemoved && u2.filesRemoved && u2.error.empty());
+        assert(!fs::exists(dir / L"uninstall.exe"));
+        fs::remove_all(root);
+    }
+
+    // 12i. R09: Unrelated otherDir\Meridian.scr in SCRNSAVE.EXE is backed up on install and restored on uninstall!
+    {
+        fs::path root = makeTempRoot(L"r09_saver_path");
+        fs::path dir = root / L"app";
+        fs::path otherSaver = root / L"thirdparty" / L"Meridian.scr";
+        writeTextFile(otherSaver, "OTHER_VENDOR_SAVER");
+        auto pl = makePl12("R09");
+        MockReg12 reg; auto ro = reg.ops();
+        reg.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"SCRNSAVE.EXE")] = {otherSaver.wstring(), REG_SZ};
+        inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.saver = true; opt.gta = false; opt.halloween = false;
+        inst::InstallResult ir = inst::installEx(pl->pl, opt, nop, &ro);
+        assert(ir.installed && ir.saverApplied);
+        assert(inst::pathsEqual(reg.getS(L"Software\\Meridian\\ScreenSaverBackup", L"Scr"), otherSaver.wstring()));
+        assert(inst::pathsEqual(reg.getS(L"Control Panel\\Desktop", L"SCRNSAVE.EXE"), (dir / L"Meridian.scr").wstring()));
+
+        inst::UninstallResult ur = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+        assert(ur.filesRemoved && ur.saverRestored);
+        assert(inst::pathsEqual(reg.getS(L"Control Panel\\Desktop", L"SCRNSAVE.EXE"), otherSaver.wstring()));
+        fs::remove_all(root);
+    }
+
+    // 12j. R10: Untracked user-created Meridian.exe.old survives both repair and full uninstall!
+    {
+        fs::path root = makeTempRoot(L"r10_user_old");
+        fs::path dir = root / L"app";
+        auto pl = makePl12("R10");
+        MockReg12 reg; auto ro = reg.ops();
+        inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false; opt.halloween = false;
+        assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+        writeTextFile(dir / L"Meridian.exe.old", "MY_PRECIOUS_BACKUP");
+
+        assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+        assert(readTextFile(dir / L"Meridian.exe.old") == "MY_PRECIOUS_BACKUP");
+
+        inst::UninstallResult ur = inst::uninstallEx(pl->pl, dir.wstring(), false, nop, false, &ro);
+        assert(ur.filesRemoved && ur.error.empty());
+        assert(readTextFile(dir / L"Meridian.exe.old") == "MY_PRECIOUS_BACKUP");
+        fs::remove_all(root);
+    }
+
+    // 12k. R11: Real urgent earthquake renders ON TOP of Help with clickable HIT_QUAKE_DISMISS (while synthetic TEST ALERT stays hidden)!
+    {
+        const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        gfx::Gfx g;
+        assert(g.init() && g.createOffscreenTarget(1280, 720));
+        app::App a;
+        const double t0 = 1795600000.0;
+        a.located = true; a.showHelp = true;
+        a.home = astro::Geo{6.9271, 79.8612, "Colombo", "LK"};
+        a.st.quakeWatch = true; a.st.quakeDetails = true;
+        a.setNow(t0, 0, 0.016);
+        a.update(g);
+        // Synthetic demo MUST stay hidden behind Help
+        a.quakeDemo.id = "meridian_test_quake"; a.quakeDemo.mag = 6.2;
+        a.quakeDemoActive = true; a.quakeDemoUntil = t0 + 25.0;
+        assert(g.begin());
+        a.render(g, 1280, 720);
+        g.end();
+        bool hasDismissDemo = false;
+        for (const auto& h : a.hits) if (h.id == app::HIT_QUAKE_DISMISS) hasDismissDemo = true;
+        assert(!hasDismissDemo);
+
+        // Real urgent earthquake MUST render ON TOP of Help and register HIT_QUAKE_DISMISS!
+        quakes::Quake realQ;
+        realQ.id = "us_r11_real"; realQ.mag = 6.1; realQ.timeSec = t0 - 30.0;
+        realQ.lat = 6.6; realQ.lon = 79.8; realQ.depthKm = 18.0; realQ.place = "Off SW Sri Lanka";
+        a.quakeData.valid = true; a.quakeData.fetched = t0; a.quakeData.list = {realQ};
+        a.quakesChanged();
+        assert(g.begin());
+        a.render(g, 1280, 720);
+        g.end();
+        bool hasDismissReal = false;
+        for (const auto& h : a.hits) if (h.id == app::HIT_QUAKE_DISMISS) hasDismissReal = true;
+        assert(hasDismissReal);
+        a.releaseDeviceResources(g);
+        g.shutdown();
+        if (SUCCEEDED(coHr)) CoUninitialize();
+    }
+
+    // 12l. R12: wttr.in disambiguates Pacific date-line offsets (Apia, Samoa UTC+13 vs solar -11.45h)!
+    {
+        const std::string apiaJson = R"({
+            "current_condition": [{
+                "localObsDateTime": "2026-11-27 06:00 AM",
+                "observation_time": "05:00 PM",
+                "temp_C": "28", "FeelsLikeC": "31", "humidity": "80",
+                "pressure": "1011", "windspeedKmph": "14", "winddirDegree": "110",
+                "cloudcover": "35", "precipMM": "0.0", "weatherCode": "116"
+            }],
+            "weather": [
+                {"date": "2026-11-27", "hourly": [
+                    {"time": "0", "tempC": "27", "FeelsLikeC": "30", "humidity": "82", "cloudcover": "30", "windspeedKmph": "12", "uvIndex": "1", "precipMM": "0.0", "chanceofrain": "10", "weatherCode": "116"},
+                    {"time": "600", "tempC": "28", "FeelsLikeC": "31", "humidity": "80", "cloudcover": "35", "windspeedKmph": "14", "uvIndex": "4", "precipMM": "0.0", "chanceofrain": "15", "weatherCode": "116"},
+                    {"time": "1200", "tempC": "30", "FeelsLikeC": "34", "humidity": "75", "cloudcover": "40", "windspeedKmph": "18", "uvIndex": "9", "precipMM": "0.0", "chanceofrain": "20", "weatherCode": "116"},
+                    {"time": "1800", "tempC": "28", "FeelsLikeC": "32", "humidity": "80", "cloudcover": "45", "windspeedKmph": "15", "uvIndex": "1", "precipMM": "0.0", "chanceofrain": "20", "weatherCode": "116"}
+                ]},
+                {"date": "2026-11-28", "hourly": [
+                    {"time": "0", "tempC": "27", "FeelsLikeC": "30", "humidity": "82", "cloudcover": "30", "windspeedKmph": "12", "uvIndex": "1", "precipMM": "0.0", "chanceofrain": "10", "weatherCode": "116"},
+                    {"time": "1200", "tempC": "30", "FeelsLikeC": "34", "humidity": "74", "cloudcover": "35", "windspeedKmph": "17", "uvIndex": "9", "precipMM": "0.0", "chanceofrain": "15", "weatherCode": "116"}
+                ]}
+            ]
+        })";
+        const double expectedObsUtc = astro::daysFromCivil(2026, 11, 26) * 86400.0 + 17 * 3600.0;
+        // Case 1: authoritative place offset (+13h)
+        weather::Data d1; d1.hasUtcOffset = true; d1.utcOffset = 13 * 3600;
+        std::string err;
+        assert(weather::parseProvider(weather::PV_WTTR, apiaJson, -13.8333, -171.7667, d1, err));
+        assert(d1.utcOffset == 13 * 3600);
+        assert(std::fabs(d1.cur.time - expectedObsUtc) < 60.0);
+
+        // Case 2: NO pre-known offset, but current UTC fetch time (`fetched`) is 15m after 2026-11-26 17:00 UTC -> resolves +13h!
+        weather::Data d2; d2.fetched = expectedObsUtc + 900.0;
+        assert(weather::parseProvider(weather::PV_WTTR, apiaJson, -13.8333, -171.7667, d2, err));
+        assert(d2.utcOffset == 13 * 3600);
+        assert(std::fabs(d2.cur.time - expectedObsUtc) < 60.0);
+    }
+
+    // 12m. R13: WAQI checks time.iso & time.s and NEVER fabricates refNow on undated readings!
+    {
+        const double refNow = astro::daysFromCivil(2026, 11, 30) * 86400.0 + 15 * 3600.0;
+        weather::Data d; std::string err;
+        // Stale time.iso (no time.v) MUST be rejected!
+        const std::string staleIso = R"({"status":"ok","data":{"aqi":55,"city":{"geo":[51.51,-0.12]},"time":{"iso":"2020-05-01T12:00:00+00:00"}}})";
+        assert(!weather::parseAir(staleIso, d, err, 51.48, 0.0, refNow));
+
+        // Fresh time.iso (no time.v) MUST be accepted with exact observation timestamp!
+        const std::string freshIso = R"({"status":"ok","data":{"aqi":48,"city":{"geo":[51.51,-0.12]},"time":{"iso":"2026-11-30T14:00:00+00:00"}}})";
+        assert(weather::parseAir(freshIso, d, err, 51.48, 0.0, refNow));
+        assert(d.hasAir && std::fabs(d.aqi - 48.0) < 0.1 && std::fabs(d.airObsTime - (refNow - 3600.0)) < 1.0);
+        assert(weather::airFresh(d, refNow));
+
+        // Fresh time.s + time.tz (no v/iso) MUST be accepted accurately!
+        weather::Data ds;
+        const std::string freshS = R"({"status":"ok","data":{"aqi":52,"city":{"geo":[51.51,-0.12]},"time":{"s":"2026-11-30 16:00:00","tz":"+02:00"}}})";
+        assert(weather::parseAir(freshS, ds, err, 51.48, 0.0, refNow));
+        assert(ds.hasAir && std::fabs(ds.airObsTime - (refNow - 3600.0)) < 1.0);
+
+        // Undated WAQI with staleness check (nowOverride > 0) MUST be rejected!
+        weather::Data dUndated1;
+        const std::string undated = R"({"status":"ok","data":{"aqi":63,"city":{"geo":[51.51,-0.12]}}})";
+        assert(!weather::parseAir(undated, dUndated1, err, 51.48, 0.0, refNow));
+
+        // Undated WAQI without nowOverride keeps airObsTime == 0.0 (never stamped with refNow) -> airFresh == false!
+        weather::Data dUndated2;
+        assert(weather::parseAir(undated, dUndated2, err, 51.48, 0.0, 0.0));
+        assert(dUndated2.airObsTime == 0.0 && !weather::airFresh(dUndated2, refNow));
+    }
+
+    // 12n. Scoped Poller destructor safety: destroying quakes::Poller & spacewx::Poller mid-stalled-fetch causes ZERO UAF!
+    {
+        auto started = std::make_shared<std::atomic<int>>(0);
+        auto finished = std::make_shared<std::atomic<int>>(0);
+        {
+            quakes::Poller qp;
+            qp.pollIntervalSec = 60.0;
+            qp.start(
+                [started, finished](double, quakes::Data&, std::string& e) {
+                    started->fetch_add(1);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(420));
+                    e = "stalled-ok";
+                    finished->fetch_add(1);
+                    return false;
+                },
+                []() { return 1795600000.0; }
+            );
+            qp.configure(true);
+
+            spacewx::Poller sp;
+            sp.pollIntervalSec = 60.0;
+            sp.start(
+                [started, finished](double, spacewx::Data&, std::string& e) {
+                    started->fetch_add(1);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(420));
+                    e = "stalled-ok";
+                    finished->fetch_add(1);
+                    return false;
+                },
+                []() { return 1795600000.0; }
+            );
+            sp.configure(true);
+
+            for (int i = 0; i < 60 && started->load() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            assert(started->load() == 2);
+            // Both destructors run here while fetches still have ~350ms remaining (> finish(200) -> both detach safely!)
+        }
+        for (int i = 0; i < 160 && finished->load() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        assert(finished->load() == 2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30)); // let detached threads finish writing shared State cleanly
+    }
+
+    // 12o. Media Foundation resource WAV decoder cleanly rejects missing ID AND decodes embedded CC0 WEA earthquake alarm!
+    {
+        std::vector<uint8_t> wav;
+        assert(!ufoaudio::decodeResourceWav(999999, wav) && wav.empty());
+        if (FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_QUAKE_ALARM), RT_RCDATA) != nullptr) {
+            assert(ufoaudio::decodeResourceWav(IDR_QUAKE_ALARM, wav));
+            assert(wav.size() > 800000); // ~11.35s @ 44100 Hz 16-bit mono PCM (~1.0 MB)
+            assert(std::memcmp(wav.data(), "RIFF", 4) == 0 && std::memcmp(wav.data() + 8, "WAVE", 4) == 0);
+        }
+    }
+}
+
+static bool parseLiveGpsEnvFlag(const wchar_t* raw) {
+    if (!raw) return false;
+    std::wstring s(raw);
+    while (!s.empty() && (s.front() == L' ' || s.front() == L'\t')) s.erase(0, 1);
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'\t' || s.back() == L'\r' || s.back() == L'\n')) s.pop_back();
+    for (wchar_t& c : s) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+    return s == L"1" || s == L"true" || s == L"yes" || s == L"on";
+}
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    // Q14: Self-verify strict boolean parsing so "0"/"false" NEVER trigger live GPS in CI!
+    assert(!parseLiveGpsEnvFlag(nullptr));
+    assert(!parseLiveGpsEnvFlag(L""));
+    assert(!parseLiveGpsEnvFlag(L"0"));
+    assert(!parseLiveGpsEnvFlag(L"false"));
+    assert(!parseLiveGpsEnvFlag(L"FALSE"));
+    assert(!parseLiveGpsEnvFlag(L"no"));
+    assert(!parseLiveGpsEnvFlag(L"off"));
+    assert(parseLiveGpsEnvFlag(L"1"));
+    assert(parseLiveGpsEnvFlag(L"true"));
+    assert(parseLiveGpsEnvFlag(L"YES"));
+    assert(parseLiveGpsEnvFlag(L" on "));
+
+    bool runLiveGps = false;
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--live-gps") == 0) runLiveGps = true;
+    wchar_t envBuf[64]{};
+    const DWORD envLen = GetEnvironmentVariableW(L"MERIDIAN_LIVE_GPS_TEST", envBuf, 64);
+    if (envLen > 0 && envLen < 64 && parseLiveGpsEnvFlag(envBuf)) runLiveGps = true;
     testInstallerTransactions();
     testSpaceWx();
     testOrreryAndMeasurements();
@@ -1096,6 +3815,10 @@ int main() {
     testSettingsFocusAndDowngrade();
     testAudioFailureRecovery();
     testOfficialV3AuditFixes();
-    std::puts("ALL 8 AUDIT VERIFICATION GROUPS PASSED!");
+    testV305FeaturesAndHardening(runLiveGps);
+    testV3052QuartzHardening();
+    testV3052LodestarRedTeamFixes();
+    testV3053BeaconReviewFixes();
+    std::puts("ALL 12 AUDIT VERIFICATION GROUPS PASSED!");
     return 0;
 }

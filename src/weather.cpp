@@ -117,23 +117,73 @@ std::string airPath(double lat, double lon) {
 }
 
 // "2026-10-18T07:00" or "2026-10-18" (local time of the forecast location) -> unix
-static bool validIsoDateTime(int y, int m, int d, int hh, int mm, int ss) {
-    return y >= 1970 && y <= 2200 && m >= 1 && m <= 12 && d >= 1 && d <= 31 &&
-           hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 59;
+static bool parseProviderTime(const std::string& text, int defaultOffset, bool allowDateOnly,
+                              double& result, int* parsedOffset = nullptr) {
+    size_t pos = 0;
+    auto digits = [&](unsigned count, int& value) {
+        value = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            if (pos == text.size() || text[pos] < '0' || text[pos] > '9') return false;
+            value = value * 10 + text[pos++] - '0';
+        }
+        return true;
+    };
+    auto take = [&](char ch) {
+        if (pos == text.size() || text[pos] != ch) return false;
+        ++pos;
+        return true;
+    };
+    int y, m, d, h = 0, min = 0, sec = 0, off = defaultOffset;
+    double fraction = 0.0;
+    if (!digits(4, y) || !take('-') || !digits(2, m) || !take('-') || !digits(2, d) ||
+        y < 1970 || !util::validDate(y, m, d)) return false;
+    if (pos == text.size()) {
+        if (!allowDateOnly) return false;
+    } else {
+        if (!take('T') || !digits(2, h) || !take(':') || !digits(2, min) || !util::validTimeOfDay(h, min)) return false;
+        if (take(':')) {
+            if (!digits(2, sec) || sec >= 60) return false;
+            if (take('.')) {
+                const size_t start = pos;
+                double unit = 0.1;
+                while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9') {
+                    fraction += (text[pos++] - '0') * unit;
+                    unit *= 0.1;
+                }
+                if (start == pos) return false;
+            }
+        }
+        if (take('Z')) off = 0;
+        else if (pos < text.size()) {
+            const int sign = text[pos] == '-' ? -1 : 1;
+            if (!take('-') && !take('+')) return false;
+            int oh, om = 0;
+            if (!digits(2, oh) || oh > 23) return false;
+            if (pos < text.size()) {
+                take(':');
+                if (!digits(2, om) || om > 59) return false;
+            }
+            off = sign * (oh * 3600 + om * 60);
+        }
+    }
+    if (pos != text.size()) return false;
+    result = astro::daysFromCivil(y, m, d) * 86400.0 + h * 3600 + min * 60 + sec + fraction - off;
+    if (parsedOffset) *parsedOffset = off;
+    return true;
 }
 
 static bool parseLocalIso(const std::string& s, int utcOffset, double& out) {
-    int y = 0, m = 0, d = 0, hh = 0, mm = 0;
-    if (sscanf(s.c_str(), "%d-%d-%dT%d:%d", &y, &m, &d, &hh, &mm) < 3) return false;
-    if (!validIsoDateTime(y, m, d, hh, mm, 0)) return false;
-    out = astro::daysFromCivil(y, m, d) * 86400.0 + hh * 3600.0 + mm * 60.0 - utcOffset;
-    return true;
+    return parseProviderTime(s, utcOffset, true, out);
 }
 
 static const mj::Value* sect(const mj::Value& root, const char* k) { const mj::Value* v = root.get(k); return (v && v->type == mj::Value::Object) ? v : nullptr; }
 static double numAt(const mj::Value* arr, size_t i, double def = 0) {
     if (!arr || arr->type != mj::Value::Array || i >= arr->arr.size()) return def;
     return arr->arr[i].type == mj::Value::Number ? arr->arr[i].num : def;
+}
+static bool hasNumberAt(const mj::Value* values, size_t i) {
+    return values && values->type == mj::Value::Array && i < values->arr.size() &&
+           values->arr[i].type == mj::Value::Number && std::isfinite(values->arr[i].num);
 }
 static const mj::Value* arr(const mj::Value* o, const char* k) { if (!o) return nullptr; const mj::Value* v = o->get(k); return (v && v->type == mj::Value::Array) ? v : nullptr; }
 static double num(const mj::Value* o, const char* k, double def = 0) { if (!o) return def; const mj::Value* v = o->get(k); return v ? v->number(def) : def; }
@@ -152,15 +202,18 @@ bool parseForecast(const std::string& json, Data& out, std::string& err) {
     if (const mj::Value* e = root.get("error")) { if (e->type == mj::Value::Bool && e->b) { const mj::Value* r = root.get("reason"); err = r ? r->str : "service error"; return false; } }
     Data d;
     double uoVal = 0.0;
-    d.hasUtcOffset = reqNum(&root, "utc_offset_seconds", uoVal);
-    d.utcOffset = (int)std::lround(uoVal);
+    d.hasUtcOffset = reqNum(&root, "utc_offset_seconds", uoVal) && uoVal >= -43200.0 && uoVal <= 50400.0;
+    d.utcOffset = d.hasUtcOffset ? (int)std::lround(uoVal) : 0;
     if (const mj::Value* tz = root.get("timezone")) d.timezone = tz->str;
 
     if (const mj::Value* c = sect(root, "current")) {
         const mj::Value* t = c->get("time");
-        if (t && t->type == mj::Value::String) parseLocalIso(t->str, d.utcOffset, d.cur.time);
+        if (t && (t->type != mj::Value::String || !parseLocalIso(t->str, d.utcOffset, d.cur.time))) {
+            err = "invalid current forecast timestamp";
+            return false;
+        }
         double codeD = 0;
-        if (!reqNum(c, "temperature_2m", d.cur.temp) || !reqNum(c, "weather_code", codeD)) {
+        if (!reqNum(c, "temperature_2m", d.cur.temp) || !reqNum(c, "weather_code", codeD) || codeD < 0.0 || codeD > 9999.0) {
             err = "incomplete current conditions";
             return false;
         }
@@ -185,8 +238,10 @@ bool parseForecast(const std::string& json, Data& out, std::string& err) {
             for (size_t i = 0; i < times->arr.size(); ++i) {
                 Hour x;
                 if (times->arr[i].type != mj::Value::String || !parseLocalIso(times->arr[i].str, d.utcOffset, x.t)) continue;
+                if (!hasNumberAt(temp, i) || !hasNumberAt(wc, i)) continue;
                 x.temp = numAt(temp, i); x.feels = numAt(feels, i, x.temp); x.humidity = numAt(hum, i);
-                x.precipProb = numAt(pp, i); x.precip = numAt(pr, i); x.code = (int)numAt(wc, i);
+                x.precipProb = numAt(pp, i); x.precip = numAt(pr, i);
+                x.code = (int)std::lround(std::max(0.0, std::min(9999.0, numAt(wc, i))));
                 x.cloud = numAt(cc, i); x.wind = numAt(ws, i); x.uv = numAt(uv, i); x.isDay = numAt(isd, i, 1) > 0.5;
                 d.hourly.push_back(x);
             }
@@ -202,7 +257,8 @@ bool parseForecast(const std::string& json, Data& out, std::string& err) {
             for (size_t i = 0; i < times->arr.size(); ++i) {
                 Day x;
                 if (times->arr[i].type != mj::Value::String || !parseLocalIso(times->arr[i].str, d.utcOffset, x.t0)) continue;
-                x.code = (int)numAt(wc, i); x.tmax = numAt(tx, i); x.tmin = numAt(tn, i);
+                if (!hasNumberAt(tx, i) || !hasNumberAt(tn, i) || !hasNumberAt(wc, i)) continue;
+                x.code = (int)std::lround(std::max(0.0, std::min(9999.0, numAt(wc, i)))); x.tmax = numAt(tx, i); x.tmin = numAt(tn, i);
                 x.feelsMax = numAt(fx, i, x.tmax); x.feelsMin = numAt(fn, i, x.tmin);
                 x.uvMax = numAt(uv, i); x.precipSum = numAt(ps, i); x.precipProbMax = numAt(pp, i);
                 x.windMax = numAt(wm, i); x.gustMax = numAt(gm, i);
@@ -242,22 +298,6 @@ static double haversineKm(double lat1, double lon1, double lat2, double lon2) {
     return 6371.0 * 2.0 * std::atan2(std::sqrt(std::max(0.0, a)), std::sqrt(std::max(0.0, 1.0 - a)));
 }
 
-static double epaIndexToUsAqi(int idx) {
-    switch (idx) {
-        case 1: return 25.0; case 2: return 75.0; case 3: return 125.0;
-        case 4: return 175.0; case 5: return 250.0; case 6: return 350.0;
-        default: return 50.0;
-    }
-}
-
-static double owmIndexToUsAqi(int idx) {
-    switch (idx) {
-        case 1: return 25.0; case 2: return 65.0; case 3: return 115.0;
-        case 4: return 175.0; case 5: return 260.0;
-        default: return 50.0;
-    }
-}
-
 static AqiScale parseAqiScaleTag(const std::string& tag) {
     if (tag == "us") return AqiScale::Us;
     if (tag == "eu") return AqiScale::Eu;
@@ -287,14 +327,30 @@ bool parseAir(const std::string& json, Data& out, std::string& err, double lat, 
     };
 
     // 1. Normalized Meridian air cache snapshot (v2 carries explicit scale + observation time; v1 carried us_aqi only)
+    auto commitAir = [&](double aqi, AqiScale scale, double pm25, double pm10, double obsTs, const std::string& source) {
+        out.aqi = aqi;
+        out.aqiScale = scale;
+        out.pm25 = pm25 >= 0.0 ? pm25 : 0.0;
+        out.pm10 = pm10 >= 0.0 ? pm10 : 0.0;
+        out.airObsTime = obsTs;
+        out.airSource = source;
+        out.hasAir = true;
+        return true;
+    };
+    auto safeUtcOff = [&]() -> int {
+        double uoV = 0.0;
+        if (reqNum(&root, "utc_offset_seconds", uoV) && uoV >= -43200.0 && uoV <= 50400.0) return (int)std::lround(uoV);
+        return out.utcOffset;
+    };
+
     if (const mj::Value* mk = root.get("meridian_air")) {
         if (mk->type == mj::Value::Number && mk->num > 0.5) {
             double aq = 0.0;
             AqiScale sc = AqiScale::None;
             if (const mj::Value* sv = root.get("scale"); sv && sv->type == mj::Value::String) {
                 sc = parseAqiScaleTag(sv->str);
-                if (sc == AqiScale::None || !reqNum(&root, "aqi", aq)) { err = "invalid cached AQI"; return false; }
-            } else if (reqNum(&root, "us_aqi", aq)) {
+                if (sc == AqiScale::None || !reqNum(&root, "aqi", aq) || aq < 0.0) { err = "invalid cached AQI"; return false; }
+            } else if (reqNum(&root, "us_aqi", aq) && aq >= 0.0) {
                 sc = AqiScale::Us;
             } else {
                 err = "no cached AQI"; return false;
@@ -302,19 +358,17 @@ bool parseAir(const std::string& json, Data& out, std::string& err, double lat, 
             double obsTs = 0.0;
             if (reqNum(&root, "obs_time", obsTs) && obsTs > 0.0) {
                 if (!obsAgeOk(obsTs)) { err = "cached air observation too old"; return false; }
-                out.airObsTime = obsTs;
             } else {
-                out.airObsTime = 0.0;
+                obsTs = 0.0;
             }
-            out.aqi = aq;
-            out.aqiScale = sc;
-            out.pm25 = num(&root, "pm2_5", 0.0);
-            out.pm10 = num(&root, "pm10", 0.0);
+            std::string airSrc = out.airSource.empty() ? "Open-Meteo" : out.airSource;
             if (const mj::Value* src = root.get("source"); src && src->type == mj::Value::String && !src->str.empty())
-                out.airSource = src->str;
-            else if (out.airSource.empty()) out.airSource = "Open-Meteo";
-            out.hasAir = true;
-            return true;
+                airSrc = src->str;
+            if (sc == AqiScale::Us && (airSrc == "WeatherAPI.com" || airSrc == "OpenWeatherMap")) {
+                err = "cached provider category has no quantitative AQI";
+                return false;
+            }
+            return commitAir(aq, sc, num(&root, "pm2_5", 0.0), num(&root, "pm10", 0.0), obsTs, airSrc);
         }
     }
 
@@ -325,42 +379,30 @@ bool parseAir(const std::string& json, Data& out, std::string& err, double lat, 
             if (reqNum(cur, "last_updated_epoch", obsTs) && obsTs > 0.0 && !obsAgeOk(obsTs)) {
                 err = "WeatherAPI air reading too old"; return false;
             }
-            double p25 = 0.0, epa = 0.0;
-            const bool hasP25 = reqNum(aqObj, "pm2_5", p25);
-            out.pm25 = hasP25 ? p25 : 0.0;
-            out.pm10 = num(aqObj, "pm10", 0.0);
-            if (hasP25) { out.aqi = pm25ToUsAqi(p25); out.aqiScale = AqiScale::Pm25Est; }
-            else if (reqNum(aqObj, "us-epa-index", epa)) { out.aqi = epaIndexToUsAqi((int)std::lround(epa)); out.aqiScale = AqiScale::Us; }
-            else { err = "no WeatherAPI AQI"; return false; }
-            out.airObsTime = obsTs > 0.0 ? obsTs : refNow;
-            out.airSource = "WeatherAPI.com";
-            out.hasAir = true;
-            return true;
+            double p25 = 0.0;
+            if (!reqNum(aqObj, "pm2_5", p25) || p25 < 0.0) { err = "no quantitative WeatherAPI AQI"; return false; }
+            return commitAir(pm25ToUsAqi(p25), AqiScale::Pm25Est, p25, num(aqObj, "pm10", 0.0), obsTs > 0.0 ? obsTs : refNow, "WeatherAPI.com");
         }
     }
 
     // 3. Open-Meteo Air Quality ("current" and/or "hourly" fallback)
     if (const mj::Value* c = sect(root, "current")) {
-        const int uo = (int)num(&root, "utc_offset_seconds", out.utcOffset);
+        const int uo = safeUtcOff();
         double obsTs = 0.0;
-        if (const mj::Value* ct = c->get("time"); ct && ct->type == mj::Value::String) {
-            parseLocalIso(ct->str, uo, obsTs);
-        }
-        if (obsTs <= 0.0 || obsAgeOk(obsTs)) {
-            double aq = 0.0;
-            const bool hasPm25 = reqNum(c, "pm2_5", out.pm25);
-            out.pm10 = num(c, "pm10");
-            if (reqNum(c, "us_aqi", aq)) {
-                out.aqi = aq; out.aqiScale = AqiScale::Us; out.airObsTime = obsTs > 0.0 ? obsTs : refNow;
-                out.airSource = "Open-Meteo"; out.hasAir = true; return true;
+        const mj::Value* ct = c->get("time");
+        const bool timeOk = !ct || (ct->type == mj::Value::String && parseLocalIso(ct->str, uo, obsTs));
+        if (timeOk && (obsTs <= 0.0 || obsAgeOk(obsTs))) {
+            double aq = 0.0, p25 = 0.0;
+            const bool hasPm25 = reqNum(c, "pm2_5", p25) && p25 >= 0.0;
+            const double p10 = num(c, "pm10", 0.0);
+            if (reqNum(c, "us_aqi", aq) && aq >= 0.0) {
+                return commitAir(aq, AqiScale::Us, hasPm25 ? p25 : 0.0, p10, obsTs > 0.0 ? obsTs : refNow, "Open-Meteo");
             }
-            if (reqNum(c, "european_aqi", aq)) {
-                out.aqi = aq; out.aqiScale = AqiScale::Eu; out.airObsTime = obsTs > 0.0 ? obsTs : refNow;
-                out.airSource = "Open-Meteo"; out.hasAir = true; return true;
+            if (reqNum(c, "european_aqi", aq) && aq >= 0.0) {
+                return commitAir(aq, AqiScale::Eu, hasPm25 ? p25 : 0.0, p10, obsTs > 0.0 ? obsTs : refNow, "Open-Meteo");
             }
             if (hasPm25) {
-                out.aqi = pm25ToUsAqi(out.pm25); out.aqiScale = AqiScale::Pm25Est; out.airObsTime = obsTs > 0.0 ? obsTs : refNow;
-                out.airSource = "Open-Meteo"; out.hasAir = true; return true;
+                return commitAir(pm25ToUsAqi(p25), AqiScale::Pm25Est, p25, p10, obsTs > 0.0 ? obsTs : refNow, "Open-Meteo");
             }
         }
     }
@@ -370,7 +412,7 @@ bool parseAir(const std::string& json, Data& out, std::string& err, double lat, 
         const mj::Value* ea = arr(h, "european_aqi");
         const mj::Value* p2 = arr(h, "pm2_5");
         if (times && (ua || ea || p2)) {
-            const int uo = (int)num(&root, "utc_offset_seconds", out.utcOffset);
+            const int uo = safeUtcOff();
             double bestDist = 1e18, bestAqi = -1.0, bestPm25 = 0.0, bestTs = 0.0;
             AqiScale bestScale = AqiScale::None;
             for (size_t i = 0; i < times->arr.size(); ++i) {
@@ -378,25 +420,23 @@ bool parseAir(const std::string& json, Data& out, std::string& err, double lat, 
                 if (times->arr[i].type != mj::Value::String || !parseLocalIso(times->arr[i].str, uo, ts)) continue;
                 const double dist = std::fabs(ts - refNow);
                 if (refNow > 0.0 && dist > kMaxObsAgeSec) continue;    // reject stale historical samples (e.g., 2020 in 2026)
-                if (ua && i < ua->arr.size() && ua->arr[i].type == mj::Value::Number && std::isfinite(ua->arr[i].num)) {
+                const double pm25v = (p2 && i < p2->arr.size() && p2->arr[i].type == mj::Value::Number && std::isfinite(p2->arr[i].num) && p2->arr[i].num >= 0.0) ? p2->arr[i].num : 0.0;
+                if (ua && i < ua->arr.size() && ua->arr[i].type == mj::Value::Number && std::isfinite(ua->arr[i].num) && ua->arr[i].num >= 0.0) {
                     if (dist < bestDist) {
-                        bestDist = dist; bestAqi = ua->arr[i].num; bestScale = AqiScale::Us; bestTs = ts;
-                        bestPm25 = (p2 && i < p2->arr.size() && p2->arr[i].type == mj::Value::Number) ? p2->arr[i].num : 0.0;
+                        bestDist = dist; bestAqi = ua->arr[i].num; bestScale = AqiScale::Us; bestTs = ts; bestPm25 = pm25v;
                     }
-                } else if (ea && i < ea->arr.size() && ea->arr[i].type == mj::Value::Number && std::isfinite(ea->arr[i].num)) {
+                } else if (ea && i < ea->arr.size() && ea->arr[i].type == mj::Value::Number && std::isfinite(ea->arr[i].num) && ea->arr[i].num >= 0.0) {
                     if (dist < bestDist) {
-                        bestDist = dist; bestAqi = ea->arr[i].num; bestScale = AqiScale::Eu; bestTs = ts;
-                        bestPm25 = (p2 && i < p2->arr.size() && p2->arr[i].type == mj::Value::Number) ? p2->arr[i].num : 0.0;
+                        bestDist = dist; bestAqi = ea->arr[i].num; bestScale = AqiScale::Eu; bestTs = ts; bestPm25 = pm25v;
                     }
-                } else if (p2 && i < p2->arr.size() && p2->arr[i].type == mj::Value::Number && std::isfinite(p2->arr[i].num)) {
+                } else if (p2 && i < p2->arr.size() && p2->arr[i].type == mj::Value::Number && std::isfinite(p2->arr[i].num) && p2->arr[i].num >= 0.0) {
                     if (dist < bestDist) {
                         bestDist = dist; bestPm25 = p2->arr[i].num; bestAqi = pm25ToUsAqi(bestPm25); bestScale = AqiScale::Pm25Est; bestTs = ts;
                     }
                 }
             }
             if (bestAqi >= 0.0 && bestScale != AqiScale::None) {
-                out.aqi = bestAqi; out.aqiScale = bestScale; out.pm25 = bestPm25; out.airObsTime = bestTs;
-                out.airSource = "Open-Meteo"; out.hasAir = true; return true;
+                return commitAir(bestAqi, bestScale, bestPm25, 0.0, bestTs, "Open-Meteo");
             }
             err = "no fresh Open-Meteo air quality sample";
             return false;
@@ -411,33 +451,29 @@ bool parseAir(const std::string& json, Data& out, std::string& err, double lat, 
             err = "OpenWeatherMap air reading too old"; return false;
         }
         const mj::Value* comp = sect(it, "components");
-        const mj::Value* mn = sect(it, "main");
-        double p25 = 0.0, owmIdx = 0.0;
-        const bool hasP25 = comp && reqNum(comp, "pm2_5", p25);
-        if (hasP25 || (mn && reqNum(mn, "aqi", owmIdx))) {
-            out.pm25 = hasP25 ? p25 : 0.0;
-            out.pm10 = comp ? num(comp, "pm10", 0.0) : 0.0;
-            out.aqi = hasP25 ? pm25ToUsAqi(p25) : owmIndexToUsAqi((int)std::lround(owmIdx));
-            out.aqiScale = hasP25 ? AqiScale::Pm25Est : AqiScale::Us;
-            out.airObsTime = obsTs > 0.0 ? obsTs : refNow;
-            out.airSource = "OpenWeatherMap";
-            out.hasAir = true;
-            return true;
+        double p25 = 0.0;
+        if (comp && reqNum(comp, "pm2_5", p25) && p25 >= 0.0) {
+            return commitAir(pm25ToUsAqi(p25), AqiScale::Pm25Est, p25, num(comp, "pm10", 0.0), obsTs > 0.0 ? obsTs : refNow, "OpenWeatherMap");
         }
     }
 
     // 5. WAQI / AQICN Geo Feed ("status": "ok", "data": { "aqi": ..., "city": { "geo": [lat, lon] } })
     if (const mj::Value* stv = root.get("status"); stv && stv->type == mj::Value::String && stv->str == "ok") {
         if (const mj::Value* dat = sect(root, "data")) {
-            // Guard against WAQI demo returning a distant station (e.g. Shanghai) for another region
-            if (lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0) {
+            // Guard against WAQI demo returning a distant station (e.g. Shanghai) or out-of-range coordinates
+            if (std::isfinite(lat) && std::isfinite(lon) && lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0) {
                 const mj::Value* city = sect(*dat, "city");
                 const mj::Value* geo = arr(city, "geo");
                 if (!geo || geo->arr.size() < 2 || geo->arr[0].type != mj::Value::Number || geo->arr[1].type != mj::Value::Number) {
                     err = "WAQI station missing coordinates";
                     return false;
                 }
-                const double distKm = haversineKm(lat, lon, geo->arr[0].num, geo->arr[1].num);
+                const double gLat = geo->arr[0].num, gLon = geo->arr[1].num;
+                if (!std::isfinite(gLat) || !std::isfinite(gLon) || std::fabs(gLat) > 90.0 || std::fabs(gLon) > 180.0) {
+                    err = "WAQI station invalid coordinates";
+                    return false;
+                }
+                const double distKm = haversineKm(lat, lon, gLat, gLon);
                 if (distKm > 500.0) {
                     err = fmt("WAQI station too far (%.0f km)", distKm);
                     return false;
@@ -445,22 +481,35 @@ bool parseAir(const std::string& json, Data& out, std::string& err, double lat, 
             }
             double obsTs = 0.0;
             if (const mj::Value* tm = sect(*dat, "time")) {
-                if (reqNum(tm, "v", obsTs) && obsTs > 0.0 && !obsAgeOk(obsTs)) {
-                    err = "WAQI reading too old"; return false;
+                if (reqNum(tm, "v", obsTs) && obsTs > 0.0) {
+                    if (!obsAgeOk(obsTs)) { err = "WAQI reading too old"; return false; }
+                } else if (const mj::Value* iso = tm->get("iso"); iso && iso->type == mj::Value::String && !iso->str.empty()) {
+                    if (!parseProviderTime(iso->str, 0, false, obsTs) || obsTs <= 0.0) { err = "WAQI invalid time.iso"; return false; }
+                    if (!obsAgeOk(obsTs)) { err = "WAQI reading too old"; return false; }
+                } else if (const mj::Value* sv = tm->get("s"); sv && sv->type == mj::Value::String && !sv->str.empty()) {
+                    std::string norm = sv->str;
+                    if (norm.size() >= 11 && norm[10] == ' ') norm[10] = 'T';
+                    if (const mj::Value* tzv = tm->get("tz"); tzv && tzv->type == mj::Value::String && !tzv->str.empty()) norm += tzv->str;
+                    if (!parseProviderTime(norm, out.utcOffset, false, obsTs) || obsTs <= 0.0) { err = "WAQI invalid time.s"; return false; }
+                    if (!obsAgeOk(obsTs)) { err = "WAQI reading too old"; return false; }
+                } else {
+                    err = "WAQI missing valid observation time";
+                    return false;
                 }
+            } else if (nowOverride > 0.0) {
+                // R13: Never stamp refNow onto an undated WAQI reading during staleness-enforced parsing.
+                err = "WAQI missing observation time";
+                return false;
             }
             double aq = 0.0;
             if (!reqNum(dat, "aqi", aq) || aq < 0.0) { err = "no WAQI AQI value"; return false; }
-            out.aqi = aq;
-            out.aqiScale = AqiScale::Us;
-            out.airObsTime = obsTs > 0.0 ? obsTs : refNow;
+            double p25 = 0.0, p10 = 0.0;
             if (const mj::Value* iaqi = sect(*dat, "iaqi")) {
-                if (const mj::Value* p25 = sect(*iaqi, "pm25")) out.pm25 = num(p25, "v", 0.0);
-                if (const mj::Value* p10 = sect(*iaqi, "pm10")) out.pm10 = num(p10, "v", 0.0);
+                if (const mj::Value* v25 = sect(*iaqi, "pm25")) p25 = num(v25, "v", 0.0);
+                if (const mj::Value* v10 = sect(*iaqi, "pm10")) p10 = num(v10, "v", 0.0);
             }
-            out.airSource = "WAQI";
-            out.hasAir = true;
-            return true;
+            // Preserve true obsTs (0.0 if undated) so undated readings are never falsely stamped as fresh.
+            return commitAir(aq, AqiScale::Us, p25, p10, obsTs, "WAQI");
         }
     }
 
@@ -497,17 +546,23 @@ std::string formatAirCache(double lat, double lon, double fetched, const std::st
 bool parseAirCache(const std::string& raw, double lat, double lon, double now, double maxAgeSec, Data& out, std::string& err) {
     const size_t nl = raw.find('\n');
     if (nl == std::string::npos) { err = "air cache missing header"; return false; }
+    const std::string hdr = raw.substr(0, nl);
     double la = 0, lo = 0, ts = 0;
-    if (sscanf(raw.c_str(), "%lf,%lf %lf", &la, &lo, &ts) != 3) { err = "air cache bad header"; return false; }
-    if (std::fabs(la - lat) > 0.01 || std::fabs(lo - lon) > 0.01) { err = "air cache place mismatch"; return false; }
-    if (maxAgeSec > 0 && (ts <= 0 || std::fabs(now - ts) > maxAgeSec)) { err = "air cache stale"; return false; }
-    if (!parseAir(raw.substr(nl + 1), out, err, lat, lon, now)) return false;
-    if (maxAgeSec > 0 && out.airObsTime > 0.0 && now > 0.0 && std::fabs(now - out.airObsTime) > maxAgeSec) {
-        out.hasAir = false;
-        out.aqiScale = AqiScale::None;
+    if (sscanf(hdr.c_str(), "%lf,%lf %lf", &la, &lo, &ts) != 3) { err = "air cache bad header"; return false; }
+    if (!std::isfinite(la) || !std::isfinite(lo) || !std::isfinite(ts) || std::fabs(la) > 90.0 || std::fabs(lo) > 180.0) {
+        err = "air cache invalid header";
+        return false;
+    }
+    if (!(std::fabs(la - lat) <= 0.01) || !(std::fabs(lo - lon) <= 0.01)) { err = "air cache place mismatch"; return false; }
+    if (maxAgeSec > 0 && !(ts > 0.0 && std::fabs(now - ts) <= maxAgeSec)) { err = "air cache stale"; return false; }
+    Data tmp; tmp.utcOffset = out.utcOffset; tmp.airSource = out.airSource;
+    if (!parseAir(raw.substr(nl + 1), tmp, err, lat, lon, now)) return false;
+    if (maxAgeSec > 0 && tmp.airObsTime > 0.0 && now > 0.0 && !(std::fabs(now - tmp.airObsTime) <= maxAgeSec)) {
         err = "cached air observation stale";
         return false;
     }
+    out.aqi = tmp.aqi; out.aqiScale = tmp.aqiScale; out.pm25 = tmp.pm25; out.pm10 = tmp.pm10;
+    out.airObsTime = tmp.airObsTime; out.airSource = tmp.airSource; out.hasAir = true;
     return true;
 }
 
@@ -519,7 +574,12 @@ static bool isWet(const Hour& h) { return h.precipProb >= 50.0 || h.precip >= 0.
 std::string summarize(const Data& d, double now, int tzOff, bool h24, bool useF, int (*tzAt)(double)) {
     if (!d.valid) return "";
     auto clock = [&](double t) { return util::fmtClock(t, tzAt ? tzAt(t) : tzOff, h24); };
-    auto temp = [&](double c) { return fmt("%d\xC2\xB0", (int)std::lround(toUnit(c, useF))); };
+    auto temp = [&](double c) {
+        double u = toUnit(c, useF);
+        if (!std::isfinite(u)) u = 0.0;
+        u = std::max(-999.0, std::min(999.0, u));
+        return fmt("%d\xC2\xB0", (int)std::lround(u));
+    };
     std::vector<const Hour*> win;
     for (const auto& h : d.hourly) if (h.t >= now - 1800.0 && h.t <= now + 15 * 3600.0) win.push_back(&h);
     if (win.empty()) return "";
@@ -600,23 +660,7 @@ bool providerNeedsKey(int id) {
 
 // Parse ISO-8601 timestamp with Z or +/-HH:MM offset into unix UTC seconds (and optional local UTC offset seconds).
 static bool parseIso8601(const std::string& s, double& out, int* tzOut = nullptr) {
-    int y = 0, m = 0, d = 0, hh = 0, mm = 0, ss = 0;
-    if (sscanf(s.c_str(), "%d-%d-%dT%d:%d:%d", &y, &m, &d, &hh, &mm, &ss) < 5) return false;
-    if (!validIsoDateTime(y, m, d, hh, mm, ss)) return false;
-    int tzSec = 0;
-    const size_t tpos = s.find('T');
-    if (tpos != std::string::npos) {
-        size_t p = s.find_first_of("+-Z", tpos + 1);
-        if (p != std::string::npos && (s[p] == '+' || s[p] == '-')) {
-            int oh = 0, om = 0;
-            const int sg = (s[p] == '-') ? -1 : 1;
-            if (sscanf(s.c_str() + p + 1, "%2d:%2d", &oh, &om) == 2 || sscanf(s.c_str() + p + 1, "%2d%2d", &oh, &om) >= 1)
-                tzSec = sg * (oh * 3600 + om * 60);
-        }
-    }
-    out = astro::daysFromCivil(y, m, d) * 86400.0 + hh * 3600.0 + mm * 60.0 + ss - tzSec;
-    if (tzOut) *tzOut = tzSec;
-    return true;
+    return parseProviderTime(s, 0, false, out, tzOut);
 }
 
 static double compassDeg(const std::string& dir) {
@@ -627,11 +671,7 @@ static double compassDeg(const std::string& dir) {
 }
 
 static bool parseUtcIso(const std::string& s, double& out) {
-    int y = 0, m = 0, d = 0, hh = 0, mm = 0, ss = 0;
-    if (sscanf(s.c_str(), "%d-%d-%dT%d:%d:%d", &y, &m, &d, &hh, &mm, &ss) < 5) return false;
-    if (!validIsoDateTime(y, m, d, hh, mm, ss)) return false;
-    out = astro::daysFromCivil(y, m, d) * 86400.0 + hh * 3600.0 + mm * 60.0 + ss;
-    return true;
+    return parseProviderTime(s, 0, false, out);
 }
 static std::string strAt(const mj::Value* o, const char* k) { if (!o) return ""; const mj::Value* v = o->get(k); return (v && v->type == mj::Value::String) ? v->str : ""; }
 // number that may be stored as a JSON number or as a string ("27")
@@ -639,10 +679,11 @@ static double numS(const mj::Value* o, const char* k, double def = 0) {
     if (!o) return def;
     const mj::Value* v = o->get(k);
     if (!v) return def;
-    if (v->type == mj::Value::Number) return v->num;
-    if (v->type == mj::Value::String) { char* e = nullptr; double x = strtod(v->str.c_str(), &e); return e != v->str.c_str() ? x : def; }
+    if (v->type == mj::Value::Number) return std::isfinite(v->num) ? v->num : def;
+    if (v->type == mj::Value::String) { char* e = nullptr; double x = strtod(v->str.c_str(), &e); return (e != v->str.c_str() && std::isfinite(x)) ? x : def; }
     return def;
 }
+static bool validUnixEpoch(double t) { return std::isfinite(t) && t > 0.0 && t <= 7.26e9; } // 1970..2200
 
 static bool wetCode(int c);
 static double severity(int c) {
@@ -659,6 +700,10 @@ static double severity(int c) {
     return 0;
 }
 static double apparentC(double t, double rh, double windKmh) {         // Australian Bureau of Meteorology apparent temperature
+    if (!std::isfinite(t)) return 0.0;
+    t = std::max(-90.0, std::min(70.0, t));
+    rh = std::isfinite(rh) ? std::max(0.0, std::min(100.0, rh)) : 0.0;
+    windKmh = std::isfinite(windKmh) ? std::max(0.0, std::min(400.0, windKmh)) : 0.0;
     double e = rh / 100.0 * 6.105 * std::exp(17.27 * t / (237.7 + t));
     return t + 0.33 * e - 0.70 * (windKmh / 3.6) - 4.0;
 }
@@ -668,10 +713,13 @@ static bool sunUp(double t, double lat, double lon) { astro::Geo g; g.lat = lat;
 static void resampleHourly(const std::vector<Hour>& in, std::vector<Hour>& out, int utcOffset, double lat, double lon) {
     out.clear();
     if (in.size() < 2) { out = in; return; }
+    if (!validUnixEpoch(in.front().t) || !validUnixEpoch(in.back().t) || in.back().t < in.front().t) return;
     double t0 = std::ceil((in.front().t + utcOffset) / 3600.0) * 3600.0 - utcOffset;   // local hour boundaries (matters for :30 zones)
-    const double tEnd = std::min(in.back().t + 1.0, t0 + 336 * 3600.0);                // cap at 14 days so corrupt timestamps can never hang/OOM
+    const double tEnd = std::min(in.back().t + 1.0, t0 + 336.0 * 3600.0);              // cap at 14 days so corrupt timestamps can never hang/OOM
     size_t j = 0;
-    for (double t = t0; t <= tEnd; t += 3600.0) {
+    for (int step = 0; step <= 336; ++step) {
+        const double t = t0 + step * 3600.0;
+        if (t > tEnd) break;
         while (j + 2 < in.size() && in[j + 1].t <= t) ++j;
         const Hour &a = in[j], &b = in[j + 1];
         double f = b.t > a.t ? std::min(1.0, std::max(0.0, (t - a.t) / (b.t - a.t))) : 0.0;
@@ -854,29 +902,73 @@ static bool parseWttr(const std::string& json, double lat, double lon, Data& out
     {
         int y, m, d, h1, m1; char ap[4] = {0}; int h2, m2; char ap2[4] = {0};
         std::string lo = strAt(&c0, "localObsDateTime"), ob = strAt(&c0, "observation_time");
-        if (sscanf(lo.c_str(), "%d-%d-%d %d:%d %3s", &y, &m, &d, &h1, &m1, ap) == 6 && sscanf(ob.c_str(), "%d:%d %3s", &h2, &m2, ap2) == 3) {
+        if (sscanf(lo.c_str(), "%d-%d-%d %d:%d %3s", &y, &m, &d, &h1, &m1, ap) == 6 &&
+            sscanf(ob.c_str(), "%d:%d %3s", &h2, &m2, ap2) == 3 &&
+            util::validDate(y, m, d) && h1 >= 1 && h1 <= 12 && m1 >= 0 && m1 <= 59 &&
+            h2 >= 1 && h2 <= 12 && m2 >= 0 && m2 <= 59) {
             auto to24 = [](int h, const char* ap) { h %= 12; if (ap[0] == 'P' || ap[0] == 'p') h += 12; return h; };
             int a = to24(h1, ap) * 60 + m1, b = to24(h2, ap2) * 60 + m2;
             int diff = ((a - b) % 1440 + 1440) % 1440;
-            // Disambiguate UTC-10/-11 vs UTC+13/+14 using longitude solar offset (lon * 4 min)
-            const double solarMin = lon * 4.0;
-            if (std::fabs((diff - 1440) - solarMin) < std::fabs(diff - solarMin)) diff -= 1440;
-            off = (int)(std::lround(diff / 15.0) * 15 * 60);
+            // R12: Evaluate both valid civil UTC offset candidates (UTC-12..UTC+14):
+            // candPos = diff (in [0, +840] min), candNeg = diff - 1440 (in [-720, 0) min).
+            const int candPos = diff;
+            const int candNeg = diff - 1440;
+            const bool posOk = (candPos >= 0 && candPos <= 840);
+            const bool negOk = (candNeg >= -720 && candNeg < 0);
+            int chosenMin = candPos;
+            if (posOk && !negOk) {
+                chosenMin = candPos;
+            } else if (!posOk && negOk) {
+                chosenMin = candNeg;
+            } else if (posOk && negOk) {
+                // Date-line band (e.g. Samoa UTC+13 vs UTC-11, Kiribati UTC+14 vs Hawaii UTC-10):
+                // 1) Prefer caller's authoritative place offset if provided (`out.hasUtcOffset`).
+                // 2) Else check which candidate puts `localObsDateTime - offset` within 12h of current UTC time (`out.fetched` or wall clock).
+                // 3) Else fall back to longitude solar offset (`lon * 4` min).
+                bool resolved = false;
+                if (out.hasUtcOffset) {
+                    const double knownMin = out.utcOffset / 60.0;
+                    chosenMin = (std::fabs(candNeg - knownMin) < std::fabs(candPos - knownMin)) ? candNeg : candPos;
+                    resolved = true;
+                }
+                if (!resolved) {
+                    const double refNow = out.fetched > 0.0 ? out.fetched : (double)time(nullptr);
+                    if (refNow > 0.0) {
+                        const double localEpoch = astro::daysFromCivil(y, m, d) * 86400.0 + a * 60.0;
+                        const double errPos = std::fabs(refNow - (localEpoch - candPos * 60.0));
+                        const double errNeg = std::fabs(refNow - (localEpoch - candNeg * 60.0));
+                        const bool posNear = errPos <= 12.0 * 3600.0;
+                        const bool negNear = errNeg <= 12.0 * 3600.0;
+                        if (posNear != negNear) {
+                            chosenMin = posNear ? candPos : candNeg;
+                            resolved = true;
+                        }
+                    }
+                }
+                if (!resolved) {
+                    const double solarMin = lon * 4.0;
+                    chosenMin = (std::fabs(candNeg - solarMin) < std::fabs(candPos - solarMin)) ? candNeg : candPos;
+                }
+            } else {
+                const double solarMin = lon * 4.0;
+                chosenMin = (std::fabs(candNeg - solarMin) < std::fabs(candPos - solarMin)) ? candNeg : candPos;
+            }
+            off = (int)(std::lround(chosenMin / 15.0) * 15 * 60);
             parsedOff = true;
         }
     }
     std::vector<Hour> raw;
     for (const mj::Value& day : wk->arr) {
-        std::string ds = strAt(&day, "date"); int y, m, d;
-        if (sscanf(ds.c_str(), "%d-%d-%d", &y, &m, &d) != 3) continue;
+        std::string ds = strAt(&day, "date"); int y = 0, m = 0, d = 0;
+        if (sscanf(ds.c_str(), "%d-%d-%d", &y, &m, &d) != 3 || !util::validDate(y, m, d)) continue;
         const mj::Value* hr = arr(&day, "hourly"); if (!hr) continue;
         for (const mj::Value& h : hr->arr) {
-            int tm = (int)numS(&h, "time"); Hour x;
+            int tm = (int)std::lround(std::max(0.0, std::min(2400.0, numS(&h, "time")))); Hour x;
             x.t = astro::daysFromCivil(y, m, d) * 86400.0 + (tm / 100) * 3600.0 + (tm % 100) * 60.0 - off;
             x.temp = numS(&h, "tempC"); x.feels = numS(&h, "FeelsLikeC", x.temp); x.humidity = numS(&h, "humidity");
             x.cloud = numS(&h, "cloudcover"); x.wind = numS(&h, "windspeedKmph"); x.uv = numS(&h, "uvIndex");
             x.precip = numS(&h, "precipMM") / 3.0; x.precipProb = numS(&h, "chanceofrain");
-            x.code = wwoToWmo((int)numS(&h, "weatherCode", 119)); x.isDay = sunUp(x.t, lat, lon);
+            x.code = wwoToWmo((int)std::lround(std::max(0.0, std::min(9999.0, numS(&h, "weatherCode", 119))))); x.isDay = sunUp(x.t, lat, lon);
             raw.push_back(x);
         }
     }
@@ -902,12 +994,13 @@ static bool parseWttr(const std::string& json, double lat, double lon, Data& out
     cur.windDir = numS(&c0, "winddirDegree");
     cur.hasCloud = reqNumS(&c0, "cloudcover", cur.cloud);
     cur.precip = numS(&c0, "precipMM");
-    cur.code = wwoToWmo((int)std::lround(wCode));
+    cur.code = wwoToWmo((int)std::lround(std::max(0.0, std::min(9999.0, wCode))));
     cur.gust = 0.0; cur.hasGust = false;
     {   // observation time (UTC) -> unix, using the first day's date shifted by the offset
-        int y, m, d, h1, m1; char ap[4] = {0};
+        int y = 0, m = 0, d = 0, h1 = 0, m1 = 0; char ap[4] = {0};
         std::string lo = strAt(&c0, "localObsDateTime");
-        if (sscanf(lo.c_str(), "%d-%d-%d %d:%d %3s", &y, &m, &d, &h1, &m1, ap) == 6) {
+        if (sscanf(lo.c_str(), "%d-%d-%d %d:%d %3s", &y, &m, &d, &h1, &m1, ap) == 6 &&
+            util::validDate(y, m, d) && h1 >= 1 && h1 <= 12 && m1 >= 0 && m1 <= 59) {
             h1 %= 12; if (ap[0] == 'P' || ap[0] == 'p') h1 += 12;
             cur.time = astro::daysFromCivil(y, m, d) * 86400.0 + h1 * 3600.0 + m1 * 60.0 - off;
         } else cur.time = raw.front().t;
@@ -957,21 +1050,33 @@ static bool parse7Timer(const std::string& json, double lat, double lon, Data& o
     if (!mj::parse(json, root, err)) return false;
     const mj::Value* ds = arr(&root, "dataseries");
     std::string init = strAt(&root, "init");
-    int y, m, d, hh;
-    if (!ds || ds->arr.empty() || init.size() < 10 || sscanf(init.c_str(), "%4d%2d%2d%2d", &y, &m, &d, &hh) != 4) { err = "no forecast in response"; return false; }
+    int y = 0, m = 0, d = 0, hh = 0;
+    if (!ds || ds->arr.empty() || init.size() < 10 || sscanf(init.c_str(), "%4d%2d%2d%2d", &y, &m, &d, &hh) != 4 ||
+        !util::validDate(y, m, d) || !util::validTimeOfDay(hh, 0, 0)) { err = "no forecast in response"; return false; }
     const double t0 = astro::daysFromCivil(y, m, d) * 86400.0 + hh * 3600.0;
     static const double cloudPct[] = {0, 3, 12, 25, 37, 50, 62, 75, 87, 97};
     static const double windMs[] = {0, 0.15, 1.9, 5.7, 9.4, 14.0, 20.9, 28.6, 35.0};
     static const double rainMm[] = {0, 0.1, 0.6, 2.5, 7, 13, 23, 40, 62, 80};
     std::vector<Hour> raw;
     for (const mj::Value& e : ds->arr) {
-        Hour h; h.t = t0 + numS(&e, "timepoint") * 3600.0;
-        h.temp = numS(&e, "temp2m");
-        h.humidity = numS(&e, "rh2m");
-        if (const mj::Value* rv = e.get("rh2m")) if (rv->type == mj::Value::String) h.humidity = atof(rv->str.c_str());
-        int cc = (int)numS(&e, "cloudcover", 5); h.cloud = cloudPct[std::max(0, std::min(9, cc))];
-        const mj::Value* wv = sect(e, "wind10m"); int ws = (int)numS(wv, "speed", 2); h.wind = windMs[std::max(0, std::min(8, ws))] * 3.6;
-        int pa = (int)numS(&e, "prec_amount"); h.precip = rainMm[std::max(0, std::min(9, pa))] / 3.0;   // 7Timer prec_amount is per 3-hour step
+        const double tp = numS(&e, "timepoint");
+        if (!std::isfinite(tp) || tp < 0.0 || tp > 500.0) continue;
+        Hour h; h.t = t0 + tp * 3600.0;
+        if (!validUnixEpoch(h.t)) continue;
+        const mj::Value* tv = e.get("temp2m");
+        if (!tv) continue;
+        double tempVal = 0.0;
+        if (tv->type == mj::Value::Number && std::isfinite(tv->num)) tempVal = tv->num;
+        else if (tv->type == mj::Value::String && !tv->str.empty()) {
+            char* ep = nullptr; tempVal = std::strtod(tv->str.c_str(), &ep);
+            if (ep == tv->str.c_str() || !std::isfinite(tempVal)) continue;
+        } else continue;
+        if (tempVal < -100.0 || tempVal > 80.0) continue; // reject 7Timer -9999 missing-data sentinel & out-of-range values
+        h.temp = tempVal;
+        h.humidity = std::max(0.0, std::min(100.0, numS(&e, "rh2m")));
+        int cc = (int)std::lround(std::max(0.0, std::min(9.0, numS(&e, "cloudcover", 5)))); h.cloud = cloudPct[cc];
+        const mj::Value* wv = sect(e, "wind10m"); int ws = (int)std::lround(std::max(0.0, std::min(8.0, numS(wv, "speed", 2)))); h.wind = windMs[ws] * 3.6;
+        int pa = (int)std::lround(std::max(0.0, std::min(9.0, numS(&e, "prec_amount")))); h.precip = rainMm[pa] / 3.0;   // 7Timer prec_amount is per 3-hour step
         std::string w = strAt(&e, "weather");
         h.code = sevenTimerCode(w);
         if (strAt(&e, "prec_type") == "snow" && h.code < 71 && h.precip > 0) h.code = 73;
@@ -1110,17 +1215,17 @@ static double parseNwsWindKmh(const std::string& ws, double& gustOut, bool& hasW
     while (*p && cnt < 4) {
         if (*p >= '0' && *p <= '9') {
             char* e = nullptr;
-            vals[cnt++] = strtod(p, &e);
-            p = e;
+            const double parsed = strtod(p, &e);
+            if (e != p && std::isfinite(parsed) && parsed >= 0.0 && parsed < 500.0) vals[cnt++] = parsed;
+            p = (e != p) ? e : (p + 1);
         } else ++p;
     }
     hasWindOut = (cnt > 0);
-    hasGustOut = (cnt >= 2);
+    hasGustOut = false; // This field describes prevailing wind speed.
     double v = cnt == 0 ? 0.0 : (cnt == 1 ? vals[0] : (vals[0] + vals[cnt - 1]) * 0.5);
-    double g = cnt >= 2 ? vals[cnt - 1] : v;
     const std::string u = util::upper(ws);
     const double scale = (u.find("KM") != std::string::npos) ? 1.0 : (u.find("KT") != std::string::npos ? 1.852 : 1.60934);
-    gustOut = hasGustOut ? (g * scale) : 0.0;
+    gustOut = 0.0;
     return v * scale;
 }
 
@@ -1230,11 +1335,15 @@ static bool parseWeatherApi(const std::string& json, double lat, double lon, Dat
         dd.timezone = strAt(loc, "tz_id");
         const std::string lt = strAt(loc, "localtime");
         const double lEpoch = num(loc, "localtime_epoch", 0.0);
-        int y, m, d, hh = 0, mm = 0;
-        if (lEpoch > 0 && sscanf(lt.c_str(), "%d-%d-%d %d:%d", &y, &m, &d, &hh, &mm) == 5) {
+        int y = 0, m = 0, d = 0, hh = 0, mm = 0;
+        if (validUnixEpoch(lEpoch) && sscanf(lt.c_str(), "%d-%d-%d %d:%d", &y, &m, &d, &hh, &mm) == 5 &&
+            util::validDate(y, m, d) && util::validTimeOfDay(hh, mm, 0)) {
             const double localAsUtc = astro::daysFromCivil(y, m, d) * 86400.0 + hh * 3600.0 + mm * 60.0;
-            dd.utcOffset = (int)(std::llround((localAsUtc - lEpoch) / 900.0) * 900LL);
-            dd.hasUtcOffset = true;
+            const long long off = std::llround((localAsUtc - lEpoch) / 900.0) * 900LL;
+            if (off >= -43200 && off <= 50400) {
+                dd.utcOffset = (int)off;
+                dd.hasUtcOffset = true;
+            }
         }
     }
     Current cur;
@@ -1249,16 +1358,20 @@ static bool parseWeatherApi(const std::string& json, double lat, double lon, Dat
     cur.hasCloud = reqNum(c, "cloud", cur.cloud);
     cur.precip = num(c, "precip_mm", 0.0);
     cur.isDay = num(c, "is_day", 1.0) > 0.5;
-    if (const mj::Value* co = sect(*c, "condition")) cur.code = weatherApiCode((int)num(co, "code", 1003));
+    if (const mj::Value* co = sect(*c, "condition")) cur.code = weatherApiCode((int)std::lround(std::max(0.0, std::min(9999.0, num(co, "code", 1003)))));
 
     // Built-in Air Quality right inside the WeatherAPI response!
     if (const mj::Value* aqObj = sect(*c, "air_quality")) {
-        double p25 = 0.0, epa = 0.0;
-        const bool hasP25 = reqNum(aqObj, "pm2_5", p25);
-        dd.pm25 = hasP25 ? p25 : 0.0;
-        dd.pm10 = num(aqObj, "pm10", 0.0);
-        if (hasP25) { dd.aqi = pm25ToUsAqi(p25); dd.aqiScale = AqiScale::Pm25Est; dd.airObsTime = cur.time; dd.hasAir = true; dd.airSource = "WeatherAPI.com"; }
-        else if (reqNum(aqObj, "us-epa-index", epa)) { dd.aqi = epaIndexToUsAqi((int)std::lround(epa)); dd.aqiScale = AqiScale::Us; dd.airObsTime = cur.time; dd.hasAir = true; dd.airSource = "WeatherAPI.com"; }
+        double p25 = 0.0;
+        if (reqNum(aqObj, "pm2_5", p25) && p25 >= 0.0) {
+            dd.pm25 = p25;
+            dd.pm10 = num(aqObj, "pm10", 0.0);
+            dd.aqi = pm25ToUsAqi(p25);
+            dd.aqiScale = AqiScale::Pm25Est;
+            dd.airObsTime = cur.time;
+            dd.hasAir = true;
+            dd.airSource = "WeatherAPI.com";
+        }
     }
 
     std::vector<Hour> raw;
@@ -1269,7 +1382,7 @@ static bool parseWeatherApi(const std::string& json, double lat, double lon, Dat
                     for (const mj::Value& he : hrs->arr) {
                         Hour h;
                         h.t = num(&he, "time_epoch", 0.0);
-                        if (h.t <= 0.0) continue;
+                        if (!validUnixEpoch(h.t)) continue;
                         h.temp = num(&he, "temp_c", cur.temp);
                         h.feels = num(&he, "feelslike_c", h.temp);
                         h.humidity = num(&he, "humidity", 55.0);
@@ -1279,7 +1392,7 @@ static bool parseWeatherApi(const std::string& json, double lat, double lon, Dat
                         h.wind = num(&he, "wind_kph", 0.0);
                         h.uv = num(&he, "uv", 0.0);
                         h.isDay = num(&he, "is_day", 1.0) > 0.5;
-                        if (const mj::Value* co = sect(he, "condition")) h.code = weatherApiCode((int)num(co, "code", 1003));
+                        if (const mj::Value* co = sect(he, "condition")) h.code = weatherApiCode((int)std::lround(std::max(0.0, std::min(9999.0, num(co, "code", 1003)))));
                         raw.push_back(h);
                     }
                 }
@@ -1324,7 +1437,7 @@ static bool parseOpenWeather(const std::string& json, double lat, double lon, Da
     if (!mj::parse(json, root, err)) return false;
     if (const mj::Value* cod = root.get("cod")) {
         const bool bad = (cod->type == mj::Value::String && cod->str != "200") ||
-                         (cod->type == mj::Value::Number && (int)std::lround(cod->num) != 200);
+                         (cod->type == mj::Value::Number && (!std::isfinite(cod->num) || std::fabs(cod->num - 200.0) > 0.5));
         if (bad) {
             std::string msg = strAt(&root, "message");
             err = msg.empty() ? "OpenWeatherMap error" : msg;
@@ -1338,7 +1451,7 @@ static bool parseOpenWeather(const std::string& json, double lat, double lon, Da
     dd.hasUtcOffset = out.hasUtcOffset;
     if (const mj::Value* city = sect(root, "city")) {
         double tzV = 0.0;
-        if (reqNum(city, "timezone", tzV)) { dd.utcOffset = (int)std::lround(tzV); dd.hasUtcOffset = true; }
+        if (reqNum(city, "timezone", tzV) && tzV >= -43200.0 && tzV <= 50400.0) { dd.utcOffset = (int)std::lround(tzV); dd.hasUtcOffset = true; }
     }
 
     std::vector<Hour> raw;
@@ -1348,7 +1461,7 @@ static bool parseOpenWeather(const std::string& json, double lat, double lon, Da
     for (const mj::Value& e : lst->arr) {
         const double ts = num(&e, "dt", 0.0);
         const mj::Value* mn = sect(e, "main");
-        if (ts <= 0.0 || !mn) continue;
+        if (!validUnixEpoch(ts) || !mn) continue;
         double tVal = 0.0;
         if (!reqNum(mn, "temp", tVal)) continue;
         Hour h;
@@ -1372,7 +1485,7 @@ static bool parseOpenWeather(const std::string& json, double lat, double lon, Da
         if (const mj::Value* sn = sect(e, "snow")) r3 += num(sn, "3h", num(sn, "1h", 0.0));
         h.precip = r3 / 3.0;                                 // 3-hour step -> mm/h
         if (const mj::Value* wa = arr(&e, "weather"); wa && !wa->arr.empty())
-            h.code = owmCode((int)num(&wa->arr[0], "id", 803));
+            h.code = owmCode((int)std::lround(std::max(0.0, std::min(9999.0, num(&wa->arr[0], "id", 803)))));
         const mj::Value* sy = sect(e, "sys");
         const std::string pod = strAt(sy, "pod");
         h.isDay = pod.empty() ? sunUp(ts, lat, lon) : (pod == "d");
@@ -1407,7 +1520,7 @@ static bool parseOpenWeather(const std::string& json, double lat, double lon, Da
 
 bool parseProvider(int id, const std::string& body, double lat, double lon, Data& out, std::string& err) {
     // `out.utcOffset` may be pre-set by the caller (`out.hasUtcOffset == true` when from an authoritative zone)
-    Data seed; seed.utcOffset = out.utcOffset; seed.hasUtcOffset = out.hasUtcOffset;
+    Data seed; seed.utcOffset = out.utcOffset; seed.hasUtcOffset = out.hasUtcOffset; seed.fetched = out.fetched;
     bool ok = false;
     switch (id) {
         case PV_OPENMETEO: ok = parseForecast(body, seed, err); break;
@@ -1445,13 +1558,14 @@ std::string winErr(DWORD e) {
 }
 
 std::atomic<bool> g_cancel{false};       // set when the app is closing: no new request starts and a running one stops reading
-std::mutex g_reqMu;
-struct ActiveHandle { HINTERNET h = nullptr; };
-std::vector<ActiveHandle*> g_activeReqs;
 
-void sleepInterruptible(DWORD ms) {
+bool reqAborted(const std::atomic<bool>* cancel) {
+    return g_cancel.load(std::memory_order_acquire) || (cancel && cancel->load(std::memory_order_acquire));
+}
+
+void sleepInterruptible(DWORD ms, const std::atomic<bool>* cancel = nullptr) {
     const ULONGLONG t0 = GetTickCount64();
-    while (!g_cancel && GetTickCount64() - t0 < ms) Sleep(25);
+    while (!reqAborted(cancel) && GetTickCount64() - t0 < ms) Sleep(25);
 }
 
 std::string trimKey(const std::string& s) {
@@ -1473,24 +1587,12 @@ std::string urlEncode(const std::string& s) {
 }
 
 struct HandleGuard {
-    ActiveHandle slot;
-    explicit HandleGuard(HINTERNET h) {
-        std::lock_guard<std::mutex> l(g_reqMu);
-        slot.h = h;
-        g_activeReqs.push_back(&slot);
-    }
-    ~HandleGuard() { close(); }
-    void close() {
-        HINTERNET h = nullptr;
-        {
-            std::lock_guard<std::mutex> l(g_reqMu);
-            h = slot.h;
-            slot.h = nullptr;
-            auto it = std::find(g_activeReqs.begin(), g_activeReqs.end(), &slot);
-            if (it != g_activeReqs.end()) g_activeReqs.erase(it);
-        }
-        if (h) WinHttpCloseHandle(h);
-    }
+    explicit HandleGuard(HINTERNET handle) : handle_(handle) {}
+    ~HandleGuard() { WinHttpCloseHandle(handle_); }
+    HandleGuard(const HandleGuard&) = delete;
+    HandleGuard& operator=(const HandleGuard&) = delete;
+private:
+    HINTERNET handle_;
 };
 
 struct ProxyCfg { std::wstring manual, bypass, pac; bool have = false; };
@@ -1526,9 +1628,10 @@ std::atomic<int> g_goodMode{0};     // connection mode that worked last time (wr
 //                true  = explicit TLS 1.2 + HTTP/1.1 + identity encoding + Connection: close
 //                        (recovers from Windows Schannel TLS 1.3 / HTTP/2 / middlebox E_ABORT 2147500036).
 bool httpOnce(int mode, bool fallbackTls12, const std::wstring& host, const std::string& path, bool https,
-              const std::string& ua, std::string& body, std::string& err, bool& answered, DWORD& httpStatus, DWORD& rawErr) {
+              const std::string& ua, std::string& body, std::string& err, bool& answered, DWORD& httpStatus, DWORD& rawErr,
+              const std::atomic<bool>* cancel = nullptr) {
     body.clear(); answered = false; httpStatus = 0; rawErr = 0;
-    if (g_cancel) { err = "cancelled"; return false; }
+    if (reqAborted(cancel)) { err = "cancelled"; return false; }
     std::wstring wua = util::widen(ua);
     const ProxyCfg pc = systemProxy();
     HINTERNET ses = nullptr;
@@ -1575,7 +1678,7 @@ bool httpOnce(int mode, bool fallbackTls12, const std::wstring& host, const std:
                 err = winErr(rawErr);
             }
         }
-        if (!pacFailed && !g_cancel) {
+        if (!pacFailed && !reqAborted(cancel)) {
             const std::wstring hdrs = fallbackTls12
                 ? L"Accept: application/geo+json, application/json;q=0.9, */*;q=0.1\r\nConnection: close\r\n"
                 : L"Accept: application/geo+json, application/json;q=0.9, */*;q=0.1\r\n";
@@ -1589,8 +1692,9 @@ bool httpOnce(int mode, bool fallbackTls12, const std::wstring& host, const std:
                 } else {
                     bool readErr = false;
                     char chunk[65536];
+                    bool tooLarge = false;
                     for (;;) {
-                        if (g_cancel) break;
+                        if (reqAborted(cancel)) break;
                         DWORD avail = 0;
                         if (!WinHttpQueryDataAvailable(req, &avail)) { readErr = true; rawErr = GetLastError(); err = winErr(rawErr); break; }
                         if (avail == 0) break;
@@ -1599,25 +1703,24 @@ bool httpOnce(int mode, bool fallbackTls12, const std::wstring& host, const std:
                         if (!WinHttpReadData(req, chunk, toRead, &got)) { readErr = true; rawErr = GetLastError(); err = winErr(rawErr); break; }
                         if (got == 0) break;
                         body.append(chunk, got);
-                        if (body.size() > 6u * 1024 * 1024) { readErr = true; err = "response too large"; break; }
+                        if (body.size() > 6u * 1024 * 1024) { readErr = true; tooLarge = true; err = "response too large"; break; }
                     }
-                    if (g_cancel) { body.clear(); err = "cancelled"; }
-                    else if (readErr) { body.clear(); answered = false; }  // mid-stream drop: allow Pass 2 retry/fallback
+                    if (reqAborted(cancel)) { body.clear(); err = "cancelled"; }
+                    else if (readErr) { body.clear(); answered = tooLarge; }  // mid-stream drop retries Pass 2; >6 MB fails immediately
                     else { answered = true; ok = true; }
                 }
             } else {
                 rawErr = GetLastError();
-                err = g_cancel ? std::string("cancelled") : winErr(rawErr);
+                err = reqAborted(cancel) ? std::string("cancelled") : winErr(rawErr);
             }
         }
-        reqGuard.close();
     } else { rawErr = GetLastError(); err = winErr(rawErr); }
     WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
     return ok;
 }
 } // namespace
 
-bool httpGet(const std::wstring& host, const std::string& path, bool https, const std::string& ua, std::string& body, std::string& err) {
+bool httpGet(const std::wstring& host, const std::string& path, bool https, const std::string& ua, std::string& body, std::string& err, const std::atomic<bool>* cancel) {
     const int order[3][3] = {{0, 1, 2}, {1, 0, 2}, {2, 0, 1}};
     const int good = std::min(2, std::max(0, g_goodMode.load()));
     std::string firstErr;
@@ -1626,54 +1729,46 @@ bool httpGet(const std::wstring& host, const std::string& path, bool https, cons
 
     // Pass 1: standard proxy order with OS-managed Schannel TLS
     for (int k = 0; k < 3; ++k) {
-        if (g_cancel) { err = "cancelled"; return false; }
+        if (reqAborted(cancel)) { err = "cancelled"; return false; }
         int mode = order[good][k];
         if (mode == 1 && !systemProxy().have) continue;
         bool answered = false; DWORD st = 0, re = 0; std::string e;
-        if (httpOnce(mode, false, host, path, https, ua, body, e, answered, st, re)) { g_goodMode = mode; err.clear(); return true; }
-        if (g_cancel) { err = "cancelled"; return false; }
+        if (httpOnce(mode, false, host, path, https, ua, body, e, answered, st, re, cancel)) { g_goodMode = mode; err.clear(); return true; }
+        if (reqAborted(cancel)) { err = "cancelled"; return false; }
         if (firstErr.empty()) firstErr = e;
         lastStatus = st; lastRawErr = re;
         if (answered) {
             gotServerReply = true;
             // Brief retry ONLY on transient rate-limit/service-busy (429 / 503); permanent 404/401/403 return immediately.
             if (st == 429 || st == 503) {
-                sleepInterruptible(600);
-                if (!g_cancel && httpOnce(mode, false, host, path, https, ua, body, e, answered, st, re)) { g_goodMode = mode; err.clear(); return true; }
+                sleepInterruptible(600, cancel);
+                if (!reqAborted(cancel) && httpOnce(mode, false, host, path, https, ua, body, e, answered, st, re, cancel)) { g_goodMode = mode; err.clear(); return true; }
             }
-            err = e;
+            err = reqAborted(cancel) ? std::string("cancelled") : e;
             return false;
         }
     }
 
     // Pass 2: if a transport/TLS/abort failure occurred (e.g. E_ABORT 2147500036, 12175, 12030, 12002), stagger briefly
     // and recover via explicit TLS 1.2 + HTTP/1.1 + identity encoding + Connection: close.
-    if (!gotServerReply && !g_cancel && lastRawErr != 12007 /* DNS not found */ && lastRawErr != 12163 /* no internet */) {
-        sleepInterruptible(450);
-        const int fbModes[2] = {2, 1};
+    if (!gotServerReply && !reqAborted(cancel) && lastRawErr != 12007 /* DNS not found */ && lastRawErr != 12163 /* no internet */) {
+        sleepInterruptible(450, cancel);
+        const int fbModes[3] = {2, 1, 0};
         for (int m : fbModes) {
-            if (g_cancel) { err = "cancelled"; return false; }
+            if (reqAborted(cancel)) { err = "cancelled"; return false; }
             if (m == 1 && !systemProxy().have) continue;
             bool answered = false; DWORD st = 0, re = 0; std::string e;
-            if (httpOnce(m, true, host, path, https, ua, body, e, answered, st, re)) { g_goodMode = m; err.clear(); return true; }
+            if (httpOnce(m, true, host, path, https, ua, body, e, answered, st, re, cancel)) { g_goodMode = m; err.clear(); return true; }
             if (answered) { err = e; return false; }
         }
     }
     (void)lastStatus;
-    err = firstErr.empty() ? "no connection" : firstErr;
+    err = reqAborted(cancel) ? std::string("cancelled") : (firstErr.empty() ? "no connection" : firstErr);
     return false;
 }
 
 void cancelRequests() {
     g_cancel = true;
-    std::vector<HINTERNET> toClose;
-    {
-        std::lock_guard<std::mutex> l(g_reqMu);
-        for (ActiveHandle* slot : g_activeReqs) {
-            if (slot->h) { toClose.push_back(slot->h); slot->h = nullptr; }
-        }
-    }
-    for (HINTERNET h : toClose) WinHttpCloseHandle(h);
 }
 bool cancelled() { return g_cancel; }
 
@@ -1684,11 +1779,12 @@ bool fetchAir(double lat, double lon, std::string& airBody, std::string& err, co
     std::string firstErr;
 
     // 1. Primary: Open-Meteo Air Quality (global, free, no API key)
+    const double fetchNow = (double)time(nullptr);
     {
         std::string b, e;
         if (httpGet(L"air-quality-api.open-meteo.com", airPath(lat, lon), true, ua, b, e)) {
             Data probe; std::string pe;
-            if (parseAir(b, probe, pe, lat, lon)) { airBody = b; return true; }
+            if (parseAir(b, probe, pe, lat, lon, fetchNow)) { airBody = b; return true; }
             firstErr = "Open-Meteo AQI: " + pe;
         } else if (!cancelled()) {
             firstErr = "Open-Meteo AQI: " + e;
@@ -1702,7 +1798,7 @@ bool fetchAir(double lat, double lon, std::string& airBody, std::string& err, co
         const std::string p = fmt("/v1/current.json?key=%s&q=%.2f,%.2f&aqi=yes", urlEncode(wk).c_str(), lat, lon);
         if (httpGet(L"api.weatherapi.com", p, true, ua, b, e)) {
             Data probe; std::string pe;
-            if (parseAir(b, probe, pe, lat, lon)) { airBody = b; return true; }
+            if (parseAir(b, probe, pe, lat, lon, fetchNow)) { airBody = b; return true; }
         }
     }
 
@@ -1713,7 +1809,7 @@ bool fetchAir(double lat, double lon, std::string& airBody, std::string& err, co
         const std::string p = fmt("/data/2.5/air_pollution?lat=%.2f&lon=%.2f&appid=%s", lat, lon, urlEncode(ok).c_str());
         if (httpGet(L"api.openweathermap.org", p, true, ua, b, e)) {
             Data probe; std::string pe;
-            if (parseAir(b, probe, pe, lat, lon)) { airBody = b; return true; }
+            if (parseAir(b, probe, pe, lat, lon, fetchNow)) { airBody = b; return true; }
         }
     }
 
@@ -1723,7 +1819,7 @@ bool fetchAir(double lat, double lon, std::string& airBody, std::string& err, co
         const std::string p = fmt("/feed/geo:%.2f;%.2f/?token=demo", lat, lon);
         if (httpGet(L"api.waqi.info", p, true, ua, b, e)) {
             Data probe; std::string pe;
-            if (parseAir(b, probe, pe, lat, lon)) { airBody = b; return true; }
+            if (parseAir(b, probe, pe, lat, lon, fetchNow)) { airBody = b; return true; }
         }
     }
 
@@ -1767,7 +1863,7 @@ bool fetchProvider(int id, double lat, double lon, const std::string& contact, s
             const mj::Value* props = sect(root, "properties");
             const std::string url = strAt(props, "forecastHourly");
             const std::string prefix = "https://api.weather.gov";
-            if (url.compare(0, prefix.size(), prefix) != 0 || url.size() <= prefix.size()) {
+            if (url.compare(0, prefix.size(), prefix) != 0 || url.size() <= prefix.size() || url[prefix.size()] != '/') {
                 err = "outside US / NWS coverage";
                 return false;
             }

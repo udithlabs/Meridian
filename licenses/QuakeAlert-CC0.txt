@@ -1,0 +1,15 @@
+Earthquake Emergency Alert Audio — CC0 1.0 Universal (Public Domain Dedication)
+==============================================================================
+
+Asset:      assets/quake_alarm.m4a (embedded as IDR_QUAKE_ALARM in Meridian.exe)
+Source:     Wikimedia Commons — File:Cell_Broadcast_Alert_Tone.oga
+            https://commons.wikimedia.org/wiki/File:Cell_Broadcast_Alert_Tone.oga
+Author:     Josh Robillard
+License:    Creative Commons CC0 1.0 Universal (Public Domain Dedication)
+            https://creativecommons.org/publicdomain/zero/1.0/
+
+Description:
+Standard dual-frequency (853 Hz + 960 Hz) Cell Broadcast emergency attention
+signal used by Wireless Emergency Alerts (WEA / ShakeAlert), EU-Alert, UK
+Emergency Alerts, and New Zealand Emergency Mobile Alert (FCC 47 CFR 10.520).
+Transcoded to AAC/M4A for native in-memory Windows Media Foundation playback.

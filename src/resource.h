@@ -10,3 +10,4 @@
 #define IDR_UFO_SONG        108
 #define IDR_RESEARCHED_SONG 109
 #define IDR_AUDIOTEST_SONG  110
+#define IDR_QUAKE_ALARM     111

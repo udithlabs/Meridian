@@ -20,7 +20,7 @@ float App::layoutScale(int w, int h) const {
 void App::render(Gfx& g, int w, int h) {
     hits.clear(); actions.clear(); actionGlassKeys.clear(); packKeys.clear();
     spaceShipDrew = false;
-    if (!showSettings) { edInit = false; textTarget = nullptr; settingsFocus = -1; settingsFocusStart = settingsFocusEnd = -1; settingsFocusKey.clear(); settingsFocusList.clear(); }
+    if (!showSettings) { edInit = false; textTarget = nullptr; settingsFocus = -1; settingsFocusStart = settingsFocusEnd = -1; settingsFocusKey.clear(); settingsFocusList.clear(); stopAboutScrollModes(); }
     if (!inAboutTab()) secretBuf.clear();
     eventsBeginFrame(*this);
     holidaysBeginFrame(*this);
@@ -451,12 +451,116 @@ void App::renderDock(Gfx& g, int w, int h) {
     }
 }
 
-// ---------------------------------------------------------------- Overlays: toast and help
+// ---------------------------------------------------------------- Overlays: help, earthquake alert and toast
 void App::renderOverlays(Gfx& g, int w, int h) {
     const float W = (float)w, H = (float)h, s = layoutScale(w, h);
     const Palette& P = pal;
     { Ctx c{g, *this, pal, W, H, s}; drawEventTooltip(c); drawHolidayTooltip(c); }
     if (showSettings) renderSettings(g, w, h);
+
+    const quakes::Quake* q = activeQuakeAlert();
+    const bool isRealQuake = q != nullptr && q != &quakeDemo;
+    // R11: Real urgent earthquakes ALWAYS remain visible & dismissible on top of Help (only synthetic TEST ALERT hides behind Help).
+    const bool showQuakeBanner = (q != nullptr) && (!showHelp || isRealQuake);
+
+    if (showHelp) {
+        g.fillRect(0, 0, W, H, withA(P.plate, 0.965f));
+        const float minHelpY = showQuakeBanner ? (96.f * s) : (24.f * s);
+        float cw = std::min(W - 80 * s, 1040 * s), x0 = (W - cw) * 0.5f, y0 = std::max(minHelpY, (H - 780 * s) * 0.5f);
+        g.text(F_SERIF_I, 76 * s, x0, y0 + 70 * s, L"Meridian", P.ink);
+        g.text(F_LIGHT, 22 * s, x0, y0 + 108 * s, L"An always-on clock with the sky, the moon, the weather and what is special today.", P.ink2);
+        struct K { const wchar_t* k; const wchar_t* d; };
+        const bool packs = !livePacks().empty();
+        const K ks[] = {
+            {L"T", packs ? L"Cycle theme: all eleven, then your theme packs" : L"Cycle theme: all eleven"},
+            {L"O", L"Switch between Sky Dome and live 3D Solar System Orrery (on Sky)"},
+            {L"Left  Right", packFaceKeys.empty() ? L"Switch face: Sky, Quiet, Timer, Almanac, Widgets, Focus  (1–6 also)" : L"Switch face: Sky, Quiet, Timer, Almanac, Widgets, Focus, then theme packs  (1–9 also)"},
+            {L"F   F11", L"Fullscreen  (double-click too, Esc leaves)"}, {L"Space", L"Start / pause Focus, timer, stopwatch or alarm; dismiss a ringing one"},
+            {L"R   L", L"Reset  ·  stopwatch lap"}, {L"0–9", L"Type a time on Focus, Timer or Alarm, like a microwave"},
+            {L"+   -", L"Adjust the timer or alarm by a minute  (Shift for more)"}, {L"S   C   H", L"Seconds on/off  ·  °C/°F  ·  12/24 hour"},
+            {L"P   K", L"Keep window on top  ·  keep the screen awake"}, {L"[   ]", L"Dim / brighten  (mouse wheel too)"},
+            {L"B", L"Red Ember theme during bedtime hours"}, {L"W   N", L"Refresh the weather  ·  next place"},
+            {L"Tab", L"Next panel on the Sky face, next page on the Widgets face  (Shift for back)"},
+            {L"M", L"Burn-in pixel shift on/off"}, {L",", L"Settings: widgets, rotation, sky map, quiet face, elements, weather, places"},
+            {L"G", L"Open settings.ini"}, {L"?   Esc", L"This help"},
+        };
+        const int nk = (int)(sizeof ks / sizeof ks[0]);
+        float ky = y0 + 170 * s;
+        float rowH = std::max(24.f * s, std::min(42.f * s, (H - 64 * s - ky) / (nk + 1)));
+        for (int i = 0; i < nk; ++i) {
+            float yy = ky + i * rowH;
+            g.line(x0, yy + 0.3f * rowH, x0 + cw, yy + 0.3f * rowH, P.line, std::max(1.f, s), false);
+            g.text(F_MONO_M, 17 * s, x0, yy, ks[i].k, P.accent, Align::Left, 0.08f);
+            g.text(F_LIGHT, 20 * s, x0 + 240 * s, yy, g.ellipsize(F_LIGHT, 20 * s, ks[i].d, std::max(120 * s, cw - 240 * s)), P.ink);
+        }
+        g.text(F_MONO, 13.5f * s, x0, ky + nk * rowH + 14 * s, L"Sun, moon and planets are computed on this PC. Live multi-source weather, AQI, and optional space weather, storms & USGS earthquakes.", P.ink3, Align::Left, 0.06f);
+    }
+
+    // Opt-in Earthquake Alert banner (top-center frosted crimson/amber Liquid Glass card, full-details or compact mode)
+    if (showQuakeBanner) {
+        Ctx c{g, *this, pal, W, H, s};
+        const bool isDemo = (q == &quakeDemo);
+        const bool details = st.quakeDetails;
+        const bool urgent = q->mag >= 6.0;
+        const Color danger = urgent ? rgb(0xFF4F5E) : rgb(0xFF9F43);
+        const float pulse = 0.55f + 0.45f * (float)std::sin(now * 6.0);
+        const std::string tag = isDemo ? "TEST ALERT" : std::string(quakes::severityLabel(q->mag, q->tsunami));
+        const std::string distTxt = (!isDemo && !home.name.empty() && q->distKm < 15.0)
+            ? ("NEAR " + util::upper(home.name))
+            : (util::upper(quakes::where(*q)) + (!isDemo && !home.name.empty() ? (" OF " + util::upper(home.name)) : std::string()));
+        const std::wstring head = Ws(fmt("%s  \xC2\xB7  M%.1f  \xC2\xB7  %s", tag.c_str(), q->mag, distTxt.c_str()));
+        std::wstring sub;
+        if (details || q->tsunami) {
+            std::string sl;
+            if (q->tsunami) sl = "Check official tsunami bulletins";
+            if (details) {
+                if (q->depthKm > 0.1) sl += (sl.empty() ? "" : "  \xC2\xB7  ") + fmt("Depth %.0f km", q->depthKm);
+                const std::string age = quakes::ageText(q->timeSec, now);
+                if (!age.empty()) sl += (sl.empty() ? "" : "  \xC2\xB7  ") + age;
+                if (!q->place.empty()) sl += (sl.empty() ? "" : "  \xC2\xB7  ") + q->place;
+            }
+            sub = Ws(sl);
+        }
+        const bool showSub = !sub.empty();
+        const float fsHead = 14.5f * s, fsSub = 14.5f * s, btnFs = 11.5f;
+        const float btnW = isSaver ? 0.f : (g.textWidth(F_MONO_M, btnFs * s, L"DISMISS", 0.12f) + 28.f * s);
+        const float padL = 44.f * s, padR = isSaver ? 22.f * s : (btnW + 30.f * s);
+        const float maxCardW = std::min(W - 36.f * s, showSub ? 860.f * s : 620.f * s);
+        const float maxTextW = std::max(140.f * s, maxCardW - padL - padR);
+        const std::wstring headEl = g.ellipsize(F_MONO_M, fsHead, head, maxTextW, 0.10f);
+        const std::wstring subEl = showSub ? g.ellipsize(F_LIGHT, fsSub, sub, maxTextW) : L"";
+        const float textW = std::max(g.textWidth(F_MONO_M, fsHead, headEl, 0.10f),
+                                     showSub ? g.textWidth(F_LIGHT, fsSub, subEl) : 0.f);
+        const float cardW = std::min(maxCardW, padL + textW + padR);
+        const float cardH = showSub ? 68.f * s : 46.f * s;
+        const float cx = (W - cardW) * 0.5f;
+        const float cy = std::max(12.f, 18.f * s);
+        const float rad = showSub ? 20.f * s : cardH * 0.5f;
+        // Soft alert aura + shadow + frosted crimson-tinted Liquid Glass body
+        g.glowEllipse(cx + cardW * 0.5f, cy + cardH * 0.5f, cardW * 0.52f, cardH * 1.15f, danger, 0.16f + 0.08f * pulse);
+        g.fillRoundRect(cx, cy + 4.f * s, cardW, cardH, rad, Color{0, 0, 0, P.dark ? 0.34f : 0.18f});
+        g.fillRoundRect(cx, cy, cardW, cardH, rad, withA(P.plate, P.dark ? 0.95f : 0.97f));
+        g.fillRoundRect(cx, cy, cardW, cardH, rad, withA(danger, P.dark ? 0.14f : 0.10f));
+        g.strokeRoundRect(cx + 0.5f, cy + 0.5f, cardW - 1.f, cardH - 1.f, rad, withA(danger, 0.62f + 0.25f * pulse), std::max(1.2f, 1.4f * s));
+        // Pulsing seismic beacon dot
+        const float dotX = cx + 22.f * s, dotY = cy + cardH * 0.5f;
+        g.glow(dotX, dotY, 16.f * s, danger, 0.45f * pulse);
+        g.fillCircle(dotX, dotY, (4.8f + 1.0f * pulse) * s, danger);
+        g.fillCircle(dotX, dotY, 2.2f * s, Color{1, 1, 1, 0.85f});
+        if (showSub) {
+            g.text(F_MONO_M, fsHead, cx + padL, cy + 25.f * s, headEl, P.dark ? lerp(P.ink, danger, 0.30f) : lerp(P.ink, danger, 0.45f), Align::Left, 0.10f);
+            g.text(F_LIGHT, fsSub, cx + padL, cy + 50.f * s, subEl, P.ink2);
+        } else {
+            g.text(F_MONO_M, fsHead, cx + padL, cy + cardH * 0.5f + g.capHeight(F_MONO_M, fsHead) * 0.5f, headEl, P.dark ? lerp(P.ink, danger, 0.30f) : lerp(P.ink, danger, 0.45f), Align::Left, 0.10f);
+        }
+        if (!isSaver) {
+            addHit(*this, cx, cy, cardW, cardH, HIT_DOCK_BG);
+            const float bh = 30.f * s;
+            const float bx = cx + cardW - btnW - 12.f * s;
+            const float by = cy + (cardH - bh) * 0.5f;
+            drawButton(c, bx, by, btnW, bh, L"DISMISS", false, HIT_QUAKE_DISMISS, F_MONO_M, btnFs, (uint64_t)HIT_QUAKE_DISMISS, true);
+        }
+    }
     if (now < toastUntil && !toast.empty()) {
         float al = clamp01((float)(toastUntil - now) / 0.4f);
         float fs = 21 * s; float tw = g.textWidth(F_MEDIUM, fs, toast, 0.02f);
@@ -465,36 +569,6 @@ void App::renderOverlays(Gfx& g, int w, int h) {
         g.strokeRoundRect(bx + 0.5f, by + 0.5f, bw - 1, bh - 1, bh * 0.5f, mulA(P.line, al), std::max(1.f, s));
         g.text(F_MEDIUM, fs, W * 0.5f, by + bh * 0.5f + g.capHeight(F_MEDIUM, fs) * 0.5f, toast, mulA(P.ink, al), Align::Center, 0.02f);
     }
-    if (!showHelp) return;
-    g.fillRect(0, 0, W, H, withA(P.plate, 0.965f));
-    float cw = std::min(W - 80 * s, 1040 * s), x0 = (W - cw) * 0.5f, y0 = std::max(24 * s, (H - 780 * s) * 0.5f);
-    g.text(F_SERIF_I, 76 * s, x0, y0 + 70 * s, L"Meridian", P.ink);
-    g.text(F_LIGHT, 22 * s, x0, y0 + 108 * s, L"An always-on clock with the sky, the moon, the weather and what is special today.", P.ink2);
-    struct K { const wchar_t* k; const wchar_t* d; };
-    const bool packs = !livePacks().empty();
-    const K ks[] = {
-        {L"T", packs ? L"Cycle theme: all eleven, then your theme packs" : L"Cycle theme: all eleven"},
-        {L"O", L"Switch between Sky Dome and live 3D Solar System Orrery (on Sky)"},
-        {L"Left  Right", packFaceKeys.empty() ? L"Switch face: Sky, Quiet, Timer, Almanac, Widgets, Focus  (1–6 also)" : L"Switch face: Sky, Quiet, Timer, Almanac, Widgets, Focus, then theme packs  (1–9 also)"},
-        {L"F   F11", L"Fullscreen  (double-click too, Esc leaves)"}, {L"Space", L"Start / pause Focus, timer, stopwatch or alarm; dismiss a ringing one"},
-        {L"R   L", L"Reset  ·  stopwatch lap"}, {L"0–9", L"Type a time on Focus, Timer or Alarm, like a microwave"},
-        {L"+   -", L"Adjust the timer or alarm by a minute  (Shift for more)"}, {L"S   C   H", L"Seconds on/off  ·  °C/°F  ·  12/24 hour"},
-        {L"P   K", L"Keep window on top  ·  keep the screen awake"}, {L"[   ]", L"Dim / brighten  (mouse wheel too)"},
-        {L"B", L"Red Ember theme during bedtime hours"}, {L"W   N", L"Refresh the weather  ·  next place"},
-        {L"Tab", L"Next panel on the Sky face, next page on the Widgets face  (Shift for back)"},
-        {L"M", L"Burn-in pixel shift on/off"}, {L",", L"Settings: widgets, rotation, sky map, quiet face, elements, weather, places"},
-        {L"G", L"Open settings.ini"}, {L"?   Esc", L"This help"},
-    };
-    const int nk = (int)(sizeof ks / sizeof ks[0]);
-    float ky = y0 + 170 * s;
-    float rowH = std::max(26.f * s, std::min(42.f * s, (H - 70 * s - ky) / (nk + 1)));
-    for (int i = 0; i < nk; ++i) {
-        float yy = ky + i * rowH;
-        g.line(x0, yy + 0.3f * rowH, x0 + cw, yy + 0.3f * rowH, P.line, std::max(1.f, s), false);
-        g.text(F_MONO_M, 17 * s, x0, yy, ks[i].k, P.accent, Align::Left, 0.08f);
-        g.text(F_LIGHT, 20 * s, x0 + 240 * s, yy, g.ellipsize(F_LIGHT, 20 * s, ks[i].d, std::max(120 * s, cw - 240 * s)), P.ink);
-    }
-    g.text(F_MONO, 13.5f * s, x0, ky + nk * rowH + 14 * s, L"Sun, moon and planets are computed on this PC. Weather and air quality from Open-Meteo.", P.ink3, Align::Left, 0.06f);
 }
 
 } // namespace app

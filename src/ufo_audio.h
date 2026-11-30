@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace ufoaudio {
 
@@ -37,6 +38,8 @@ uint64_t initAttemptCount();
 // Optional DLL loader override for unit tests (nullptr restores default LoadLibraryExW from System32).
 using LibraryLoaderFn = void* (*)(const wchar_t* dllName);
 void setLibraryLoaderForTest(LibraryLoaderFn fn);
+// Decodes an embedded M4A/AAC RCDATA resource purely in memory into a 16-bit PCM RIFF/WAV buffer (e.g. IDR_QUAKE_ALARM).
+bool decodeResourceWav(int resId, std::vector<uint8_t>& wavOut);
 // Immediately stops all playback and joins the background audio thread (call on app exit).
 void shutdown();
 

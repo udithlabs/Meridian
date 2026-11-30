@@ -18,9 +18,13 @@ int main() {
     BAD(L"C:");  BAD(L"C:\\");                  // a whole drive
     BAD(L"Meridian"); BAD(L".\\Meridian"); BAD(L"..\\Meridian"); BAD(L"\\Meridian"); BAD(L"");
     BAD(L"C:\\a\\..\\b"); BAD(L"C:\\a\\.\\b"); BAD(L"C:\\a\\\\b");
-    BAD(L"\\\\?\\C:\\Meridian"); BAD(L"\\\\.\\C:\\Meridian"); BAD(L"\\\\server"); BAD(L"\\\\server\\"); BAD(L"\\\\\\x\\y");
+    BAD(L"\\\\?\\C:\\Meridian"); BAD(L"\\\\.\\C:\\Meridian"); BAD(L"\\\\server"); BAD(L"\\\\server\\"); BAD(L"\\\\server\\share"); BAD(L"\\\\\\x\\y");
     BAD(L"C:\\a<b"); BAD(L"C:\\a|b"); BAD(L"C:\\a?b"); BAD(L"C:\\a*b"); BAD(L"C:\\a\"b");
     BAD(L"C:\\a:b"); BAD(L"C:\\foo.");  BAD(L"C:\\foo \\bar");
+    BAD(L"C:\\NUL"); BAD(L"C:\\Users\\me\\CON"); BAD(L"C:\\Meridian\\AUX.dir"); BAD(L"C:\\COM1"); BAD(L"C:\\LPT9.x");
+    BAD(L"C:\\CONIN$"); BAD(L"C:\\Meridian\\CONOUT$.txt");
+    BAD(L"C:\\COM\u00B9"); BAD(L"C:\\Meridian\\LPT\u00B2.dir"); BAD(L"C:\\COM\u00B3");
+    GOOD(L"C:\\Console\\Meridian");
     BAD(L"1:\\Meridian");
     std::printf(fails ? "%d FAILED\n" : "pathcheck: all passed\n", fails);
     return fails ? 1 : 0;

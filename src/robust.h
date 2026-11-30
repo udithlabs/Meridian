@@ -7,8 +7,11 @@
 namespace robust {
 
 // Write 'data' to 'path' so that a crash or power cut leaves either the old file or the new one, never half of one:
-// it is written beside the target and swapped in. Falls back to writing in place where a swap is not allowed.
+// A failed replacement leaves the destination intact and returns false.
 bool atomicWrite(const std::wstring& path, const std::string& data);
+
+enum class ReadResult { ok, missing, failed };
+ReadResult readText(const std::wstring& path, std::string& out);
 
 // Append 'text' to a log. Past 'maxBytes' the log is cut down to its newest 'keepBytes' (from a line start) first.
 void appendLog(const std::wstring& path, const std::string& text, unsigned maxBytes, unsigned keepBytes);

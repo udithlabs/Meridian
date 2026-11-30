@@ -19,12 +19,44 @@ namespace {
 const double PI = 3.14159265358979323846;
 double rad(double d) { return d * PI / 180.0; }
 
-// "2026-10-26T06:00:00" or "...Z": UTC to unix; 0 when unreadable
+// Strict ISO-8601 timestamp ("YYYY-MM-DD", "...THH:MM[:SS[.frac]][Z|±HH[:MM]]") to UTC unix; 0 when unreadable
 double parseTime(const std::string& s) {
-    int y, mo, d, hh = 0, mm = 0, ss = 0;
-    if (sscanf(s.c_str(), "%d-%d-%d%*[T ]%d:%d:%d", &y, &mo, &d, &hh, &mm, &ss) >= 3 && y > 1990)
-        return astro::daysFromCivil(y, mo, d) * 86400.0 + hh * 3600.0 + mm * 60.0 + ss;
-    return 0;
+    int y = 0, mo = 0, d = 0, n = 0;
+    if (sscanf(s.c_str(), "%d-%d-%d%n", &y, &mo, &d, &n) != 3 || y <= 1990 || !util::validDate(y, mo, d)) return 0;
+    const char* p = s.c_str() + n;
+    int hh = 0, mm = 0, ss = 0, tzOffSec = 0;
+    if (*p == '\0') return astro::daysFromCivil(y, mo, d) * 86400.0;
+    if (*p != 'T' && *p != 't' && *p != ' ') return 0;
+    ++p;
+    int tn = 0;
+    if (sscanf(p, "%d:%d%n", &hh, &mm, &tn) != 2) return 0;
+    p += tn;
+    if (*p == ':') {
+        int sn = 0;
+        if (sscanf(p + 1, "%d%n", &ss, &sn) != 1) return 0;
+        p += 1 + sn;
+        if (*p == '.') {
+            ++p;
+            if (!std::isdigit((unsigned char)*p)) return 0;
+            while (std::isdigit((unsigned char)*p)) ++p;
+        }
+    }
+    if (!util::validTimeOfDay(hh, mm, ss)) return 0;
+    if (*p == 'Z' || *p == 'z') {
+        ++p;
+    } else if (*p == '+' || *p == '-') {
+        const int sign = (*p == '-') ? -1 : 1;
+        ++p;
+        int oh = 0, om = 0, on = 0;
+        if (sscanf(p, "%2d:%2d%n", &oh, &om, &on) == 2) { p += on; }
+        else if (sscanf(p, "%2d%2d%n", &oh, &om, &on) == 2) { p += on; }
+        else if (sscanf(p, "%2d%n", &oh, &on) == 1) { om = 0; p += on; }
+        else return 0;
+        if (oh < 0 || oh > 14 || om < 0 || om > 59) return 0;
+        tzOffSec = sign * (oh * 3600 + om * 60);
+    }
+    if (!util::onlySpace(p)) return 0;
+    return astro::daysFromCivil(y, mo, d) * 86400.0 + hh * 3600.0 + mm * 60.0 + ss - tzOffSec;
 }
 
 std::string lower(std::string s) { for (auto& c : s) c = (char)std::tolower((unsigned char)c); return s; }
@@ -81,7 +113,12 @@ double numberIn(const std::string& s) {        // wind speed in "maximum wind sp
             while (j > 0 && std::isspace((unsigned char)l[j - 1])) --j;
             size_t end = j;
             while (j > 0 && (std::isdigit((unsigned char)l[j - 1]) || l[j - 1] == '.')) --j;
-            if (j < end) { double v = atof(l.c_str() + j); if (v > 0) return v * scale; }
+            if (j < end) {
+                char* ep = nullptr;
+                double v = std::strtod(l.c_str() + j, &ep);
+                const double kmh = v * scale;
+                if (ep != l.c_str() + j && std::isfinite(kmh) && kmh > 0.0 && kmh < 600.0) return kmh;
+            }
             pos += 1;
         }
         return 0;
@@ -137,7 +174,12 @@ bool parseGdacs(const std::string& json, double now, std::vector<Storm>& out, st
         if (isUnnamed(nm)) s.name.clear();
         else { nm = stripYear(nm); s.name = isUnnamed(nm) ? "" : titleCase(nm); }
         if (const mj::Value* sd = pr->get("severitydata")) {
-            if (const mj::Value* v = sd->get("severity")) s.windKmh = v->type == mj::Value::Number ? v->num : atof(v->str.c_str());
+            if (const mj::Value* v = sd->get("severity")) {
+                double w = 0.0;
+                if (v->type == mj::Value::Number) w = v->num;
+                else if (v->type == mj::Value::String) { char* e = nullptr; w = std::strtod(v->str.c_str(), &e); if (e == v->str.c_str()) w = 0.0; }
+                s.windKmh = (std::isfinite(w) && w > 0.0 && w < 600.0) ? w : 0.0;
+            }
             if (s.windKmh <= 0) if (const mj::Value* v = sd->get("severitytext")) if (v->type == mj::Value::String) s.windKmh = numberIn(v->str);
         }
         if (const mj::Value* v = pr->get("alertlevel")) if (v->type == mj::Value::String) s.alert = v->str;
@@ -178,12 +220,14 @@ bool parseEonet(const std::string& json, double now, std::vector<Storm>& out, st
         if (!best || bestT <= 0 || now - bestT > 72 * 3600.0) continue;
         Storm s; s.lon = best->get("coordinates")->arr[0].num; s.lat = best->get("coordinates")->arr[1].num; s.updated = bestT;
         if (std::fabs(s.lat) > 90.0 || std::fabs(s.lon) > 180.0) continue;
-        if (const mj::Value* mv = best->get("magnitudeValue"); mv && mv->type == mj::Value::Number && mv->num > 0) {
-            double v = mv->num; std::string u; if (const mj::Value* mu = best->get("magnitudeUnit")) u = lower(trim(mu->str));
-            if (u == "kts" || u == "kt" || u == "knots") s.windKmh = v * 1.852;
-            else if (u == "mph") s.windKmh = v * 1.609344;
-            else if (u == "m/s") s.windKmh = v * 3.6;
-            else if (u == "km/h" || u == "kph" || u == "kmh") s.windKmh = v;
+        if (const mj::Value* mv = best->get("magnitudeValue"); mv && mv->type == mj::Value::Number && std::isfinite(mv->num) && mv->num > 0) {
+            double v = mv->num, kmh = 0.0;
+            std::string u; if (const mj::Value* mu = best->get("magnitudeUnit")) u = lower(trim(mu->str));
+            if (u == "kts" || u == "kt" || u == "knots") kmh = v * 1.852;
+            else if (u == "mph") kmh = v * 1.609344;
+            else if (u == "m/s") kmh = v * 3.6;
+            else if (u == "km/h" || u == "kph" || u == "kmh") kmh = v;
+            if (std::isfinite(kmh) && kmh > 0.0 && kmh < 600.0) s.windKmh = kmh;
         }
         std::string nm = stripKind(title);
         // some titles read "Tropical Cyclone MONTHA-25"
@@ -204,7 +248,7 @@ bool parseAny(const std::string& json, double now, std::vector<Storm>& out, std:
 double distanceKm(double lat1, double lon1, double lat2, double lon2) {
     const double dl = rad(lat2 - lat1), dn = rad(lon2 - lon1);
     const double a = std::sin(dl / 2) * std::sin(dl / 2) + std::cos(rad(lat1)) * std::cos(rad(lat2)) * std::sin(dn / 2) * std::sin(dn / 2);
-    return 6371.0 * 2.0 * std::atan2(std::sqrt(a), std::sqrt(std::max(0.0, 1.0 - a)));
+    return 6371.0 * 2.0 * std::atan2(std::sqrt(std::max(0.0, a)), std::sqrt(std::max(0.0, 1.0 - a)));
 }
 double bearingDeg(double lat1, double lon1, double lat2, double lon2) {
     const double dn = rad(lon2 - lon1);
@@ -215,7 +259,8 @@ double bearingDeg(double lat1, double lon1, double lat2, double lon2) {
 }
 const char* compass(double deg) {
     static const char* n[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-    return n[((int)std::floor(deg / 45.0 + 0.5)) & 7];
+    if (!std::isfinite(deg)) return "N";
+    return n[((int)std::floor(astro::norm360(deg) / 45.0 + 0.5)) & 7];
 }
 void annotate(std::vector<Storm>& v, double lat, double lon) {
     for (auto& s : v) { s.distKm = distanceKm(lat, lon, s.lat, s.lon); s.bearing = bearingDeg(lat, lon, s.lat, s.lon); }

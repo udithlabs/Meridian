@@ -107,6 +107,7 @@ struct PanGains {
 //   pan =  0.0 -> dead center       (left = 0.707, right = 0.707)
 //   pan = -1.0 -> full left speaker (left = 1.0, right = 0.0)
 inline PanGains equalPowerPan(float pan) {
+    if (!std::isfinite(pan)) pan = 0.f;
     if (pan < -1.f) pan = -1.f;
     if (pan > 1.f) pan = 1.f;
     const float theta = (pan + 1.f) * 0.7853981633974483f;   // (pan + 1) * pi / 4
@@ -121,7 +122,7 @@ inline PanGains equalPowerPan(float pan) {
 //   xNorm = saucer X / screen width (1.16 -> -0.16 when flying right-to-left)
 //   u     = normalized flight progress [0..1]
 inline void flybyParams(float xNorm, float u, float& panOut, float& gainOut) {
-    auto clamp01f = [](float v) { return v < 0.f ? 0.f : (v > 1.f ? 1.f : v); };
+    auto clamp01f = [](float v) { return (!std::isfinite(v) || v < 0.f) ? 0.f : (v > 1.f ? 1.f : v); };
     auto smooth = [&](float v) { v = clamp01f(v); return v * v * (3.f - 2.f * v); };
     // Map [0.05..0.95] of the screen width to full [-1..+1] stereo pan so the song starts
     // purely in the right speaker as the alien enters, crosses center smoothly in the middle,
@@ -146,6 +147,7 @@ struct StereoMixer {
 
     void reset(float initialPan) {
         pos = 0;
+        if (!std::isfinite(initialPan)) initialPan = 0.f;
         curPan = std::max(-1.f, std::min(1.f, initialPan));
         curGain = 0.f;
     }
@@ -157,8 +159,12 @@ struct StereoMixer {
         }
         const size_t n = clip->mono.size();
         const int16_t* src = clip->mono.data();
-        targetPan = std::max(-1.f, std::min(1.f, targetPan));
-        targetGain = std::max(0.f, std::min(1.f, targetGain));
+        if (!std::isfinite(curPan)) curPan = 0.f;
+        if (!std::isfinite(curGain)) curGain = 0.f;
+        targetPan = std::isfinite(targetPan) ? std::max(-1.f, std::min(1.f, targetPan)) : 0.f;
+        targetGain = std::isfinite(targetGain) ? std::max(0.f, std::min(1.f, targetGain)) : 0.f;
+        slewPan = std::isfinite(slewPan) ? std::max(0.f, std::min(1.f, slewPan)) : 0.f;
+        slewGain = std::isfinite(slewGain) ? std::max(0.f, std::min(1.f, slewGain)) : 0.f;
         for (size_t i = 0; i < frames; ++i) {
             curPan += (targetPan - curPan) * slewPan;
             curGain += (targetGain - curGain) * slewGain;
@@ -199,11 +205,12 @@ inline SecretAction feedSecretChar(std::string& buf, wchar_t ch) {
             }
             return h == wantHash;
         };
-        if (endsWith("aliensdontexist") || endsWith("aliensdontexisit")) {
+        if (endsWith("aliensdontexist") || endsWith("aliensdontexisit") ||
+            endsWith("aliensarentreal") || endsWith("aliensarenotreal")) {
             buf.clear();
             return SecretAction::DisableAliens;
         }
-        if (endsWith("aliensdoexisit") || endsWith("aliensdoexist")) {
+        if (endsWith("aliensdoexisit") || endsWith("aliensdoexist") || endsWith("aliensarereal")) {
             buf.clear();
             return SecretAction::EnableAliens;
         }

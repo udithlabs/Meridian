@@ -55,9 +55,6 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-rem a copy of a downloaded file can carry the "from the internet" mark, which could make Windows refuse to start it on its own
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Unblock-File -LiteralPath 'Meridian.scr'" >nul 2>&1
-
 rem Remember what was set before, so Remove-ScreenSaver.bat can put it back. Only the first time: running this again with another number
 rem (or from another folder) must not save Meridian's own setting as "what was there before".
 set "CUR="

@@ -1,4 +1,4 @@
-# Meridian — 3.0.0 "Aurora" (Sonnet Edition)
+# Meridian — 3.0.5.3 "Beacon" (Sonnet Edition)
 
 **A quiet, always-on clock, live sky map, 3D solar system orrery, weather studio, and focus sanctuary for Windows.**
 
@@ -8,7 +8,17 @@ Meridian is a native, single-file Windows desktop clock and screen saver written
 
 ---
 
-## Highlights in 3.0.0 "Aurora"
+## Highlights in 3.0.5.3 "Beacon"
+
+- **Authentic Earthquake Emergency Alert Sound (CC0 Public Domain WEA)**
+  - Replaces the melodic ringtone alarm with a real Cell Broadcast / Wireless Emergency Alert (ShakeAlert / WEA / EU-Alert) attention tone (FCC 47 CFR § 10.520 dual-tone 853 Hz + 960 Hz cadence), decoded in-memory from embedded M4A via Windows Media Foundation with an exact dual-tone synthesizer fallback and bundled CC0 license (`licenses/QuakeAlert-CC0.txt`).
+- **Engineering-Review Installer ACID, Crash Recovery & Migration Hardening**
+  - Distinguishes registry read errors from missing keys during recovery (never rolling back a committed install on transient access denial); writes empty V2 manifests before removing `uninstall.exe` so locked-file retries never fall back to legacy ownership; persists crash-durable `.meridian-reg-undo` snapshots before direct fallback registry writes; and resumes interrupted folder moves across retries.
+  - Automatically migrates V1-manifest `Meridian.scr` copies during upgrades without touching third-party savers; uses compact `.m-s-`/`.m-b-` staging/backup prefixes with accurate per-selection path preflight for 140+ character install paths; verifies settings and `Uninstall` key deletion accurately before reporting success; matches screen savers strictly by resolved path; and never deletes user-created `.old`/`.new` files.
+- **Scrollable Setup Error UI, Unobstructed Seismic Alerts, Date-Line & WAQI Hardening**
+  - Setup's Error page renders a full wrapped scrollable details box (mouse wheel, keyboard, and draggable scrollbar) above always-visible recovery advice; real urgent earthquakes render and remain dismissible directly on top of the Help overlay; `wttr.in` disambiguates Pacific date-line offsets (such as Samoa UTC+13); WAQI checks `time.iso`/`time.s` without fabricating fresh timestamps on undated readings; and background earthquake/space-weather pollers hold shared state safely across detached teardown.
+
+## Core Features from 3.0.0 "Aurora"
 
 - **Museum-Grade Aurora Borealis & Live NOAA Space Weather**
   - Three depth-layered 3D perspective serpentine aurora curtains rendered with vertical magnetic-field ray striations (oxygen-emerald lower rims, seafoam-teal shafts, violet-amethyst crowns, and rose-magenta nitrogen fold fringes).
@@ -58,8 +68,8 @@ Meridian is a native, single-file Windows desktop clock and screen saver written
 - **Eleven Built-In Themes + Custom Theme Packs**
   - `Auto`, `Day`, `Sunlit`, `Sunlit II`, `Dawn`, `Sunset`, `Dusk`, `Night`, `Midnight`, `Galaxy`, and `Ember` (plus optional red-night bedtime mode and drop-in JSON/art Theme Packs in `themes/`).
 - **Screen Saver Mode & Privacy-First Defaults**
-  - Includes `Install-ScreenSaver.bat` / `Remove-ScreenSaver.bat` and a full standalone Windows installer (`Meridian-Setup-3.0.0.exe`).
-  - Defaults cleanly to the Prime Meridian (Greenwich) with Celsius & km/h units. Optional API keys and settings stay strictly local in `settings.ini`.
+  - Includes `Install-ScreenSaver.bat` / `Remove-ScreenSaver.bat` and a full standalone Windows installer (`Meridian-Setup-3.0.5.3.exe`).
+  - Defaults cleanly to the Prime Meridian (Greenwich) with Celsius & km/h units. Earthquake Alerts and System GPS are strictly opt-in (off by default). Optional API keys are stored in `settings.ini` and sent over HTTPS to their respective providers. MET Norway and NWS receive the optional contact.
 
 ---
 
@@ -69,8 +79,8 @@ Grab the latest binaries from the [**Releases**](../../releases) page:
 
 | File | Description |
 | :--- | :--- |
-| **`Meridian-Setup-3.0.0.exe`** | Recommended Windows installer with Start Menu shortcut, optional startup & screen saver setup, and transactional rollback-safe upgrades. |
-| **`Meridian-3.0.0.zip`** | Portable ZIP — unzip anywhere and run `Meridian.exe`. |
+| **`Meridian-Setup-3.0.5.3.exe`** | Recommended Windows installer with Liquid Glass UI, Start Menu shortcut, optional startup & screen saver setup, and transactional rollback-safe upgrades. |
+| **`Meridian-3.0.5.3.zip`** | Portable ZIP — unzip anywhere and run `Meridian.exe`. |
 | **`Meridian.exe`** | Standalone single-file executable (Windows 10 / 11, 64-bit). |
 
 ---
@@ -101,7 +111,7 @@ Meridian compiles to a static, dependency-free 64-bit Windows executable with **
 set MERIDIAN_WERROR=1
 build.bat
 
-:: Build Meridian-Setup-3.0.0.exe (installer)
+:: Build Meridian-Setup-3.0.5.3.exe (installer)
 cd setup
 build-setup.bat
 ```
@@ -127,14 +137,14 @@ bash tests/run_all.sh
 ## Continuous Integration
 
 Pushing this repository to GitHub automatically runs [`.github/workflows/build.yml`](.github/workflows/build.yml):
-1. **`portable-tests`** — Runs all 20 C++ unit tests on Ubuntu with AddressSanitizer and UndefinedBehaviorSanitizer.
-2. **`cross-build`** — Cross-compiles release `Meridian.exe`, dev `Meridian-dev.exe`, and `Meridian-Setup-3.0.0.exe` with `-Werror` and verifies no dev flags leak into the release binary.
-3. **`windows-build`** — Compiles natively on `windows-latest` with MSYS2 MinGW-w64 (`build.bat` & `setup\build-setup.bat`).
+1. **`portable-tests`** — Runs all 21 C++ unit tests on Ubuntu with AddressSanitizer and UndefinedBehaviorSanitizer.
+2. **`cross-build`** — Cross-compiles release `Meridian.exe`, dev `Meridian-dev.exe`, and `Meridian-Setup-3.0.5.3.exe` with `-Werror` and verifies no dev flags leak into the release binary.
+3. **`windows-build`** — Compiles natively on `windows-latest` with MSYS2 MinGW-w64 (`build.bat` & `setup\build-setup.bat`) and runs the Windows integration test suite.
 4. **`wine-smoke`** — Renders every face, theme, and Settings tab off-screen under Wine.
 
 ---
 
 ## Licenses & Credits
 
-- Bundled open-source fonts (`Sora`, `Instrument Serif`, `DM Mono`, `Anton`) are licensed under the SIL Open Font License 1.1 — see [`licenses/`](licenses/).
-- Full documentation and complete version history from 1.x through 3.0.0 "Aurora" are in [`README.txt`](README.txt).
+- Bundled open-source fonts (`Sora`, `Instrument Serif`, `DM Mono`, `Anton`) are licensed under the SIL Open Font License 1.1, and the embedded Wireless Emergency Alert earthquake tone is dedicated to the public domain under CC0 1.0 — see [`licenses/`](licenses/).
+- Full documentation and complete version history from 1.x through 3.0.5.3 "Beacon" are in [`README.txt`](README.txt).

@@ -64,17 +64,23 @@ struct Mixer {
     float perFrame = 0.f;                // how far it moves each frame
     float master = 0.8f;                 // overall level: a setup should not shout
     bool stopping = false;
+    bool loop = false;                   // repeat cleanly from frame 0 when the song reaches the end
 
     void to(float t, float seconds) { target = t; perFrame = seconds <= 0 ? 1.f : 1.f / ((float)(pcm ? pcm->rate : 44100) * seconds); }
     void startFadeIn(float seconds) { gain = 0.f; to(1.f, seconds); }
     void fadeOutAndStop(float seconds) { stopping = true; to(0.f, seconds); }
     // true once there is nothing more to play (the song ended, or the fade-out is complete)
-    bool finished() const { return !pcm || pos >= pcm->frames() || (stopping && gain <= 0.f); }
+    bool finished() const {
+        if (!pcm || pcm->frames() == 0) return true;
+        if (stopping && gain <= 0.f) return true;
+        return !loop && pos >= pcm->frames();
+    }
     // writes nFrames frames (silence after the end); returns false when finished
     bool fill(int16_t* out, size_t nFrames) {
         const int ch = pcm ? pcm->ch : 2; const size_t total = pcm ? pcm->frames() : 0;
         for (size_t f = 0; f < nFrames; ++f) {
             if (gain < target) gain = std::min(target, gain + perFrame); else if (gain > target) gain = std::max(target, gain - perFrame);
+            if (loop && total > 0 && pos >= total && !stopping) pos = 0;
             if (pos < total && !(stopping && gain <= 0.f)) {
                 const int16_t* in = &pcm->s[pos * (size_t)ch]; const float k = gain * master;
                 for (int c = 0; c < ch; ++c) { float v = (float)in[c] * k; out[f * (size_t)ch + (size_t)c] = (int16_t)std::lrintf(std::max(-32768.f, std::min(32767.f, v))); }

@@ -788,33 +788,57 @@ bool lookupWinTzOffset(const std::string& winOrIanaTz, double unixSec, int& offS
     return false;
 }
 
-std::string resolvePlaceWinTz(const std::string& name, double lat, double lon) {
+static std::string lookupPlaceZone(const std::string& name, double lat, double lon, bool legacyNameOnly) {
     const std::string lo = util::upper(util::trim(name));
     auto narrowKey = [](const wchar_t* w) -> std::string {
         std::string s;
         while (*w) { s.push_back((char)(*w & 0x7F)); ++w; }
         return s;
     };
-    if (!lo.empty()) {
+    if (legacyNameOnly) {
         for (int i = 0; i < NCITY; ++i) {
             if (lo == util::upper(CITIES[i].name)) return narrowKey(CITIES[i].key);
         }
-        struct Alias { const char* name; const char* win; };
-        static const Alias kAliases[] = {
-            {"GREENWICH", "GMT Standard Time"}, {"EDINBURGH", "GMT Standard Time"}, {"MANCHESTER", "GMT Standard Time"}, {"BELFAST", "GMT Standard Time"},
-            {"NYC", "Eastern Standard Time"}, {"NEW YORK CITY", "Eastern Standard Time"}, {"BOSTON", "Eastern Standard Time"}, {"MIAMI", "Eastern Standard Time"}, {"WASHINGTON", "Eastern Standard Time"},
-            {"SEATTLE", "Pacific Standard Time"}, {"PORTLAND", "Pacific Standard Time"}, {"SAN DIEGO", "Pacific Standard Time"},
-            {"AUSTIN", "Central Standard Time"}, {"DALLAS", "Central Standard Time"}, {"HOUSTON", "Central Standard Time"},
-            {"HONOLULU", "Hawaiian Standard Time"}, {"ANCHORAGE", "Alaskan Standard Time"},
-            {"MUMBAI", "India Standard Time"}, {"BENGALURU", "India Standard Time"}, {"BANGALORE", "India Standard Time"}, {"NEW DELHI", "India Standard Time"},
-            {"KANDY", "Sri Lanka Standard Time"}, {"GALLE", "Sri Lanka Standard Time"}, {"JAFFNA", "Sri Lanka Standard Time"},
-            {"DUBLIN", "GMT Standard Time"}, {"MADRID", "Romance Standard Time"}, {"ROME", "W. Europe Standard Time"}, {"AMSTERDAM", "W. Europe Standard Time"},
-            {"STOCKHOLM", "W. Europe Standard Time"}, {"OSLO", "W. Europe Standard Time"}, {"REYKJAVIK", "Greenwich Standard Time"},
-        };
-        for (const auto& a : kAliases) {
-            if (lo == a.name) return a.win;
-        }
     }
+    struct Alias { const char* name; const char* zone; double lat, lon; };
+    static const Alias aliases[] = {
+        {"GREENWICH", "GMT Standard Time", 51.48, 0.00},
+        {"EDINBURGH", "GMT Standard Time", 55.95, -3.19},
+        {"MANCHESTER", "GMT Standard Time", 53.48, -2.24},
+        {"BELFAST", "GMT Standard Time", 54.60, -5.93},
+        {"NYC", "Eastern Standard Time", 40.71, -74.01},
+        {"NEW YORK CITY", "Eastern Standard Time", 40.71, -74.01},
+        {"BOSTON", "Eastern Standard Time", 42.36, -71.06},
+        {"MIAMI", "Eastern Standard Time", 25.76, -80.19},
+        {"WASHINGTON", "Eastern Standard Time", 38.90, -77.04},
+        {"SEATTLE", "Pacific Standard Time", 47.61, -122.33},
+        {"PORTLAND", "Pacific Standard Time", 45.52, -122.68},
+        {"SAN DIEGO", "Pacific Standard Time", 32.72, -117.16},
+        {"AUSTIN", "Central Standard Time", 30.27, -97.74},
+        {"DALLAS", "Central Standard Time", 32.78, -96.80},
+        {"HOUSTON", "Central Standard Time", 29.76, -95.37},
+        {"HONOLULU", "Hawaiian Standard Time", 21.31, -157.86},
+        {"ANCHORAGE", "Alaskan Standard Time", 61.22, -149.90},
+        {"MUMBAI", "India Standard Time", 19.08, 72.88},
+        {"BENGALURU", "India Standard Time", 12.97, 77.59},
+        {"BANGALORE", "India Standard Time", 12.97, 77.59},
+        {"NEW DELHI", "India Standard Time", 28.61, 77.21},
+        {"KANDY", "Sri Lanka Standard Time", 7.29, 80.64},
+        {"GALLE", "Sri Lanka Standard Time", 6.03, 80.22},
+        {"JAFFNA", "Sri Lanka Standard Time", 9.66, 80.01},
+        {"DUBLIN", "GMT Standard Time", 53.35, -6.26},
+        {"MADRID", "Romance Standard Time", 40.42, -3.70},
+        {"ROME", "W. Europe Standard Time", 41.90, 12.50},
+        {"AMSTERDAM", "W. Europe Standard Time", 52.37, 4.90},
+        {"STOCKHOLM", "W. Europe Standard Time", 59.33, 18.07},
+        {"OSLO", "W. Europe Standard Time", 59.91, 10.75},
+        {"REYKJAVIK", "Greenwich Standard Time", 64.15, -21.94},
+    };
+    for (const auto& alias : aliases) {
+        if (lo == alias.name && (legacyNameOnly || (std::fabs(lat - alias.lat) <= 0.5 && std::fabs(lon - alias.lon) <= 0.5)))
+            return alias.zone;
+    }
+    if (legacyNameOnly) return {};
     // Match by close coordinate proximity (< 120 km) to any known city in our Windows TZ table
     double bestKm = 120.0;
     int bestIdx = -1;
@@ -827,6 +851,15 @@ std::string resolvePlaceWinTz(const std::string& name, double lat, double lon) {
     }
     if (bestIdx >= 0) return narrowKey(CITIES[bestIdx].key);
     return "";
+}
+
+std::string resolvePlaceWinTz(const std::string& name, double lat, double lon) {
+    return lookupPlaceZone(name, lat, lon, false);
+}
+
+bool mayBeLegacyPlaceGuess(const astro::Geo& geo) {
+    return !geo.tz.empty() && geo.tz == lookupPlaceZone(geo.name, geo.lat, geo.lon, true) &&
+           geo.tz != resolvePlaceWinTz(geo.name, geo.lat, geo.lon);
 }
 
 void App::pollSystem() {

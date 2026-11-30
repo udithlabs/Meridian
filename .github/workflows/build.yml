@@ -56,6 +56,18 @@ jobs:
       - name: build-setup.bat
         run: MERIDIAN_WERROR=1 cmd.exe //c setup\\build-setup.bat
 
+      - name: Run Windows integration tests
+        run: |
+          objects=()
+          for object in build/*.o; do
+            if [[ "$object" != build/main.o ]]; then objects+=("$object"); fi
+          done
+          g++ -std=c++17 -O2 -static -DUNICODE -D_UNICODE -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 \
+            -I src -I setup tests/audit_300_test.cpp setup/build/install.o "${objects[@]}" \
+            -ld2d1 -ldwrite -lwindowscodecs -lwinhttp -ldwmapi -lole32 -loleaut32 \
+            -luuid -lwinmm -lshell32 -lgdi32 -luser32 -ladvapi32 -lktmw32 -o build/audit_300_test.exe
+          ./build/audit_300_test.exe
+
   # Draws every face, theme and settings page off-screen with the test build under Wine and checks each picture is real.
   # It cannot judge looks and Wine is not Windows, so a failure here is a reason to look, not proof of a bug (it does not block the others).
   wine-smoke:

@@ -54,7 +54,7 @@ DWORD WINAPI playerProc(LPVOID) {
         if (ev && waveOutOpen(&wo, WAVE_MAPPER, &fmt, (DWORD_PTR)ev, 0, CALLBACK_EVENT) == MMSYSERR_NOERROR) {
             constexpr int NB = 4; constexpr size_t FR = 4096;                  // four blocks of ~93 ms: quick to react to Mute, safe against a busy PC
             std::vector<int16_t> mem((size_t)NB * FR * (size_t)pcm.ch); WAVEHDR hdr[NB]{}; bool queued[NB] = {};
-            songeng::Mixer mx; mx.pcm = &pcm;
+            songeng::Mixer mx; mx.pcm = &pcm; mx.loop = true;
             auto submit = [&](int i) {
                 int16_t* p = &mem[(size_t)i * FR * (size_t)pcm.ch];
                 const bool more = mx.fill(p, FR);

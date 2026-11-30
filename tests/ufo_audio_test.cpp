@@ -160,9 +160,17 @@ int main() {
         std::string b;
         CHECK(typeAll(b, L"aliensdontexist") == ufoaudio::SecretAction::DisableAliens);
         CHECK(b.empty());
+        CHECK(typeAll(b, L"aliensarentreal") == ufoaudio::SecretAction::DisableAliens);
+        CHECK(b.empty());
+        CHECK(typeAll(b, L"aliensarenotreal") == ufoaudio::SecretAction::DisableAliens);
+        CHECK(b.empty());
         CHECK(typeAll(b, L"aliensdoexisit") == ufoaudio::SecretAction::EnableAliens);
         CHECK(b.empty());
         CHECK(typeAll(b, L"aliensdoexist") == ufoaudio::SecretAction::EnableAliens);
+        CHECK(b.empty());
+        CHECK(typeAll(b, L"aliensarereal") == ufoaudio::SecretAction::EnableAliens);
+        CHECK(b.empty());
+        CHECK(typeAll(b, L"ALIENS ARE REAL") == ufoaudio::SecretAction::EnableAliens);
         CHECK(b.empty());
         CHECK(typeAll(b, L"HippyShit") == ufoaudio::SecretAction::ToggleHippy);
         CHECK(b.empty());

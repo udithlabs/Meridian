@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <dbghelp.h>          // types only: dbghelp.dll itself is loaded when a crash happens, so nothing is linked or kept in memory
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -14,65 +15,77 @@ namespace robust {
 
 // ---------------------------------------------------------------- files
 bool atomicWrite(const std::wstring& path, const std::string& data) {
-    const std::wstring tmp = path + L".tmp";
-    bool ok = false;
-    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
-        DWORD put = 0;
-        ok = (data.empty() || WriteFile(h, data.data(), (DWORD)data.size(), &put, nullptr)) && put == (DWORD)data.size() && FlushFileBuffers(h);
-        CloseHandle(h);
-        if (ok) ok = MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
-        if (!ok) DeleteFileW(tmp.c_str());
+    static std::atomic<unsigned long long> next{0};
+    const std::wstring prefix = path + L".tmp." + std::to_wstring(GetCurrentProcessId()) +
+                                L"." + std::to_wstring(GetTickCount64()) + L".";
+    std::wstring tmp;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (unsigned tryNo = 0; tryNo < 16; ++tryNo) {
+        tmp = prefix + std::to_wstring(next.fetch_add(1, std::memory_order_relaxed));
+        h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_FILE_EXISTS) return false;
     }
-    if (ok) return true;
-    // the folder does not allow a swap (some network shares do not): write in place, as Meridian always used to. Opening a file for writing
-    // empties it, so keep what was in it, and put that back if this write does not go through (disk full, the file taken away ...).
-    std::string old;
-    bool existed = false, haveOld = false;
-    {
-        HANDLE r = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (r != INVALID_HANDLE_VALUE) {
-            existed = true;
-            LARGE_INTEGER sz;
-            if (GetFileSizeEx(r, &sz) && sz.QuadPart >= 0 && sz.QuadPart <= (64LL << 20)) {
-                old.assign((size_t)sz.QuadPart, '\0');
-                DWORD got = 0;
-                haveOld = sz.QuadPart == 0 || (ReadFile(r, &old[0], (DWORD)sz.QuadPart, &got, nullptr) && got == (DWORD)sz.QuadPart);
-            }
-            CloseHandle(r);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    size_t done = 0;
+    while (done < data.size()) {
+        const DWORD count = static_cast<DWORD>(std::min<size_t>(data.size() - done, 1024 * 1024));
+        DWORD written = 0;
+        if (!WriteFile(h, data.data() + done, count, &written, nullptr) || written == 0) break;
+        done += written;
+    }
+    bool ok = done == data.size() && FlushFileBuffers(h);
+    if (!CloseHandle(h)) ok = false;
+    if (ok) ok = MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+    if (!ok) DeleteFileW(tmp.c_str());
+    return ok;
+}
+
+ReadResult readText(const std::wstring& path, std::string& out) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND ? ReadResult::missing : ReadResult::failed;
+    }
+    LARGE_INTEGER size{};
+    bool ok = GetFileSizeEx(h, &size) && size.QuadPart >= 0 && size.QuadPart <= 8 * 1024 * 1024;
+    std::string bytes;
+    if (ok) {
+        bytes.resize(static_cast<size_t>(size.QuadPart));
+        size_t done = 0;
+        while (done < bytes.size()) {
+            const DWORD want = static_cast<DWORD>(std::min<size_t>(bytes.size() - done, 1024 * 1024));
+            DWORD got = 0;
+            if (!ReadFile(h, bytes.data() + done, want, &got, nullptr) || got == 0) { ok = false; break; }
+            done += got;
         }
     }
-    h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;                       // (nothing was opened for writing, so nothing was emptied)
-    DWORD put = 0;
-    ok = (data.empty() || WriteFile(h, data.data(), (DWORD)data.size(), &put, nullptr)) && put == (DWORD)data.size() && FlushFileBuffers(h);
     CloseHandle(h);
-    if (!ok) {
-        if (existed && haveOld) {
-            HANDLE w = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (w != INVALID_HANDLE_VALUE) { DWORD back = 0; if (!old.empty()) WriteFile(w, old.data(), (DWORD)old.size(), &back, nullptr); CloseHandle(w); }
-        } else if (!existed) DeleteFileW(path.c_str());                // a half-written file that did not exist before is not worth keeping
-    }
-    return ok;
+    if (!ok) return ReadResult::failed;
+    out.swap(bytes);
+    return ReadResult::ok;
 }
 
 void appendLog(const std::wstring& path, const std::string& text, unsigned maxBytes, unsigned keepBytes) {
     WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeHigh == 0 && fa.nFileSizeLow > maxBytes) {
-        HANDLE r = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (r != INVALID_HANDLE_VALUE) {
-            std::string tail(keepBytes, '\0');
-            DWORD got = 0;
-            LARGE_INTEGER pos;
-            pos.QuadPart = (LONGLONG)fa.nFileSizeLow - (LONGLONG)keepBytes;
-            if (pos.QuadPart < 0) pos.QuadPart = 0;
-            const bool read = SetFilePointerEx(r, pos, nullptr, FILE_BEGIN) && ReadFile(r, &tail[0], keepBytes, &got, nullptr);
-            CloseHandle(r);
-            if (read) {
-                tail.resize(got);
-                const size_t nl = tail.find('\n');
-                if (nl != std::string::npos) tail.erase(0, nl + 1);        // start on a whole line
-                atomicWrite(path, tail);
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) {
+        const ULONGLONG fileSz = ((ULONGLONG)fa.nFileSizeHigh << 32) | (ULONGLONG)fa.nFileSizeLow;
+        if (fileSz > (ULONGLONG)maxBytes) {
+            HANDLE r = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (r != INVALID_HANDLE_VALUE) {
+                std::string tail(keepBytes, '\0');
+                DWORD got = 0;
+                LARGE_INTEGER pos{};
+                pos.QuadPart = (fileSz > (ULONGLONG)keepBytes) ? (LONGLONG)(fileSz - (ULONGLONG)keepBytes) : 0LL;
+                const bool read = SetFilePointerEx(r, pos, nullptr, FILE_BEGIN) && ReadFile(r, &tail[0], keepBytes, &got, nullptr);
+                CloseHandle(r);
+                if (read) {
+                    tail.resize(got);
+                    const size_t nl = tail.find('\n');
+                    if (nl != std::string::npos) tail.erase(0, nl + 1);        // start on a whole line
+                    atomicWrite(path, tail);
+                }
             }
         }
     }

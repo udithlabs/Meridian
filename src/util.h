@@ -124,7 +124,7 @@ inline int daysInMonth(int y, int m) {
 inline bool validDate(int y, int m, int d) { return y >= 1900 && y <= 2200 && m >= 1 && m <= 12 && d >= 1 && d <= daysInMonth(y, m); }
 // a date that repeats every year: 29 February counts (it is shown on 28 February in years that have no 29th)
 inline bool validDayMonth(int m, int d) { return m >= 1 && m <= 12 && d >= 1 && d <= (m == 2 ? 29 : daysInMonth(2001, m)); }
-inline bool validTimeOfDay(int hh, int mm) { return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59; }
+inline bool validTimeOfDay(int hh, int mm, int ss = 0) { return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 59; }
 inline bool onlySpace(const char* p) { while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p; return *p == 0; }
 // "YYYY-MM-DD" and nothing else (spaces at the ends are fine)
 inline bool parseDateStrict(const std::string& s, int& y, int& m, int& d) {
@@ -197,8 +197,8 @@ inline std::string fmtDeltaMinSec(double sec) {
 
 inline std::string compass16(double az) {
     static const char* n[16] = {"N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"};
-    int i = (int)std::floor(astro::norm360(az) / 22.5 + 0.5) % 16;
-    return n[i];
+    if (!std::isfinite(az)) return "N";
+    return n[((int)std::floor(astro::norm360(az) / 22.5 + 0.5)) & 15];
 }
 
 inline std::string ordinalDay(int d) { return fmt("%d", d); }

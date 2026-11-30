@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 OUT=${TMPDIR:-/tmp}/meridian-tests; mkdir -p "$OUT"
 CXX=${CXX:-g++}
 SAN="-fsanitize=address,undefined"
-FLAGS="-std=c++17 -Wall -Wextra -Wno-unused-parameter -I src $SAN"
+FLAGS="-std=c++17 -Wall -Wextra -Wno-unused-parameter -pthread -I src $SAN"
 run() { name=$1; shift; echo "== $name"; $CXX $FLAGS "$@" -o "$OUT/$name" && "$OUT/$name"; }
 run expr_test      tests/expr_test.cpp src/expr.cpp
 run minijson_test  tests/minijson_test.cpp
@@ -26,7 +26,8 @@ run regression_295_test tests/regression_295_test.cpp src/astro.cpp src/storms.c
 run regression_297_test tests/regression_297_test.cpp src/astro.cpp src/holidays.cpp src/skyevents.cpp src/today.cpp src/weather.cpp
 run regression_298_test tests/regression_298_test.cpp
 run regression_300_test tests/regression_300_test.cpp src/spacewx.cpp src/astro.cpp
+run quakes_test    tests/quakes_test.cpp src/quakes.cpp src/astro.cpp
 # the setup's install-folder check (header only, no Windows needed)
-echo "== pathcheck_test"; $CXX $FLAGS -I setup tests/pathcheck_test.cpp -o "$OUT/pathcheck_test" && "$OUT/pathcheck_test"
-echo "== song_test"; $CXX $FLAGS -I setup tests/song_test.cpp -o "$OUT/song_test" && "$OUT/song_test"          # (the setup's music: how it is kept, the decoding and the volume)
+run pathcheck_test -I setup tests/pathcheck_test.cpp
+run song_test      -I setup tests/song_test.cpp
 echo "all test programs passed"

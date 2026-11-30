@@ -128,7 +128,7 @@ struct UI {
     Ctx& c; App& a; Gfx& g; const Palette& P; float s;
     explicit UI(Ctx& cc) : c(cc), a(cc.a), g(cc.g), P(cc.P), s(cc.s) {}
 
-    bool over(float x, float y, float w, float h) const { return a.mouseX >= x && a.mouseX <= x + w && a.mouseY >= y && a.mouseY <= y + h; }
+    bool over(float x, float y, float w, float h) const { return !a.showHelp && a.mouseX >= x && a.mouseX <= x + w && a.mouseY >= y && a.mouseY <= y + h; }
     void act(float x, float y, float w, float h, std::function<void()> f, uint64_t glassKey = 0) { a.addAction(x, y, w, h, std::move(f), glassKey); }
     float capMid(FontId f, float size, float mid) { return mid + g.capHeight(f, size) * 0.5f; }
     Color acc() const { return tint(P, P.accent); }
@@ -295,10 +295,10 @@ struct UI {
     }
 
     // a pill that flows: advances x, wraps at right
-    void chip(float& x, float& y, float x0, float right, const std::string& label, bool on, std::function<void()> fn) {
-        const float fs = 15.f * s, h = 34 * s, gap = 8 * s;
+    void chip(float& x, float& y, float x0, float right, const std::string& label, bool on, std::function<void()> fn, float pad = 14.f) {
+        const float fs = 15.f * s, h = 34 * s, gap = (pad < 12.f ? 6.f : 8.f) * s;
         const std::wstring t = Ws(label);
-        const float w = g.textWidth(F_LIGHT, fs, t) + 28 * s;
+        const float w = g.textWidth(F_LIGHT, fs, t) + 2.f * pad * s;
         if (x + w > right && x > x0) { x = x0; y += h + gap; }
         const bool hv = over(x, y, w, h);
         const uint64_t gkey = settingsGlassKey(a.settingsTab, "chip", label.c_str());
@@ -350,7 +350,7 @@ struct UI {
             size_t lo = sc, hi = full.size();                                                                    // how much of it fits
             while (lo < hi) { const size_t mid = (lo + hi + 1) / 2; if (W(sc, mid - sc) <= avail) lo = mid; else hi = mid - 1; }
             size_t eW = lo; if (eW > sc && eW < full.size() && isLow(eW)) --eW;
-            if (full.empty()) g.text(F_LIGHT, fs, x + padX, base, Ws(placeholder), mulA(P.ink3, 0.8f));
+            if (full.empty()) g.text(F_LIGHT, fs, x + padX, base, g.ellipsize(F_LIGHT, fs, Ws(placeholder), std::max(20.f, avail)), mulA(P.ink3, 0.8f));
             if (foc && selHi > selLo) {
                 const size_t s0 = std::max(selLo, sc), s1 = std::min(selHi, eW);
                 if (s1 > s0) { const float xa = W(sc, s0 - sc), xb = W(sc, s1 - sc); g.fillRect(x + padX + xa, by + boxH * 0.5f - 12 * s, xb - xa, 24 * s, selCol); }
@@ -402,7 +402,7 @@ struct UI {
                 a.textScroll = (size_t)first;
                 a.textLines.resize(startW.size()); for (size_t i = 0; i < startW.size(); ++i) a.textLines[i] = map->byteAt[std::min(startW[i], map->byteAt.size() - 1)];   // for Up / Down / Home / End
             }
-            if (full.empty()) g.text(F_LIGHT, fs, x + padX, by + 14 * s + fs, Ws(placeholder), mulA(P.ink3, 0.8f));
+            if (full.empty()) g.text(F_LIGHT, fs, x + padX, by + 14 * s + fs, g.ellipsize(F_LIGHT, fs, Ws(placeholder), std::max(20.f, avail)), mulA(P.ink3, 0.8f));
             const float y0 = by + 12 * s + fs;
             const int last = std::min(nLines, first + fit);
             for (int i = first; i < last; ++i) {
@@ -430,7 +430,8 @@ struct UI {
             ap->textTarget = tp; ap->textMulti = multi; ap->textMax = maxLen; ap->textNumeric = numeric; ap->textChanged = onChange; ap->textClicked = true;
             if (!same) { ap->ted.reset(0); ap->textScroll = 0; ap->textLines.clear(); }
             ap->textFocusAt = ap->now;
-            if (ap->dblClick) textedit::selectAll(*tp, ap->ted);
+            if (ap->settingsActFromKey) textedit::moveTo(*tp, ap->ted, tp->size(), false);
+            else if (ap->dblClick) textedit::selectAll(*tp, ap->ted);
             else textedit::moveTo(*tp, ap->ted, map->pick(ap->mouseX, ap->mouseY), false);
         });
         return lh + boxH + 12 * s;
@@ -982,7 +983,8 @@ void tabHolidays(UI& u, float x, float y, float w, float h) {
 // ---------------------------------------------------------------- sky map orientation
 const char* compassWord(double deg) {
     static const char* n[16] = {"N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"};
-    return n[(int)std::floor(astro::norm360(deg) / 22.5 + 0.5) % 16];
+    if (!std::isfinite(deg)) return "N";
+    return n[((int)std::floor(astro::norm360(deg) / 22.5 + 0.5)) & 15];
 }
 
 void tabSkyMap(UI& u, float x, float y, float w, float h) {
@@ -1011,8 +1013,13 @@ void tabSkyMap(UI& u, float x, float y, float w, float h) {
         g.fillCircle(dcx + nr * std::sin(ang), dcy - nr * std::cos(ang), 6.5f * s, u.acc());
         g.fillCircle(dcx, dcy, 4.f * s, mulA(P.ink, 0.5f));
         u.act(dcx - R, dcy - R, 2 * R, 2 * R, [ap, dcx, dcy] {
-            const double ang = astro::deg(std::atan2((double)(ap->mouseX - dcx), -(double)(ap->mouseY - dcy)));
-            ap->skyHeadingSet(std::round(ang)); ap->edHeading.clear(); ap->cmd(CMD_SAVE);
+            if (ap->settingsActFromKey) {
+                ap->skyHeadingSet(astro::norm360(std::round(ap->skyHeadingCur) + 45.0));
+            } else {
+                const double ang = astro::deg(std::atan2((double)(ap->mouseX - dcx), -(double)(ap->mouseY - dcy)));
+                ap->skyHeadingSet(std::round(ang));
+            }
+            ap->edHeading.clear(); ap->cmd(CMD_SAVE);
         });
     }
     {   // readout
@@ -1308,24 +1315,24 @@ void tabWeather(UI& u, float x, float y, float w, float h) {
     }
     yy += u.field(x, yy, lw, 38 * s, "Contact for MET Norway / NWS  (optional)", st.contact, 80, false, false, [ap] { ap->cmd(CMD_WEATHER_CFG); ap->cmd(CMD_SAVE); }, "an email or a website");
     {
-        auto lines = g.wrap(F_LIGHT, 12.8f * s, L"Keys & contact stay local in settings.ini. WeatherAPI and OpenWeatherMap also serve as Air Quality backups.", lw, 0, 2);
+        auto lines = g.wrap(F_LIGHT, 12.8f * s, L"Each key is sent to its provider. MET Norway and NWS receive your optional contact. Values are saved in settings.ini.", lw, 0, 2);
         float ty = yy + 10 * s;
         for (auto& l : lines) { g.text(F_LIGHT, 12.8f * s, x, ty + 11 * s, l, P.ink3); ty += 17 * s; }
     }
 
-    // ---- right: last refreshed
+    // ---- right: last refreshed, cyclones, and opt-in earthquake alerts
     g.line(rx - gap * 0.5f, y, rx - gap * 0.5f, y + h - 10 * s, P.line, std::max(1.f, s), false);
     float ry = y;
-    u.sectionLabel(rx, ry, "Weather, last fetched"); ry += 34 * s;
+    u.sectionLabel(rx, ry, "Weather, last fetched"); ry += 28 * s;
     {
         const bool have = a.wx.valid && a.wx.fetched > 0;
-        g.text(F_SERIF, 34.f * s, rx, ry + 26 * s, g.ellipsize(F_SERIF, 34.f * s, Ws(have ? stampText(a, a.wx.fetched) : std::string("Nothing yet")), rw), P.ink);
-        ry += 40 * s;
+        g.text(F_SERIF, 29.f * s, rx, ry + 22 * s, g.ellipsize(F_SERIF, 29.f * s, Ws(have ? stampText(a, a.wx.fetched) : std::string("Nothing yet")), rw), P.ink);
+        ry += 34 * s;
         std::string from = have ? (a.wx.source.empty() ? std::string("from a saved copy") : "from " + a.wx.source) : std::string();
         std::string line = have ? agoText(a.now, a.wx.fetched) + "  \xC2\xB7  " + from : (a.wxOffline ? a.wxStatus : std::string("Waiting for the first answer"));
         if (have && a.wxOffline) line += "  \xC2\xB7  " + a.wxStatus;
-        g.text(F_LIGHT, 16.5f * s, rx, ry + 14 * s, g.ellipsize(F_LIGHT, 16.5f * s, Ws(line), rw), have && !a.wxOffline ? P.ink2 : rgb(0xFF9F7A));
-        ry += 28 * s;
+        g.text(F_LIGHT, 15.f * s, rx, ry + 13 * s, g.ellipsize(F_LIGHT, 15.f * s, Ws(line), rw), have && !a.wxOffline ? P.ink2 : rgb(0xFF9F7A));
+        ry += 23 * s;
         if (have) {
             const std::string aqSrc = a.wx.airSource.empty() ? std::string("Open-Meteo") : a.wx.airSource;
             const bool aqFresh = weather::airFresh(a.wx, a.now);
@@ -1333,35 +1340,102 @@ void tabWeather(UI& u, float x, float y, float w, float h) {
                 ? fmt("Air quality from %s  \xC2\xB7  %s %.0f (%s)", aqSrc.c_str(), weather::aqiScaleName(a.wx.aqiScale), a.wx.aqi, weather::aqiLabel(a.wx.aqi, a.wx.aqiScale))
                 : (a.wx.hasAir ? fmt("Air quality from %s  \xC2\xB7  stale reading (refreshing)", aqSrc.c_str())
                                : std::string("Air quality  \xC2\xB7  waiting or unavailable (retrying automatically)"));
-            g.text(F_LIGHT, 14.5f * s, rx, ry + 14 * s, g.ellipsize(F_LIGHT, 14.5f * s, Ws(air), rw), P.ink3);
-            ry += 26 * s;
+            g.text(F_LIGHT, 13.5f * s, rx, ry + 12 * s, g.ellipsize(F_LIGHT, 13.5f * s, Ws(air), rw), P.ink3);
+            ry += 22 * s;
         }
-        if (a.wxStatus == "Refreshing\xE2\x80\xA6") { g.text(F_LIGHT, 14.5f * s, rx, ry + 14 * s, L"Asking the sources…", u.acc()); ry += 24 * s; }
-        ry += 8 * s;
+        if (a.wxStatus == "Refreshing\xE2\x80\xA6") { g.text(F_LIGHT, 13.5f * s, rx, ry + 12 * s, L"Asking the sources\u2026", u.acc()); ry += 20 * s; }
+        ry += 6 * s;
         float bx = rx;
-        bx += u.buttonAuto(bx, ry, L"REFRESH WEATHER", [ap] { ap->cmd(CMD_WEATHER_REFRESH); }, true) + 10 * s;
-        u.buttonAuto(bx, ry, L"OPEN LOG", [ap] { ap->cmd(CMD_OPEN_LOG); });
-        ry += 56 * s;
+        bx += u.buttonAuto(bx, ry, L"REFRESH WEATHER", [ap] { ap->cmd(CMD_WEATHER_REFRESH); }, true, settingsGlassKey(a.settingsTab, "btn", "refresh_weather")) + 10 * s;
+        u.buttonAuto(bx, ry, L"OPEN LOG", [ap] { ap->cmd(CMD_OPEN_LOG); }, false, settingsGlassKey(a.settingsTab, "btn", "open_log"));
+        ry += 46 * s;
     }
-    u.divider(rx, ry, rw); ry += 22 * s;
-    u.sectionLabel(rx, ry, "Cyclones and storms, last fetched"); ry += 34 * s;
+    u.divider(rx, ry, rw); ry += 16 * s;
+    u.sectionLabel(rx, ry, "Cyclones and storms, last fetched"); ry += 26 * s;
     {
         const double stormAt = a.stormData.fetched > 0 ? a.stormData.fetched : a.stormOk;
         const bool have = stormAt > 0;
         if (!st.stormWatch) {
-            g.text(F_SERIF, 30.f * s, rx, ry + 24 * s, L"Switched off", P.ink2); ry += 38 * s;
-            g.text(F_LIGHT, 15.f * s, rx, ry + 14 * s, L"Turn on \"Show storms near me\" on the Quiet tab. Nothing is downloaded while it is off.", P.ink3); ry += 30 * s;
+            g.text(F_LIGHT, 15.f * s, rx, ry + 13 * s, g.ellipsize(F_LIGHT, 15.f * s, L"Switched off (Quiet tab). Nothing is downloaded while off.", rw), P.ink3); ry += 28 * s;
         } else {
-            g.text(F_SERIF, 30.f * s, rx, ry + 24 * s, g.ellipsize(F_SERIF, 30.f * s, Ws(have ? stampText(a, stormAt) : std::string("Nothing yet")), rw), P.ink);
-            ry += 38 * s;
             std::string line = a.stormBusy ? std::string("Asking for storm reports\xE2\x80\xA6")
-                             : have ? agoText(a.now, stormAt) + "  \xC2\xB7  from " + (a.stormData.source.empty() ? std::string("GDACS") : a.stormData.source) + fmt("  \xC2\xB7  %d active in the world", (int)a.stormData.list.size())
-                             : std::string("Waiting for the first report (GDACS, then NASA EONET)");
-            { auto ls = g.wrap(F_LIGHT, 16.5f * s, Ws(line), rw, 0, 2); for (auto& l : ls) { g.text(F_LIGHT, 16.5f * s, rx, ry + 14 * s, l, P.ink2); ry += 23 * s; } ry += 5 * s; }
-            if (!a.stormErr.empty() && !a.stormBusy) { g.text(F_LIGHT, 14.5f * s, rx, ry + 14 * s, g.ellipsize(F_LIGHT, 14.5f * s, Ws("Last try failed: " + a.stormErr), rw), rgb(0xFF9F7A)); ry += 24 * s; }
+                             : have ? stampText(a, stormAt) + "  \xC2\xB7  " + (a.stormData.source.empty() ? std::string("GDACS") : a.stormData.source) + fmt("  \xC2\xB7  %d active", (int)a.stormData.list.size())
+                             : std::string("Waiting for first report (GDACS, NASA EONET)");
+            g.text(F_LIGHT, 15.f * s, rx, ry + 13 * s, g.ellipsize(F_LIGHT, 15.f * s, Ws(line), rw), P.ink2); ry += 22 * s;
+            if (!a.stormErr.empty() && !a.stormBusy) { g.text(F_LIGHT, 13.5f * s, rx, ry + 12 * s, g.ellipsize(F_LIGHT, 13.5f * s, Ws("Last try failed: " + a.stormErr), rw), rgb(0xFF9F7A)); ry += 20 * s; }
+            ry += 4 * s;
+            u.buttonAuto(rx, ry, L"REFRESH STORMS", [ap] { ap->cmd(CMD_STORM_REFRESH); }, false, settingsGlassKey(a.settingsTab, "btn", "refresh_storms"));
+            ry += 44 * s;
+        }
+    }
+    u.divider(rx, ry, rw); ry += 16 * s;
+    u.sectionLabel(rx, ry, "Earthquake alerts (opt-in)"); ry += 24 * s;
+    {
+        ry += u.toggle(rx, ry, rw, "Earthquake alerts near me", "Fast 60s USGS feed \xC2\xB7 filtered locally on this PC", st.quakeWatch, [ap] { ap->cmd(CMD_QUAKE_CFG); });
+        if (!st.quakeWatch) {
+            auto ls = g.wrap(F_LIGHT, 13.5f * s, L"Off by default — zero seismic data is downloaded while off. Turn on for live alerts within your chosen radius.", rw, 0, 2);
+            for (auto& l : ls) { g.text(F_LIGHT, 13.5f * s, rx, ry + 12 * s, l, P.ink3); ry += 18 * s; }
             ry += 8 * s;
-            u.buttonAuto(rx, ry, L"REFRESH STORMS", [ap] { ap->cmd(CMD_STORM_REFRESH); }, true);
-            ry += 54 * s;
+            u.buttonAuto(rx, ry, L"TEST ALERT", [ap] { ap->cmd(CMD_QUAKE_TEST); }, false, settingsGlassKey(a.settingsTab, "btn", "quake_test"));
+        } else {
+            // Two compact side-by-side toggles: Danger sound & Show details
+            const float halfG = 22 * s, halfW = (rw - halfG) * 0.5f;
+            const float rowH = 42 * s, mid = ry + rowH * 0.5f;
+            auto miniToggle = [&](float tx, const char* lbl, bool& val, const char* keyId) {
+                const bool hv = u.over(tx - 8 * s, ry, halfW + 16 * s, rowH);
+                if (hv) g.fillRoundRect(tx - 8 * s, ry + 2 * s, halfW + 16 * s, rowH - 4 * s, 12 * s, mulA(P.ink, 0.05f));
+                g.text(F_LIGHT, 16.5f * s, tx, u.capMid(F_LIGHT, 16.5f * s, mid), g.ellipsize(F_LIGHT, 16.5f * s, Ws(lbl), halfW - 58 * s), P.ink);
+                const uint64_t gk = settingsGlassKey(a.settingsTab, "qtog", keyId);
+                u.drawSwitch(tx + halfW, mid, val, gk, hv);
+                bool* vp = &val;
+                u.act(tx - 8 * s, ry, halfW + 16 * s, rowH, [vp, ap] { *vp = !*vp; ap->quakesChanged(); ap->cmd(CMD_QUAKE_CFG); ap->cmd(CMD_SAVE); }, gk);
+            };
+            miniToggle(rx, "Danger sound", st.quakeSound, "sound");
+            miniToggle(rx + halfW + halfG, "Show details", st.quakeDetails, "details");
+            ry += rowH + 8 * s;
+
+            // Radius chips (km) — all 4 fit cleanly on one aligned row (including portrait/narrow layouts)
+            const bool tightChips = rw < 370 * s;
+            const float chipLblW = tightChips ? 56 * s : 68 * s;
+            const float chipPad = tightChips ? 7.f : 14.f;
+            {
+                g.text(F_MONO, 11.f * s, rx, ry + 20 * s, L"RADIUS", P.ink3, Align::Left, 0.12f);
+                static const int kRads[4] = {250, 500, 1000, 2000};
+                float cx = rx + chipLblW, cy = ry;
+                for (int rkm : kRads) {
+                    u.chip(cx, cy, rx + chipLblW, rx + rw + 4 * s, fmt("%d", rkm), st.quakeRadiusKm == rkm, [ap, rkm] {
+                        ap->st.quakeRadiusKm = rkm; ap->quakesChanged(); ap->cmd(CMD_SAVE);
+                    }, chipPad);
+                }
+                if (cx + 22 * s <= rx + rw + 6 * s) g.text(F_MONO, 11.5f * s, cx + 2 * s, cy + 21 * s, L"KM", P.ink3, Align::Left, 0.10f);
+                ry = cy + 42 * s;
+            }
+            // Min magnitude chips
+            {
+                g.text(F_MONO, 11.f * s, rx, ry + 20 * s, L"MIN MAG", P.ink3, Align::Left, 0.12f);
+                static const double kMags[4] = {3.5, 4.5, 5.0, 6.0};
+                float cx = rx + chipLblW, cy = ry;
+                for (double mg : kMags) {
+                    u.chip(cx, cy, rx + chipLblW, rx + rw + 4 * s, fmt("M%.1f+", mg), std::fabs(st.quakeMinMag - mg) < 0.05, [ap, mg] {
+                        ap->st.quakeMinMag = mg; ap->quakesChanged(); ap->cmd(CMD_SAVE);
+                    }, chipPad);
+                }
+                ry = cy + 42 * s;
+            }
+            const double qAt = a.quakeData.fetched > 0 ? a.quakeData.fetched : a.quakeOk;
+            const bool degraded = a.quakeData.valid && a.quakeData.feedMinMag > st.quakeMinMag + 0.05;
+            std::string qLine;
+            if (!a.located) qLine = "Confirm your home in Place first — alerts pause until set";
+            else if (a.quakeBusy) qLine = "Checking USGS seismic feed\xE2\x80\xA6";
+            else if (!a.quakeErr.empty()) qLine = "Last check failed: " + a.quakeErr;
+            else if (degraded) qLine = fmt("Backup USGS M%.1f+ feed only (M%.1f\xE2\x80\x93%.1f unavailable)", a.quakeData.feedMinMag, st.quakeMinMag, a.quakeData.feedMinMag - 0.1);
+            else if (qAt > 0) qLine = fmt("Watching %s \xC2\xB7 %s \xC2\xB7 %d within %d km (M%.1f+)", a.home.name.empty() ? "home" : a.home.name.c_str(), agoText(a.now, qAt).c_str(), (int)a.quakeNear.size(), st.quakeRadiusKm, st.quakeMinMag);
+            else qLine = fmt("Watching %s \xC2\xB7 waiting for first USGS check (60s)", a.home.name.empty() ? "home" : a.home.name.c_str());
+            g.text(F_LIGHT, 13.5f * s, rx, ry + 12 * s, g.ellipsize(F_LIGHT, 13.5f * s, Ws(qLine), rw), (a.quakeErr.empty() && !degraded && a.located) ? P.ink3 : rgb(0xFF9F7A));
+            ry += 22 * s;
+            float bx = rx;
+            bx += u.buttonAuto(bx, ry, L"CHECK NOW", [ap] { ap->cmd(CMD_QUAKE_REFRESH); }, true, settingsGlassKey(a.settingsTab, "btn", "quake_refresh")) + 10 * s;
+            u.buttonAuto(bx, ry, L"TEST ALERT", [ap] { ap->cmd(CMD_QUAKE_TEST); }, false, settingsGlassKey(a.settingsTab, "btn", "quake_test"));
         }
     }
     (void)h;
@@ -1370,23 +1444,32 @@ void tabWeather(UI& u, float x, float y, float w, float h) {
 // ---------------------------------------------------------------- place
 // the line under the location name: where it came from and how sure it is
 std::string locStatusText(const App& a) {
-    if (a.locBusy) return "Asking Windows for your position (GPS or Wi-Fi), then your internet address. This can take up to 20 seconds.";
-    if (!a.located) return "Not found yet. Press the button. Until then Meridian shows its built-in default place.";
+    if (a.locBusy) {
+        return a.locRunningGps
+            ? "Asking Windows System GPS / Wi-Fi for your exact position. This can take up to 18 seconds."
+            : "Looking up your city from your network connection (default). Turn on Use system GPS above for exact coordinates.";
+    }
+    if (!a.located) {
+        return a.st.useGps
+            ? "Not found yet. Press FIND MY LOCATION to ask Windows System GPS, or type your place by hand."
+            : "Not found yet. Press the button. Until then Meridian shows its built-in default place.";
+    }
     if (a.locSource.empty()) return "Saved in settings.ini. Press the button to find where you are right now.";
     if (a.locSource == "set by hand") return "Set by hand. Kept until you press FIND MY LOCATION.";
     std::string t = "Found by " + a.locSource;
     if (a.locAcc >= 0) t += a.locAcc < 1000 ? fmt(", within about %d m", (int)std::lround(std::max(10.0, a.locAcc))) : fmt(", within about %.0f km", a.locAcc / 1000.0);
-    else if (a.locSource == "IP address") t += " (city level only)";
-    t += "  \xC2\xB7  " + stampText(a, a.locAt) + ". Kept until you press the button again.";
-    if (a.locSource == "IP address") t += " An internet address can be off by a whole city: if it looks wrong, type the place below.";
+    else if (a.locSource == "IP address") t += " (network city level)";
+    t += "  \xC2\xB7  " + stampText(a, a.locAt) + ".";
+    if (a.locSource == "IP address") t += " ISPs can point to a hub city: turn on Use system GPS above for exact coordinates, or type it in.";
     return t;
 }
 void applyHomeEdit(App* ap) {
     double la, lo; std::string nm = cleanName(ap->edName);
     if (nm.empty() || !parseNum(ap->edLat, -89, 89, la) || !parseNum(ap->edLon, -180, 180, lo)) return;
+    if (la != ap->home.lat || lo != ap->home.lon) ap->home.tz.clear();
     ap->home.name = nm; ap->home.lat = la; ap->home.lon = lo;
-    ap->home.tz = resolvePlaceWinTz(nm, la, lo);
     ap->homeCountry.clear(); ap->homeRegion.clear();       // a place typed by hand: its country is not known, the holidays work it out (Sri Lanka by position, else the Windows region)
+    ++ap->locGen; ap->locBusy = false;                     // invalidate any in-flight lookup so a stale reply cannot overwrite this manual choice
     ap->located = true; ap->locSource = "set by hand"; ap->locAcc = -1; ap->locAt = 0; ap->locErr.clear();
     if (ap->placeIdx < 0) ap->cmd(CMD_GEO_SOON);
     ap->cmd(CMD_SAVE);
@@ -1397,36 +1480,43 @@ void tabPlace(UI& u, float x, float y, float w, float h) {
     const float lw = w * 0.44f, gap = 48 * s, rx = x + lw + gap, rw = w - lw - gap;
     auto onHome = [ap] { applyHomeEdit(ap); };
     float yy = y;
-    u.sectionLabel(x, yy, "Your location"); yy += 28 * s;
-    u.buttonAuto(x, yy, a.locBusy ? L"LOOKING\u2026" : L"FIND MY LOCATION", [ap] { ap->cmd(CMD_LOCATE); }, true);
-    yy += 48 * s;
-    g.text(F_SERIF, 30.f * s, x, yy + 24 * s, g.ellipsize(F_SERIF, 30.f * s, Ws(a.home.name), lw), P.ink); yy += 36 * s;
+    u.sectionLabel(x, yy, "Your location"); yy += 26 * s;
+    u.buttonAuto(x, yy, a.locBusy ? L"LOOKING\u2026" : L"FIND MY LOCATION", [ap] { ap->cmd(CMD_LOCATE); }, true, settingsGlassKey(a.settingsTab, "btn", "find_location"));
+    yy += 42 * s;
+    yy += u.toggle(x, yy, lw, "Use system GPS", "Off: network IP \xC2\xB7 On: Windows GPS / Wi-Fi", a.st.useGps, [ap] {
+        ++ap->locGen; ap->locBusy = false; ap->locErr.clear();
+    });
+    g.text(F_LIGHT, 12.2f * s, x, yy + 10 * s, g.ellipsize(F_LIGHT, 12.2f * s, L"Town names use BigDataCloud / OpenStreetMap (coords ~100 m).", lw), P.ink3);
+    yy += 20 * s;
+    g.text(F_SERIF, 28.f * s, x, yy + 22 * s, g.ellipsize(F_SERIF, 28.f * s, Ws(a.home.name), lw), P.ink); yy += 32 * s;
     {
-        auto ls = g.wrap(F_LIGHT, 14.5f * s, Ws(locStatusText(a)), lw, 0, 4);
-        for (auto& l : ls) { g.text(F_LIGHT, 14.5f * s, x, yy + 12 * s, l, P.ink2); yy += 20 * s; }
+        auto ls = g.wrap(F_LIGHT, 13.8f * s, Ws(locStatusText(a)), lw, 0, 3);
+        for (auto& l : ls) { g.text(F_LIGHT, 13.8f * s, x, yy + 11 * s, l, P.ink2); yy += 18 * s; }
         if (!a.locErr.empty() && !a.locBusy) {
-            auto es = g.wrap(F_LIGHT, 14.5f * s, Ws(a.locErr), lw, 0, 5);
+            auto es = g.wrap(F_LIGHT, 13.5f * s, Ws(a.locErr), lw, 0, 4);
             yy += 4 * s;
-            for (auto& l : es) { g.text(F_LIGHT, 14.5f * s, x, yy + 12 * s, l, rgb(0xFF9F7A)); yy += 20 * s; }
-            yy += 6 * s;
-            u.buttonAuto(x, yy, L"OPEN WINDOWS LOCATION SETTINGS", [ap] { ap->cmd(CMD_OPEN_LOCATION_SETTINGS); });
-            yy += 44 * s;
+            for (auto& l : es) { g.text(F_LIGHT, 13.5f * s, x, yy + 11 * s, l, rgb(0xFF9F7A)); yy += 18 * s; }
+            if (a.st.useGps) {
+                yy += 6 * s;
+                u.buttonAuto(x, yy, L"OPEN WINDOWS LOCATION SETTINGS", [ap] { ap->cmd(CMD_OPEN_LOCATION_SETTINGS); }, false, settingsGlassKey(a.settingsTab, "btn", "open_loc_settings"));
+                yy += 42 * s;
+            }
         }
-        yy += 8 * s;
+        yy += 6 * s;
     }
-    u.divider(x, yy, lw); yy += 16 * s;
-    u.sectionLabel(x, yy, "Or set it by hand"); yy += 28 * s;
-    yy += u.field(x, yy, lw, 46 * s, "Name", a.edName, 40, false, false, onHome);
+    u.divider(x, yy, lw); yy += 14 * s;
+    u.sectionLabel(x, yy, "Or set it by hand"); yy += 24 * s;
+    yy += u.field(x, yy, lw, 42 * s, "Name", a.edName, 40, false, false, onHome);
     const float half = (lw - 14 * s) * 0.5f;
-    u.field(x, yy, half, 46 * s, "Latitude", a.edLat, 12, true, false, onHome);
-    yy += u.field(x + half + 14 * s, yy, half, 46 * s, "Longitude", a.edLon, 12, true, false, onHome);
+    u.field(x, yy, half, 42 * s, "Latitude", a.edLat, 12, true, false, onHome);
+    yy += u.field(x + half + 14 * s, yy, half, 42 * s, "Longitude", a.edLon, 12, true, false, onHome);
     double t1, t2;
     const bool bad = !parseNum(a.edLat, -89, 89, t1) || !parseNum(a.edLon, -180, 180, t2);
-    g.text(F_LIGHT, 14.5f * s, x, yy + 6 * s, bad ? L"Latitude -89 to 89, longitude -180 to 180" : L"Positive is north and east, negative is south and west.", bad ? rgb(0xFF9F7A) : P.ink3);
-    yy += 36 * s;
-    if (yy + 62 * s < y + h) {
-        auto lines = g.wrap(F_LIGHT, 14.5f * s, L"Tip: right-click a spot in Google Maps and the first line of the menu is its latitude and longitude.", lw, 0, 3);
-        for (auto& l : lines) { g.text(F_LIGHT, 14.5f * s, x, yy + 12 * s, l, P.ink3); yy += 20 * s; }
+    g.text(F_LIGHT, 13.8f * s, x, yy + 4 * s, g.ellipsize(F_LIGHT, 13.8f * s, bad ? L"Latitude -89 to 89, longitude -180 to 180" : L"Positive is north and east, negative is south and west.", lw), bad ? rgb(0xFF9F7A) : P.ink3);
+    yy += 30 * s;
+    if (yy + 44 * s < y + h) {
+        auto lines = g.wrap(F_LIGHT, 13.5f * s, L"Tip: right-click a spot in Google Maps and the first line of the menu is its latitude and longitude.", lw, 0, 2);
+        for (auto& l : lines) { g.text(F_LIGHT, 13.5f * s, x, yy + 11 * s, l, P.ink3); yy += 18 * s; }
     }
 
     g.line(rx - gap * 0.5f, y, rx - gap * 0.5f, y + h - 10 * s, P.line, std::max(1.f, s), false);
@@ -1475,10 +1565,13 @@ void tabPlace(UI& u, float x, float y, float w, float h) {
     u.field(rx, ry, h2, 46 * s, "", a.addLat, 12, true, false, {}, "Latitude");
     u.field(rx + h2 + 14 * s, ry, h2, 46 * s, "", a.addLon, 12, true, false, {}, "Longitude");
     u.button(rx + rw - 96 * s, ry + 5 * s, 96 * s, 36 * s, L"ADD", [ap] {
+        if (ap->st.places.size() >= kMaxSavedPlaces) {
+            ap->setToast(L"The saved places list is full. Remove a place before adding another.");
+            return;
+        }
         double la, lo; std::string nm = cleanName(ap->addName);
         if (nm.empty() || !parseNum(ap->addLat, -89, 89, la) || !parseNum(ap->addLon, -180, 180, lo)) { ap->setToast(L"Enter a name, a latitude and a longitude"); return; }
         astro::Geo gg; gg.name = nm; gg.lat = la; gg.lon = lo;
-        gg.tz = resolvePlaceWinTz(nm, la, lo);
         ap->st.places.push_back(gg); ap->addName.clear(); ap->addLat.clear(); ap->addLon.clear(); ap->textTarget = nullptr;
         ap->cmd(CMD_SAVE); ap->setToast(L"Place added. Press N to switch between places");
     }, true);
@@ -1490,6 +1583,29 @@ void tabPlace(UI& u, float x, float y, float w, float h) {
 struct Release { const char* version; const char* name; std::vector<const char*> notes; const char* date = ""; };
 const std::vector<Release>& releaseNotes() {
     static const std::vector<Release> r = {
+        {"3.0.5.3", "Beacon", {
+            "Beacon. Authentic Wireless Emergency Alert (WEA / ShakeAlert) earthquake siren plus an engineering-review hardening pass closing every remaining installer ACID, recovery, migration, parser, overlay, and poller edge case.",
+            "Authentic Earthquake Alert Sound: replaces the melodic ringtone alarm with a real CC0 1.0 Public Domain Cell Broadcast / Wireless Emergency Alert attention tone (FCC 47 CFR 10.520 dual-tone 853 Hz + 960 Hz cadence, decoded from embedded M4A via Media Foundation with exact dual-tone fallback) and bundles its license in licenses\\QuakeAlert-CC0.txt.",
+            "Bulletproof Installer ACID, Crash Recovery & Uninstall: distinguishes registry read errors from missing keys during commit convergence, persists empty V2 manifests before deleting uninstall.exe so locked-file retries never fall back to legacy deletion, journals crash-durable fallback registry undo snapshots (.meridian-reg-undo), resumes interrupted folder moves cleanly across retries, upgrades V1-manifest Meridian.scr copies safely, shrinks staging/backup prefixes for 140+ char install paths, verifies settings and Uninstall-key removal before reporting success, matches screen savers strictly by resolved path, and never deletes user-created .old/.new files.",
+            "Error UI, Help Overlay, Parsers & Pollers: Setup's Error page now shows a full wrapped scrollable details box alongside always-visible recovery advice; real urgent earthquakes render and remain dismissible on top of the Help overlay; wttr.in disambiguates Pacific date-line offsets (such as Samoa UTC+13); WAQI checks time.iso and time.s without fabricating fresh timestamps on undated readings; and background space-weather/earthquake pollers own shared state safely across detached teardown.",
+        }, "30 Nov 2026"},
+        {"3.0.5.2", "Lodestar", {
+            "Lodestar. Deep adversarial reliability pass across the installer engine, Setup UI and silent CLI, real-time earthquake alerting, System GPS consent and cancellation, weather/storm parsers, and overlay input handling.",
+            "Bulletproof Installer ACID & Ownership: fails closed on locked or corrupt .meridian-manifest files (never falling back to legacy mode), gates forward journal convergence strictly on STATE COMMITTING with LastInstallOpId written last inside KTM registration, preserves backups until journal cleanup succeeds, checks FAT32/exFAT/SMB directory identity, rejects Windows DOS device names and malformed MPK payloads before allocation, cleans version-retired manifest files, and safely sweeps windowless or elevated Meridian processes.",
+            "Setup UI & Silent CLI Polish: adds a direct Clean up old folder action on Setup's completion page, caps and clips long space-free paths across Uninstall/Error/Done notices, supports trailing-backslash /D=\"...\\\" paths and silent exit code 5 on non-fatal warnings, cleans up deferred temp uninstallers on every exit path, and retries transient lock collisions on rapid uninstall-to-reinstall chains.",
+            "Earthquake, System GPS & UI Hardening: real urgent earthquakes preempt synthetic TEST ALERT banners (which now auto-expire cleanly), earthquake dismissals and alerts flush immediately to settings.ini and survive logoff (WM_ENDSESSION), Today quake ages tick live every minute, tsunami safety bulletins stay visible even in compact mode, WinRT GPS consent keeps rendering smoothly and cancels immediately on toggle/edit/exit, and weather/AQI/storm parsers guard against NaN, huge-timestamp loops, and invalid calendar dates.",
+        }, "27 Nov 2026"},
+        {"3.0.5.1", "Quartz", {
+            "Quartz maintenance update: unified file ownership preserving edited optional packs and independent LICENSE files with .meridian-new sidecars, two-phase file and registry commits with automatic rollback on denied registration, folder-bound uninstall.exe routing, USGS / Earthquakes Canada magnitude wording, and WinRT GPS consent generation tracking.",
+        }, "26 Nov 2026"},
+        {"3.0.5", "Quartz", {
+            "Quartz. Precision, frosted glass, and rock-solid footing — Liquid Glass Setup wizard with cleaned-up layouts, opt-in privacy-first Earthquake Alerts with danger alarm, opt-in True System GPS toggle, middle-mouse scrolling and Liquid Glass scrollbar sliders, plus comprehensive installer, weather, and resilience hardening.",
+            "Liquid Glass Setup Wizard & Layout Fixes: Meridian Setup now brings Liquid Glass specular sheen, hover bloom, gliding droplet toggle switches, expanding click ripples, and a draggable frosted glass scrollbar to every page, while fixing text clipping and overlaps across Welcome, Update, Uninstall, Make it yours, While you're away, What's new, All set, and Error.",
+            "Opt-in Earthquake Alerts (Privacy-First): off by default with zero network requests until enabled in Settings > Weather. When enabled, polls USGS global seismic feeds every 60 seconds and filters 100% locally by your chosen radius (250-2000 km) and magnitude (M3.5+-M6.0+) so your coordinates never leave your PC — with toggles for an urgent danger alarm sound and full details vs. compact alert banner.",
+            "Opt-in True System GPS Toggle: Settings > Place now keeps fast network IP lookup as the default while adding an optional Use system GPS (Windows Location) toggle powered by modern WinRT high-accuracy Windows Geolocation (with legacy COM fallback) — avoiding inaccurate ISP city routing without silently overwriting your place on failure.",
+            "Middle-Mouse Scrolling & Liquid Glass Sliders: Settings > About > What's new and Setup's What's new now support smooth wheel inertia, direct drag on a wider Liquid Glass pill scrollbar, and middle-mouse hold-drag or click-to-toggle autoscroll with a frosted anchor reticle.",
+            "Production Hardening: transactional installer journals and KTM registry commits, cross-process setup lock, safe directory-identity checks during move/uninstall, worker-owned WinHTTP lifetime safety, quantitative PM2.5-only AQI normalization, strict weather date/null validation, atomic non-destructive file saves, and deterministic release linking.",
+        }, "25 Nov 2026"},
         {"3.0.0", "Aurora", {
             "Aurora. Official v3 release featuring Museum-Grade Aurora Borealis powered by live NOAA Space Weather, a remade modern 3D Fisheye Crystal Sky Dome, a 3D Planetarium Solar System Orrery, photorealistic volumetric fBm Clouds, and wet-horizon clock reflections on Quiet.",
             "Museum-Grade Aurora Borealis & Live NOAA Space Weather: three depth-layered 3D perspective serpentine aurora curtains painted with vertical magnetic-field oxygen-emerald, seafoam-teal, violet-amethyst, and rose-magenta nitrogen-fringe ray striations — shimmering live on Quiet, softly crowning the Sky dome, previewable in Settings > Quiet (AURORA), featured in Focus Studio's Ambience Orb (now 15 studio backdrops), and triggered automatically at night from NOAA SWPC's live Planetary Kp-index geomagnetic storm feed.",
@@ -1681,7 +1797,7 @@ static std::string versionLine() {
 void tabAbout(UI& u, float x, float y, float w, float h) {
     App& a = u.a; Gfx& g = u.g; const Palette& P = u.P; const float s = u.s; App* ap = &a;
     if (a.aboutSub == 1) {                                                   // ---- features and what's new
-        u.backButton(x, y, [ap] { ap->aboutSub = 0; ap->aboutScroll = 0; });
+        u.backButton(x, y, [ap] { ap->aboutSub = 0; ap->aboutScroll = ap->aboutScrollTarget = 0; ap->stopAboutScrollModes(); });
         g.text(F_MONO_M, 12.5f * s, x + w, u.capMid(F_MONO_M, 12.5f * s, y + 18 * s), Ws(versionLine()), P.ink3, Align::Right, 0.14f);
         const float top = y + 58 * s, lw = w * 0.42f, gap = 44 * s, rx = x + lw + gap, rw = w - lw - gap;
         u.sectionLabel(x, top, "What it does");
@@ -1703,17 +1819,37 @@ void tabAbout(UI& u, float x, float y, float w, float h) {
             yy += 9 * s;
         }
         g.line(rx - gap * 0.5f, top, rx - gap * 0.5f, y + h - 10 * s, P.line, std::max(1.f, s), false);
-        // What's new: every version, newest first, in a column that scrolls (wheel, arrow keys, PageUp / PageDown, or click the bar)
+        // What's new: wheel inertia, middle-mouse scroll/autoscroll, keyboard navigation, and a draggable Liquid Glass scrollbar slider
         u.sectionLabel(rx, top, "What's new");
         const auto& rel = releaseNotes();
-        g.text(F_MONO, 11.f * s, x + w, top + 9 * s, Ws(util::fmt("%d VERSIONS  \xC2\xB7  SCROLL FOR EARLIER ONES", (int)rel.size())), P.ink3, Align::Right, 0.12f);
+        g.text(F_MONO, 11.f * s, x + w, top + 9 * s, Ws(util::fmt("%d VERSIONS  \xC2\xB7  WHEEL, MIDDLE-CLICK OR DRAG", (int)rel.size())), P.ink3, Align::Right, 0.12f);
         const float viewTop = top + 30 * s, viewBot = y + h - 6 * s, viewH = viewBot - viewTop;
-        const float textW = rw - 34 * s;
-        static float cachedW = -1, cachedS = -1; static std::vector<std::vector<std::vector<std::wstring>>> lineCache;     // the wrapped lines of every note, kept while the width and scale stay the same
+        const float textW = rw - 38 * s;
+        a.aboutViewX = rx - 10 * s; a.aboutViewY = viewTop; a.aboutViewW = rw + 20 * s; a.aboutViewH = viewH; a.aboutScale = s;
+        static float cachedW = -1, cachedS = -1; static std::vector<std::vector<std::vector<std::wstring>>> lineCache;
         if (cachedW != textW || cachedS != s || lineCache.size() != rel.size()) {
             lineCache.assign(rel.size(), {});
             for (size_t i = 0; i < rel.size(); ++i) for (const char* n : rel[i].notes) lineCache[i].push_back(g.wrap(F_LIGHT, 15.f * s, Ws(n), textW, 0, 16));
             cachedW = textW; cachedS = s;
+        }
+        // Step middle-mouse autoscroll velocity smoothly when active: hold-drag tracks outside all edges symmetrically,
+        // while click-to-toggle pauses cleanly whenever the pointer leaves the client area or Help is open.
+        if (!a.showHelp && a.midScrollActive && a.aboutScrollMax > 0.f && (a.midScrollHold || a.mouseInside)) {
+            const float dy = a.mouseY - a.midScrollOriginY;
+            const float dead = 12.f * s;
+            if (std::fabs(dy) > dead) {
+                const float mag = (std::fabs(dy) - dead) / std::max(0.35f, s);
+                const float speed = (dy > 0.f ? 1.f : -1.f) * std::min(2200.f, mag * 6.5f + mag * mag * 0.032f);
+                a.aboutScrollTarget = std::max(0.f, std::min(a.aboutScrollMax, a.aboutScrollTarget + speed * (float)a.dt));
+            }
+        }
+        a.aboutScrollTarget = std::max(0.f, std::min(a.aboutScrollMax, a.aboutScrollTarget));
+        if (a.aboutScrollDrag) {
+            a.aboutScroll = a.aboutScrollTarget;
+        } else {
+            const float k = 1.f - std::exp(-18.f * (float)std::max(0.001, std::min(0.1, a.dt)));
+            a.aboutScroll += (a.aboutScrollTarget - a.aboutScroll) * k;
+            if (std::fabs(a.aboutScrollTarget - a.aboutScroll) < 0.25f) a.aboutScroll = a.aboutScrollTarget;
         }
         a.aboutScroll = std::max(0.f, std::min(a.aboutScrollMax, a.aboutScroll));
         g.pushClip(rx - 10 * s, viewTop, rw + 20 * s, viewH);
@@ -1723,7 +1859,7 @@ void tabAbout(UI& u, float x, float y, float w, float h) {
             if (ry + 40 * s > viewTop && ry < viewBot) {
                 const std::wstring title = Ws(std::string(r.version) + "  \xC2\xB7  " + r.name);
                 g.text(F_SERIF, 28.f * s, rx, ry + 22 * s, title, P.ink);
-                float hx = rx + g.textWidth(F_SERIF, 28.f * s, title) + 14 * s;                // then the date, then CURRENT on the newest one
+                float hx = rx + g.textWidth(F_SERIF, 28.f * s, title) + 14 * s;
                 if (r.date && *r.date) {
                     std::string d = r.date; for (char& c : d) c = (char)std::toupper((unsigned char)c);
                     const std::wstring dw = Ws(d);
@@ -1746,27 +1882,77 @@ void tabAbout(UI& u, float x, float y, float w, float h) {
         g.popClip();
         const float contentH = (ry - (viewTop - a.aboutScroll * s)) - 12 * s;
         a.aboutScrollMax = std::max(0.f, (contentH - viewH) / s);
-        if (a.aboutScrollMax > 0) {                                           // the scroll bar: click anywhere on it to jump there
-            const float bx = x + w - 5 * s, bw = 4 * s;
-            g.fillRoundRect(bx, viewTop, bw, viewH, bw * 0.5f, mulA(P.ink, 0.07f));
-            const float th = std::max(34 * s, viewH * viewH / contentH);
-            const float ty = viewTop + (viewH - th) * (a.aboutScroll / a.aboutScrollMax);
-            g.fillRoundRect(bx, ty, bw, th, bw * 0.5f, mulA(P.ink, 0.35f));
+        if (a.aboutScroll > a.aboutScrollMax) a.aboutScroll = a.aboutScrollMax;
+        if (a.aboutScrollTarget > a.aboutScrollMax) a.aboutScrollTarget = a.aboutScrollMax;
+        if (a.aboutScrollMax > 0) {
+            // Draggable Liquid Glass scrollbar track + specular pill slider
+            const float bw = 10.f * s;
+            const float bx = x + w - bw;
+            const float th = std::max(44.f * s, viewH * viewH / std::max(viewH, contentH));
+            const float ty = viewTop + (viewH - th) * (a.aboutScroll / std::max(1.f, a.aboutScrollMax));
+            a.aboutBarX = bx; a.aboutBarY = viewTop; a.aboutBarW = bw; a.aboutBarH = viewH;
+            a.aboutThumbY = ty; a.aboutThumbH = th;
+            const bool trackHv = u.over(bx - 10 * s, viewTop, bw + 20 * s, viewH) || a.aboutScrollDrag;
+            const bool thumbHv = u.over(bx - 10 * s, ty - 4 * s, bw + 20 * s, th + 8 * s) || a.aboutScrollDrag;
+            // Frosted glass track groove
+            g.fillRoundRect(bx, viewTop, bw, viewH, bw * 0.5f, mulA(P.ink, trackHv ? 0.11f : 0.06f));
+            g.strokeRoundRect(bx + 0.5f, viewTop + 0.5f, std::max(1.f, bw - 1.f), std::max(1.f, viewH - 1.f), bw * 0.5f, mulA(P.line, trackHv ? 0.95f : 0.55f), std::max(1.f, s));
+            // Liquid Glass pill thumb with hover lift, specular glint, and drag glow
+            const uint64_t sbKey = settingsGlassKey(a.settingsTab, "scroll", "about_thumb");
+            const float pad = 1.5f * s;
+            const float tx = bx + pad, tw = std::max(4.f, bw - 2.f * pad);
+            const glassfx::Pose gp = a.glass.pose(sbKey, tx, ty, tw, th, tw * 0.5f, s, thumbHv, false);
+            if (thumbHv || a.aboutScrollDrag) {
+                g.glowEllipse(gp.x + gp.w * 0.5f, gp.y + gp.h * 0.5f, gp.w * 2.2f, gp.h * 0.58f, u.acc(), a.aboutScrollDrag ? 0.28f : 0.15f);
+            }
+            const Color thumbFill = a.aboutScrollDrag
+                ? withA(u.acc(), 0.92f)
+                : lerp(mulA(P.ink, P.dark ? 0.36f : 0.30f), withA(u.acc(), 0.80f), gp.hoverT);
+            g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, thumbFill);
+            g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, std::max(1.f, gp.w - 1.f), std::max(1.f, gp.h - 1.f), std::max(0.5f, gp.r - 0.5f),
+                              lerp(withA(Color{1, 1, 1, 1}, P.dark ? 0.32f : 0.55f), withA(u.acc(), 0.95f), a.aboutScrollDrag ? 1.f : gp.hoverT), std::max(1.f, s));
+            drawGlassEffects(u.c, sbKey, gp, a.aboutScrollDrag, false);
+            // Crisp specular droplet sheen along upper-left edge of the glass slider
+            g.glowEllipse(gp.x + gp.w * 0.36f, gp.y + std::min(gp.h * 0.28f, 16.f * s), gp.w * 0.36f, std::min(gp.h * 0.22f, 12.f * s),
+                          Color{1, 1, 1, P.dark ? 0.42f : 0.65f}, 0.85f);
+            // Click-to-jump fallback (WM_LBUTTONDOWN also starts live thumb drag directly)
             const float vt = viewTop, vh = viewH, tt = th;
-            u.act(bx - 12 * s, viewTop, bw + 24 * s, viewH, [ap, vt, vh, tt] {
+            u.act(bx - 10 * s, viewTop, bw + 20 * s, viewH, [ap, vt, vh, tt] {
+                if (ap->settingsActFromKey) {
+                    ap->aboutScrollTarget = (ap->aboutScrollTarget >= ap->aboutScrollMax - 1.f)
+                        ? 0.f
+                        : std::min(ap->aboutScrollMax, ap->aboutScrollTarget + 360.f);
+                    return;
+                }
                 const float f = std::max(0.f, std::min(1.f, (ap->mouseY - vt - tt * 0.5f) / std::max(1.f, vh - tt)));
-                ap->aboutScroll = f * ap->aboutScrollMax;
-            });
+                ap->aboutScroll = ap->aboutScrollTarget = f * ap->aboutScrollMax;
+            }, sbKey);
+        } else {
+            a.aboutBarW = a.aboutBarH = 0;
+        }
+        // Frosted Liquid Glass middle-mouse autoscroll anchor reticle
+        if (!a.showHelp && a.midScrollActive) {
+            const float ox = a.midScrollOriginX, oy = a.midScrollOriginY, rad = 18.f * s;
+            g.glow(ox, oy, rad * 1.9f, u.acc(), 0.24f);
+            g.fillCircle(ox, oy, rad, withA(P.plate, P.dark ? 0.90f : 0.94f));
+            g.fillCircle(ox, oy, rad, withA(u.acc(), 0.14f));
+            g.strokeCircle(ox, oy, rad, withA(u.acc(), 0.82f), std::max(1.2f, 1.4f * s));
+            g.fillCircle(ox, oy, 2.6f * s, u.acc());
+            const Color chev = P.ink;
+            const float sw = std::max(1.2f, 1.5f * s);
+            g.polyline({{ox - 4.5f * s, oy - 7.f * s}, {ox, oy - 11.5f * s}, {ox + 4.5f * s, oy - 7.f * s}}, false, chev, sw, true);
+            g.polyline({{ox - 4.5f * s, oy + 7.f * s}, {ox, oy + 11.5f * s}, {ox + 4.5f * s, oy + 7.f * s}}, false, chev, sw, true);
         }
         return;
     }
     g.text(F_SERIF_I, 56.f * s, x, y + 50 * s, L"Meridian", P.ink);
-    g.text(F_MONO_M, 13.f * s, x + g.textWidth(F_SERIF_I, 56.f * s, L"Meridian") + 18 * s, y + 48 * s, Ws(versionLine()), u.acc(), Align::Left, 0.14f);
+    const float merW = g.textWidth(F_SERIF_I, 56.f * s, L"Meridian") + 18 * s;
+    g.text(F_MONO_M, 13.f * s, x + merW, y + 48 * s, g.ellipsize(F_MONO_M, 13.f * s, Ws(versionLine()), std::max(80.f * s, w - merW), 0.14f), u.acc(), Align::Left, 0.14f);
     g.text(F_LIGHT, 18.f * s, x, y + 82 * s, L"An always-on clock with the sky, the Moon, the weather and what is special today.", P.ink2);
     g.text(F_MONO, 11.5f * s, x, y + 106 * s, L"MERIDIAN  \xB7  SONNET EDITION", P.ink3, Align::Left, 0.12f);
     float yy = y + 120 * s;
     float bx = x;
-    bx += u.buttonAuto(bx, yy, L"ABOUT FEATURES  \xB7  WHAT'S NEW", [ap] { ap->aboutSub = 1; ap->aboutScroll = 0; }, true) + 10 * s;
+    bx += u.buttonAuto(bx, yy, L"ABOUT FEATURES  \xB7  WHAT'S NEW", [ap] { ap->aboutSub = 1; ap->aboutScroll = ap->aboutScrollTarget = 0; ap->stopAboutScrollModes(); }, true) + 10 * s;
     bx += u.buttonAuto(bx, yy, L"OPEN SETTINGS.INI", [ap] { ap->cmd(CMD_OPEN_INI); }) + 10 * s;
     u.buttonAuto(bx, yy, L"OPEN WEATHER LOG", [ap] { ap->cmd(CMD_OPEN_LOG); });
     yy += 64 * s;
@@ -1783,7 +1969,7 @@ void tabAbout(UI& u, float x, float y, float w, float h) {
     }
     yy += 12 * s;
     u.divider(x, yy, w); yy += 26 * s;
-    auto lines = g.wrap(F_LIGHT, 15.5f * s, L"The Sun, Moon, planets, eclipses and meteor showers are worked out on this PC. Weather comes from Open-Meteo, MET Norway, wttr.in and 7Timer, whichever answers first. Everything you change here is saved automatically to settings.ini.", w, 0, 5);
+    auto lines = g.wrap(F_LIGHT, 15.5f * s, L"The Sun, Moon, planets, eclipses and meteor showers are worked out on this PC. Weather uses up to eight sources (Open-Meteo, MET Norway, wttr.in, 7Timer, NWS, WeatherAPI, OpenWeatherMap and Bright Sky), plus optional NOAA space weather, GDACS/EONET storms and local-filtered USGS earthquakes. Everything you change here is saved automatically to settings.ini.", w, 0, 5);
     for (auto& l : lines) { g.text(F_LIGHT, 15.5f * s, x, yy + 12 * s, l, P.ink3); yy += 23 * s; }
     (void)h;
 }
@@ -1894,8 +2080,8 @@ bool App::inAboutTab() const {
 }
 
 void App::settingsWheel(int delta) {
-    if (settingsTab != NTABS - 1 || aboutSub != 1) return;
-    aboutScroll = std::max(0.f, std::min(aboutScrollMax, aboutScroll - (float)delta / 120.f * 78.f));      // 78 layout units per wheel notch
+    if (showHelp || settingsTab != NTABS - 1 || aboutSub != 1) return;
+    aboutScrollTarget = std::max(0.f, std::min(aboutScrollMax, aboutScrollTarget - (float)delta / 120.f * 92.f));      // smooth inertia target
 }
 
 bool App::settingsKey(unsigned vk, bool shift) {
@@ -1930,22 +2116,25 @@ bool App::settingsKey(unsigned vk, bool shift) {
         if (actIdx >= settingsFocusStart && actIdx < settingsFocusEnd && actIdx < (int)actions.size()) {
             settingsFocus = actIdx;
             std::function<void()> fn = actions[(size_t)actIdx];
-            if (fn) fn();
+            if (fn) {
+                struct KeyActGuard { App& app; KeyActGuard(App& a) : app(a) { app.settingsActFromKey = true; app.dblClick = false; } ~KeyActGuard() { app.settingsActFromKey = false; } } guard(*this);
+                fn();
+            }
             return true;
         }
     }
     if (settingsTab != NTABS - 1 || aboutSub != 1) return false;
-    float v = aboutScroll;
+    float v = aboutScrollTarget;
     switch (vk) {
-        case 0x26: v -= 60; break;                    // up
-        case 0x28: v += 60; break;                    // down
+        case 0x26: v -= 68; break;                    // up
+        case 0x28: v += 68; break;                    // down
         case 0x21: v -= 360; break;                   // page up
         case 0x22: v += 360; break;                   // page down
         case 0x24: v = 0; break;                      // home
         case 0x23: v = aboutScrollMax; break;         // end
         default: return false;
     }
-    aboutScroll = std::max(0.f, std::min(aboutScrollMax, v));
+    aboutScrollTarget = std::max(0.f, std::min(aboutScrollMax, v));
     return true;
 }
 
@@ -1961,7 +2150,7 @@ void App::renderSettings(Gfx& g, int w, int h) {
 
     // scrim; a click outside the card closes the panel (NEVER added to keyboard focus traversal)
     g.fillRect(0, 0, W, H, withA(P.plate, 0.84f));
-    addAction(0, 0, W, H, [this] { showSettings = false; textTarget = nullptr; settingsFocus = -1; settingsFocusKey.clear(); glass.cancelHold(); cmd(CMD_SAVE); }, 0);
+    addAction(0, 0, W, H, [this] { showSettings = false; textTarget = nullptr; settingsFocus = -1; settingsFocusKey.clear(); stopAboutScrollModes(); glass.cancelHold(); cmd(CMD_SAVE); }, 0);
     const float cw = std::min(W - 40.f * s, 1240.f * s), ch = std::min(H - 40.f * s, 850.f * s);
     const float cx = (W - cw) * 0.5f, cy = (H - ch) * 0.5f;
     addAction(cx, cy, cw, ch, [this] { textTarget = nullptr; }, 0);       // card backdrop absorbs clicks; NOT keyboard-focusable
@@ -1996,7 +2185,7 @@ void App::renderSettings(Gfx& g, int w, int h) {
         drawGlassEffects(c, gkey, gp, false, false);
         g.text(F_MONO_M, sideFs, cx + 46.f * s + (gp.x - tx) * 0.25f, u.capMid(F_MONO_M, sideFs, gp.y + gp.h * 0.5f), Ws(TAB_NAMES[i]), cur ? P.ink : lerp(P.ink2, P.ink, gp.hoverT), Align::Left, 0.10f);
         const int tabActIdx = (int)actions.size();
-        addAction(tx, ty, tw, th, [this, i] { settingsTab = i; textTarget = nullptr; edInit = false; aboutSub = 0; aboutScroll = 0; }, gkey);
+        addAction(tx, ty, tw, th, [this, i] { settingsTab = i; textTarget = nullptr; edInit = false; aboutSub = 0; aboutScroll = aboutScrollTarget = 0; stopAboutScrollModes(); }, gkey);
         settingsFocusList.push_back({tabActIdx, std::string("tab:") + TAB_NAMES[i]});
         ty += th + 2 * s;
     }
@@ -2009,7 +2198,7 @@ void App::renderSettings(Gfx& g, int w, int h) {
     g.text(F_SERIF, 40.f * s, x0, cy + 74 * s, Ws(TAB_TITLES[settingsTab]), P.ink);
     g.text(F_LIGHT, 17.f * s, x0, cy + 106 * s, Ws(TAB_SUB[settingsTab]), P.ink3);
     const int doneActIdx = (int)actions.size();
-    u.button(cx + cw - 40 * s - 96 * s, cy + 44 * s, 96 * s, 40 * s, L"DONE", [this] { showSettings = false; textTarget = nullptr; settingsFocus = -1; settingsFocusKey.clear(); glass.cancelHold(); cmd(CMD_SAVE); }, true, settingsGlassKey(-1, "btn", "DONE"));
+    u.button(cx + cw - 40 * s - 96 * s, cy + 44 * s, 96 * s, 40 * s, L"DONE", [this] { showSettings = false; textTarget = nullptr; settingsFocus = -1; settingsFocusKey.clear(); stopAboutScrollModes(); glass.cancelHold(); cmd(CMD_SAVE); }, true, settingsGlassKey(-1, "btn", "DONE"));
     settingsFocusList.push_back({doneActIdx, "btn:DONE"});
     const int tabBodyStart = (int)actions.size();
     const float y0 = cy + 144 * s, hh = ch - 144 * s - 30 * s;

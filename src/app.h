@@ -1,5 +1,6 @@
 // Meridian application state, caches and scene rendering.
 #pragma once
+#include <cstddef>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include "skyevents.h"
 #include "holidays.h"
 #include "storms.h"
+#include "quakes.h"
 #include "spacewx.h"
 #include "util.h"
 #include "themes.h"
@@ -35,16 +37,19 @@ const char* cityName(int i);
 bool lookupWinTzOffset(const std::string& winOrIanaTz, double unixSec, int& offSecOut);
 std::string ianaToWinTz(const std::string& iana);
 std::string resolvePlaceWinTz(const std::string& name, double lat, double lon);
+bool mayBeLegacyPlaceGuess(const astro::Geo& geo);
 enum ThemeMode { THEME_AUTO = 0, THEME_DAY, THEME_DUSK, THEME_NIGHT, THEME_EMBER, THEME_DAWN, THEME_SUNSET, THEME_SUNLIT, THEME_SUNLIT2, THEME_GALAXY, THEME_MIDNIGHT, THEME_COUNT };
 // the order themes are offered in (the numbers above are what settings.ini stores, so they never move)
 constexpr int THEME_ORDER[THEME_COUNT] = {THEME_AUTO, THEME_DAY, THEME_SUNLIT, THEME_SUNLIT2, THEME_DAWN, THEME_SUNSET, THEME_DUSK, THEME_NIGHT, THEME_MIDNIGHT, THEME_GALAXY, THEME_EMBER};
 inline int themeSlot(int theme) { for (int i = 0; i < THEME_COUNT; ++i) if (THEME_ORDER[i] == theme) return i; return 0; }
 
 // The version shown in Settings > About. Change it here (and in src/app.rc) when you make a new build.
-constexpr const char* MERIDIAN_VERSION = "3.0.0";
-constexpr const char* MERIDIAN_CODENAME = "Aurora";
+constexpr const char* MERIDIAN_VERSION = "3.0.5.3";
+constexpr const char* MERIDIAN_CODENAME = "Beacon";
 // An "edition" is a name for one hand-made line of the app (the Astra Edition is another one). It is shown in Settings > About and in the setup.
 constexpr const char* MERIDIAN_EDITION = "Sonnet Edition";
+
+inline constexpr std::size_t kMaxSavedPlaces = 200;
 
 struct Settings {
     int theme = THEME_AUTO;
@@ -65,6 +70,7 @@ struct Settings {
     int emberFrom = 22, emberTo = 6;
     bool hourlyChime = false;               // optional gentle glass chime on the hour (off by default; silent at bedtime & saver)
     bool placeLocalTime = false;            // when viewing a saved place (N), show the clock in that place's own local timezone
+    bool useGps = false;                    // opt-in true system GPS/Wi-Fi location (off by default: uses network IP lookup only)
     int focusFx = 1;                        // Focus tab ambient backdrop: 0 off, 1 live, 2 rain, 3 snow, 4 clouds, 5 fog, 6 storm, 7 stars, 8 blizzard, 9 drizzle, 10 sleet, 11 hail, 12 gale, 13 midnight, 14 aurora
     int winX = -1, winY = -1, winW = 1280, winH = 720;
     std::vector<today::CustomEvent> events;
@@ -123,6 +129,12 @@ struct Settings {
     // named storms (cyclones, typhoons, hurricanes) near the place
     bool stormWatch = true;
     int stormRadius = 1500;                 // km
+    // opt-in fast earthquake alerts (off by default: zero network traffic until enabled; coordinates never leave this PC)
+    bool quakeWatch = false;                // off by default
+    bool quakeSound = true;                 // urgent danger alert tone when a new qualifying quake occurs
+    bool quakeDetails = true;               // show full details (depth, region, time ago, tsunami) vs compact badge
+    int quakeRadiusKm = 500;                // km (local Haversine filter)
+    double quakeMinMag = 4.5;               // minimum magnitude
     // 3.0.0 Aurora: live NOAA geomagnetic storm aurora, glass raindrops/wet reflections, Sky Dome vs Orrery view
     bool auroraAuto = true;                 // draw live aurora on Quiet/Sky when NOAA Kp geomagnetic storms reach the sky
     bool glassDrops = true;                 // physical surface-tension raindrops on Focus glass cards & wet-horizon clock reflections on Quiet
@@ -176,11 +188,12 @@ constexpr double TIMER_MIN_SEC = 1.0, TIMER_MAX_SEC = 99.0 * 3600 + 59 * 60 + 59
 struct HitRect { float x, y, w, h; int id; };
 struct EventHit { float x, y, w, h; int idx; bool round; };      // hover target for a sky event (screen coordinates)
 struct HolHit { float x, y, w, h; int key; };                      // hover target for a holiday date (key = y*10000 + m*100 + d)
-enum Cmd { CMD_TOPMOST = 1, CMD_FULLSCREEN, CMD_KEEPAWAKE, CMD_WEATHER_CFG, CMD_WEATHER_REFRESH, CMD_GEO, CMD_GEO_SOON, CMD_SAVE, CMD_SAVE_NOW, CMD_OPEN_INI, CMD_OPEN_LOG, CMD_STORM_CFG, CMD_OPEN_THEMES, CMD_RESCAN_THEMES, CMD_STORM_REFRESH, CMD_SPACEWX_CFG, CMD_SPACEWX_REFRESH, CMD_LOCATE, CMD_OPEN_LOCATION_SETTINGS, CMD_OPEN_HOLIDAYS };
+enum Cmd { CMD_TOPMOST = 1, CMD_FULLSCREEN, CMD_KEEPAWAKE, CMD_WEATHER_CFG, CMD_WEATHER_REFRESH, CMD_GEO, CMD_GEO_SOON, CMD_SAVE, CMD_SAVE_NOW, CMD_OPEN_INI, CMD_OPEN_LOG, CMD_STORM_CFG, CMD_OPEN_THEMES, CMD_RESCAN_THEMES, CMD_STORM_REFRESH, CMD_SPACEWX_CFG, CMD_SPACEWX_REFRESH, CMD_LOCATE, CMD_OPEN_LOCATION_SETTINGS, CMD_OPEN_HOLIDAYS, CMD_QUAKE_CFG, CMD_QUAKE_REFRESH, CMD_QUAKE_TEST, CMD_QUAKE_DISMISS };
 enum HitId { HIT_ACTION0 = 1000, HIT_FACE0 = 100, HIT_THEME = 200, HIT_THEME_PREV = 205, HIT_FULLSCREEN = 201, HIT_HELP = 202, HIT_PIN = 203, HIT_SETTINGS = 204, HIT_DOCK_BG = 206,
              HIT_TAB0 = 300, HIT_PRESET0 = 320, HIT_START = 340, HIT_RESET = 341, HIT_LAP = 342,
              HIT_FPRESET0 = 360, HIT_FSTART = 370, HIT_FRESET = 371, HIT_FOCUSFX0 = 500,
              HIT_SKY_VIEW_DOME = 520, HIT_SKY_VIEW_ORRERY = 521,
+             HIT_QUAKE_DISMISS = 522,
              HIT_FCARD_CLOCK = 390, HIT_FCARD_WEATHER = 391,
              HIT_SKY_AQI = 392, HIT_PANEL_PREV = 393, HIT_PANEL_NEXT = 394,
              HIT_WGT_PREV = 395, HIT_WGT_NEXT = 396,
@@ -243,6 +256,7 @@ public:
 
     // input / UI
     float mouseX = -1, mouseY = -1;
+    bool mouseInside = false;
     double lastMouseMove = -1e9;
     std::vector<HitRect> hits;
     std::wstring toast; double toastUntil = 0;
@@ -294,7 +308,9 @@ public:
     // "find my location" (Settings > Place). The answer is kept in settings.ini until the button is pressed again.
     bool located = true;                    // false only on a new install that has not found its location yet: it then looks it up once at start
     bool locBusy = false;                   // a lookup is running
-    std::string locSource;                  // "Windows location", "IP address", "set by hand" (empty: saved by an older version)
+    bool locRunningGps = false;             // method actually being executed by the currently running lookup
+    uint64_t locGen = 0;                    // monotonic generation bumped on lookup start, GPS toggle, or manual home edit (discards stale results)
+    std::string locSource;                  // "System GPS", "IP address", "set by hand" (empty: saved by an older version)
     double locAcc = -1, locAt = 0;          // how far off it may be (metres), and when it was found (unix seconds)
     std::string locErr;                     // why the last lookup failed
     std::string edName, edLat, edLon, addName, addLat, addLon, evField;   // edit buffers of the settings panel
@@ -308,7 +324,19 @@ public:
     std::vector<std::pair<int, std::string>> settingsFocusList;   // (actionIdx, stableKey) for Settings modal controls only
     std::string packSel;                    // theme pack shown in detail on Settings > Themes
     int aboutSub = 0;                       // About tab: 0 the app, 1 the features and What's new
-    float aboutScroll = 0, aboutScrollMax = 0;   // What's new: how far it is scrolled and how far it can go (in layout units, not pixels)
+    float aboutScroll = 0, aboutScrollTarget = 0, aboutScrollMax = 0;   // What's new: eased scroll, target scroll, max (in layout units)
+    float aboutViewX = 0, aboutViewY = 0, aboutViewW = 0, aboutViewH = 0, aboutScale = 1.f;
+    float aboutBarX = 0, aboutBarY = 0, aboutBarW = 0, aboutBarH = 0, aboutThumbY = 0, aboutThumbH = 0;
+    bool aboutScrollDrag = false;
+    float aboutScrollDragOff = 0;
+    // Middle-mouse scrolling (both hold-and-drag AND click-to-toggle Windows-style autoscroll)
+    bool midScrollActive = false;
+    bool midScrollHold = false;
+    bool midScrollMoved = false;
+    float midScrollOriginX = 0, midScrollOriginY = 0;
+    float midScrollStartVal = 0;
+    bool scrollBusy() const { return showSettings && inAboutTab() && aboutSub == 1 && (std::fabs(aboutScrollTarget - aboutScroll) > 0.25f || midScrollActive || aboutScrollDrag); }
+    void stopAboutScrollModes() { aboutScrollDrag = false; midScrollActive = false; midScrollHold = false; midScrollMoved = false; }
     std::string secretBuf;                  // invisible cheat-code typing buffer on Settings > About
     bool inAboutTab() const;
     int rotSub = 0;                         // Rotation tab: 0 Sky face, 1 Widgets face
@@ -320,6 +348,7 @@ public:
     std::vector<size_t> textLines;          // the note: where each line starts on screen (bytes), from the last frame; used by Up / Down / Home / End
     bool textClicked = false;               // a text field took the click that is being handled
     bool dblClick = false;                  // that click was a double click
+    bool settingsActFromKey = false;        // true while Settings Enter/Space activates a focused control
     SysInfo sys;
     gfx::Bitmap phaseBmp[4];                // new / first quarter / full / last quarter glyphs for the Moon phases widget
     bool phaseBuilt = false;
@@ -405,6 +434,110 @@ public:
     std::string stormSig;
     std::vector<today::StormLine> stormLines() const;
     void stormsChanged();                   // call after stormData, the place or the radius changed
+    // opt-in earthquake alerts (USGS global feed filtered locally against confirmed `home` on this PC)
+    quakes::Data quakeData;
+    double quakeTry = 0, quakeOk = 0;
+    std::string quakeErr;
+    bool quakeBusy = false;
+    std::vector<quakes::Quake> quakeNear;        // 24h local history for Today panel
+    std::string quakeSig;
+    struct QuakeAck { std::string id; double atSec = 0.0; };
+    std::vector<QuakeAck> quakeDismissedIds;     // recent dismissed event IDs (persisted for 2h, bounded)
+    std::vector<QuakeAck> quakeAlertedIds;       // recent alerted event IDs (persisted for 2h, bounded)
+    std::string quakeLastVisibleId;              // last active banner ID observed by UI poll (F10)
+    bool quakeDemoActive = false;                // active TEST ALERT or dev screenshot demo
+    double quakeDemoUntil = 0.0;                 // unix expiry for live TEST ALERT (0 = no auto-expiry, e.g. dev shot)
+    quakes::Quake quakeDemo;
+    static constexpr double kQuakeAckKeepSec = 7200.0;
+    static bool hasQuakeId(const std::vector<QuakeAck>& v, const std::string& id) {
+        if (id.empty()) return false;
+        for (const auto& e : v) if (e.id == id) return true;
+        return false;
+    }
+    static void rememberQuakeId(std::vector<QuakeAck>& v, const std::string& id, double atSec = 0.0) {
+        if (id.empty()) return;
+        for (auto& e : v) {
+            if (e.id == id) { if (atSec > e.atSec) e.atSec = atSec; return; }
+        }
+        if (v.size() >= 256) v.erase(v.begin());
+        v.push_back({id, atSec});
+    }
+    static void pruneQuakeIds(std::vector<QuakeAck>& v, double nowSec) {
+        if (nowSec <= 0.0) return;
+        v.erase(std::remove_if(v.begin(), v.end(), [nowSec](const QuakeAck& e) {
+            if (e.id.empty()) return true;
+            if (e.atSec <= 0.0) return false;
+            const double age = nowSec - e.atSec;
+            return age > kQuakeAckKeepSec || age < -86400.0;
+        }), v.end());
+    }
+    // Single source of truth for the currently active urgent banner event at `tNow`:
+    // real fresh (<= 20m) non-dismissed earthquakes near confirmed `home` always take precedence over TEST ALERT.
+    const quakes::Quake* activeQuakeAlertAt(double tNow) const {
+        if (st.quakeWatch && located) {
+            for (const quakes::Quake& q : quakeNear) {
+                if (hasQuakeId(quakeDismissedIds, q.id)) continue;
+                if (tNow > 0.0 && q.timeSec > 0.0) {
+                    const double age = tNow - q.timeSec;
+                    if (age > quakes::kUrgentMaxAgeSec || age < -900.0) continue;
+                }
+                return &q;
+            }
+        }
+        if (quakeDemoActive && (quakeDemoUntil <= 0.0 || tNow <= 0.0 || tNow < quakeDemoUntil)) return &quakeDemo;
+        return nullptr;
+    }
+    const quakes::Quake* activeQuakeAlert() const { return activeQuakeAlertAt(now); }
+    // Evaluates ONLY the single event currently shown by `activeQuakeAlertAt(tNow)`, so sound, banner,
+    // and Dismiss ALWAYS refer to the exact same earthquake ID. Historical (>20m) events never ring.
+    bool evaluateQuakeUrgentAlert(double tNow, bool& ringSoundOut, std::string* announcedIdOut = nullptr) {
+        ringSoundOut = false;
+        if (announcedIdOut) announcedIdOut->clear();
+        pruneQuakeIds(quakeDismissedIds, tNow);
+        pruneQuakeIds(quakeAlertedIds, tNow);
+        const quakes::Quake* q = activeQuakeAlertAt(tNow);
+        if (!q || q == &quakeDemo || q->id.empty() || hasQuakeId(quakeAlertedIds, q->id)) return false;
+        // A real urgent earthquake supersedes any active TEST ALERT immediately.
+        if (quakeDemoActive) { quakeDemoActive = false; quakeDemoUntil = 0.0; }
+        rememberQuakeId(quakeAlertedIds, q->id, tNow > 0.0 ? tNow : q->timeSec);
+        ringSoundOut = st.quakeSound;
+        if (announcedIdOut) *announcedIdOut = q->id;
+        return true;
+    }
+    // F10: Evaluates announcement on BOTH feed updates (`newData`) AND visible-event transitions (e.g. after dismissing event A
+    // reveals still-eligible event B before the next 60s HTTP poll arrives). Alerted IDs suppress any duplicate announcement.
+    bool stepQuakeAlertDispatch(double tNow, bool newData, bool& ringSoundOut, std::string* announcedIdOut = nullptr) {
+        ringSoundOut = false;
+        if (announcedIdOut) announcedIdOut->clear();
+        if (!st.quakeWatch || !located) {
+            quakeLastVisibleId.clear();
+            return false;
+        }
+        const quakes::Quake* q = activeQuakeAlertAt(tNow);
+        if (!q || q == &quakeDemo) {
+            quakeLastVisibleId.clear();
+            return false;
+        }
+        const std::string curId = q->id;
+        const bool visibleChanged = curId != quakeLastVisibleId;
+        quakeLastVisibleId = curId;
+        if (!newData && !visibleChanged) return false;
+        return evaluateQuakeUrgentAlert(tNow, ringSoundOut, announcedIdOut);
+    }
+    std::string dismissActiveQuake(double tNow = -1.0) {
+        const double ts = tNow > 0.0 ? tNow : now;
+        if (const quakes::Quake* q = activeQuakeAlertAt(ts)) {
+            if (q == &quakeDemo) { quakeDemoActive = false; quakeDemoUntil = 0.0; return {}; }
+            const std::string id = q->id;
+            const double stamp = ts > 0.0 ? ts : q->timeSec;
+            rememberQuakeId(quakeDismissedIds, id, stamp);
+            rememberQuakeId(quakeAlertedIds, id, stamp);
+            return id;
+        }
+        if (quakeDemoActive) { quakeDemoActive = false; quakeDemoUntil = 0.0; }
+        return {};
+    }
+    void quakesChanged();                   // recompute local radius/magnitude matches around confirmed `home` and refresh Today list when changed
     bool animatingOther() const { return (st.face == FACE_SKY && st.skySpin) || (st.face == FACE_WIDGETS && wgtRot.busy()); }
     bool animating() const { return animatingOther() || quietFxBusy() || packFps() > 0 || packBusy(); }
     std::string edHeading;                  // edit buffer of the heading field

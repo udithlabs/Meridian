@@ -5,7 +5,12 @@
 // The answer is saved in settings.ini and is never looked up again by itself: only pressing the button (or deleting settings.ini) asks again.
 // A place you chose yourself (typed by hand, or a saved place you picked) is never replaced by the lookup that runs by itself.
 #pragma once
+#include <atomic>
+#include <functional>
 #include <string>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace locate {
 
@@ -29,9 +34,20 @@ bool parseBigData(const std::string& json, std::string& name, std::string* count
 bool parseNominatim(const std::string& json, std::string& name, std::string* country = nullptr, std::string* region = nullptr);   // nominatim.openstreetmap.org
 
 #ifdef _WIN32
-// Blocking, takes up to about 25 seconds: run it on a worker thread. userAgent identifies the app to the web services.
-// When allowIpOnDenied is false (used for automatic first-start lookups), an explicit Windows Location denial stops instead of calling online IP geolocation.
-Found find(const std::string& userAgent, bool allowIpOnDenied = true);
+// Foreground UI-thread permission probe / first-use consent prompt via WinRT Geolocator::RequestAccessAsync().
+// Unavailable is returned ONLY when this OS genuinely lacks WinRT Geolocation APIs; initialization/allocation/runtime errors return Unspecified.
+enum class GpsAccess { Allowed, Denied, Unspecified, Unavailable };
+enum class GpsMode   { NetworkIp, SystemGpsWinRt, SystemGpsLegacyOnly };
+
+GpsAccess classifyWinRtPreflightHr(HRESULT hr, std::string& detailOut);
+GpsAccess requestSystemGpsAccess(std::string& detailOut,
+                                 const std::function<bool()>& isCancelled = nullptr,
+                                 const std::function<void()>& onModalTick = nullptr);
+
+// Blocking, takes up to about 20 seconds: run it on a worker thread. userAgent identifies the app to the web services.
+// Supports explicit `GpsMode` (NetworkIp, SystemGpsWinRt, or SystemGpsLegacyOnly) and per-request cancellation (`cancelFlag`).
+Found findEx(const std::string& userAgent, GpsMode mode, const std::atomic<bool>* cancelFlag = nullptr);
+Found find(const std::string& userAgent, bool useSystemGps = false);
 #endif
 
 } // namespace locate

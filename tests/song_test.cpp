@@ -65,6 +65,12 @@ int main(int argc, char** argv) {
         // the song ending by itself: the tail is silence and fill() says so
         { Mixer m; m.pcm = &p; m.gain = 1.f; m.target = 1.f; std::vector<int16_t> o(3000 * 2); bool more = true; int n = 0; while (more && n < 10) { more = m.fill(o.data(), 3000); ++n; }
           CHECK(!more); CHECK(n == 3); CHECK(o[2 * 2999] == 0 && o[2 * 2999 + 1] == 0); CHECK(m.pos >= p.frames()); }
+        // loop mode: seamlessly wraps back to frame 0 across multiple repetitions, and still stops cleanly on fadeOutAndStop
+        { Mixer m; m.pcm = &p; m.loop = true; m.gain = 1.f; m.target = 1.f; std::vector<int16_t> o(3000 * 2);
+          for (int k = 0; k < 6; ++k) { CHECK(m.fill(o.data(), 3000)); CHECK(!m.finished()); CHECK(o[2 * 2999] > 0 && o[2 * 2999 + 1] < 0); }
+          m.fadeOutAndStop(0.25f);
+          int calls = 0; bool more = true; while (more && calls < 10) { more = m.fill(o.data(), 1000); ++calls; }
+          CHECK(!more); CHECK(m.finished()); }
         // nothing loaded: silent and finished, no crash
         { Mixer m; std::vector<int16_t> o(64); CHECK(!m.fill(o.data(), 32)); CHECK(m.finished()); }
     }

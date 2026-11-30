@@ -145,6 +145,20 @@ void App::refreshMinute() {
 
 std::vector<today::StormLine> App::stormLines() const {
     std::vector<today::StormLine> v;
+    if (st.quakeWatch && located && !quakeNear.empty()) {
+        const quakes::Quake& q = quakeNear[0];
+        const std::string ttl = util::fmt("M%.1f Earthquake", q.mag);
+        std::string desc = (q.distKm < 15.0 && !home.name.empty())
+            ? ("near " + home.name)
+            : (quakes::where(q) + (!home.name.empty() ? (" of " + home.name) : std::string()));
+        if (st.quakeDetails) {
+            if (q.depthKm > 0.1) desc += util::fmt(" \xC2\xB7 depth %.0f km", q.depthKm);
+            const std::string age = quakes::ageText(q.timeSec, now);
+            if (!age.empty()) desc += " \xC2\xB7 " + age;
+            if (!q.place.empty()) desc += " \xC2\xB7 " + q.place;
+        }
+        v.push_back({ttl, desc});
+    }
     if (!st.stormWatch) return v;
     for (const auto& s : stormNear) {
         std::string d = storms::where(s) + " of " + (st.geo.name.empty() ? std::string("you") : st.geo.name);
@@ -152,6 +166,30 @@ std::vector<today::StormLine> App::stormLines() const {
         v.push_back({storms::title(s), d});
     }
     return v;
+}
+
+void App::quakesChanged() {
+    quakeNear.clear();
+    // Anchor earthquake alerts strictly to the user's confirmed `home` location (never jumps when browsing saved cities with N,
+    // and never alerts on the unconfirmed built-in Greenwich default).
+    if (st.quakeWatch && located && quakeData.valid) {
+        const bool fetchedStale = (quakeData.fetched > 0 && now > 0 && now - quakeData.fetched > 3.0 * 3600.0);
+        if (!fetchedStale) {
+            quakeNear = quakes::filterNear(quakeData.list, home.lat, home.lon, (double)st.quakeRadiusKm, st.quakeMinMag, now, 24.0 * 3600.0);
+        }
+    }
+    std::string sig;
+    if (!quakeNear.empty()) {
+        const auto& q = quakeNear[0];
+        const std::string age = st.quakeDetails ? quakes::ageText(q.timeSec, now) : std::string();
+        sig = q.id + util::fmt("|%.1f|%.0f|%.0f|%d|%s|%s|%s", q.mag, std::round(q.distKm / 5.0),
+                               std::round(q.depthKm), st.quakeDetails ? 1 : 0,
+                               home.name.c_str(), age.c_str(), q.place.c_str());
+    }
+    if (sig == quakeSig) return;
+    quakeSig = sig;
+    today::Input in; in.now = now; in.tzOff = tzOff; in.tzAt = tzAt; in.geo = st.geo; in.h24 = st.h24; in.poya = st.poya; in.omitMoonFill = true; in.custom = st.events; in.storms = stormLines();
+    todayItems = today::buildToday(in);
 }
 
 // recompute which storms are close enough, expiring stale advisories (>72 h) during offline outages, and refresh the Today list when changed
@@ -469,6 +507,7 @@ void App::alarmApplyEntry() {
 }
 
 void App::timerDigit(int d) {
+    if (d < 0 || d > 9) return;
     TimerState& t = timer;
     if (t.mode == 1) return;
     if (t.entry.size() >= (t.mode == 0 ? 6u : 4u)) t.entry.erase(t.entry.begin());
@@ -529,6 +568,7 @@ void App::focusAdjust(double delta) {
     f.entry.clear();
 }
 void App::focusDigit(int d) {
+    if (d < 0 || d > 9) return;
     FocusState& f = focus;
     if (f.entry.size() >= 6u) f.entry.erase(f.entry.begin());
     f.entry.push_back((char)('0' + d));

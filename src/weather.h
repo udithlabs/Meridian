@@ -1,6 +1,7 @@
 // Weather data from free and optional-key providers (Open-Meteo, MET Norway, wttr.in, 7Timer, Bright Sky, NWS/NOAA,
 // WeatherAPI.com, OpenWeatherMap): parsing, a common data model, summary text and (on Windows) a hardened WinHTTP fetcher.
 #pragma once
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -109,8 +110,8 @@ bool fetchProvider(int id, double lat, double lon, const std::string& contact, s
 // Download air quality independently with multi-source fallback:
 // Open-Meteo Air Quality -> WeatherAPI.com (if key set) -> OpenWeatherMap (if key set) -> WAQI nearby station.
 bool fetchAir(double lat, double lon, std::string& airBody, std::string& err, const std::string& weatherApiKey = "", const std::string& openWeatherKey = "");
-bool httpGet(const std::wstring& host, const std::string& path, bool https, const std::string& userAgent, std::string& body, std::string& err);
-// The app is closing: from now on no request starts, a running one stops reading and every httpGet returns "cancelled" at once.
+bool httpGet(const std::wstring& host, const std::string& path, bool https, const std::string& userAgent, std::string& body, std::string& err, const std::atomic<bool>* cancel = nullptr);
+// Stop starting requests and leave the read loop after the current synchronous call returns.
 void cancelRequests();
 bool cancelled();
 #endif
