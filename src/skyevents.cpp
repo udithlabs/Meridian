@@ -27,6 +27,18 @@ const char* compass(double az) {
     return N[(int)std::floor(norm360(az) / 22.5 + 0.5) % 16];
 }
 
+std::string placeLabel(const Geo& g) {
+    return g.name.empty() ? std::string("your area") : g.name;
+}
+
+std::string meteorRegion(double decDeg) {
+    if (decDeg >= 40.0)  return "Northern Hemisphere";
+    if (decDeg >= 15.0)  return "Northern Hemisphere & tropics";
+    if (decDeg > -15.0)  return "Worldwide (best near tropics)";
+    if (decDeg > -40.0)  return "Southern Hemisphere & tropics";
+    return "Southern Hemisphere";
+}
+
 // ---------------------------------------------------------------- numerics
 template <class F> double goldenMin(F f, double a, double b, double tol) {
     const double gr = 0.6180339887498949;
@@ -85,8 +97,11 @@ struct Shower {
 const Shower SH[] = {
     {"Quadrantids",        "Bootes",       "asteroid 2003 EH1",             "Sharp peak lasting only a few hours.",              283.16,  80, 230,  49, 41},
     {"Lyrids",             "Lyra",         "comet Thatcher (C/1861 G1)",    "Swift meteors, some leave glowing trains.",          32.32,  18, 271,  34, 49},
+    {"Pi Puppids",         "Puppis",       "comet Grigg-Skjellerup (26P)",  "Slow southern streaks; occasional outbursts.",       33.5,    5, 110, -45, 18},
     {"Eta Aquariids",      "Aquarius",     "Halley's Comet",                "Fast, long-trailed streaks; best near the equator.",  45.5,  50, 338,  -1, 66},
-    {"Southern Delta Aquariids", "Aquarius", "comet Machholz (96P)",        "Faint but steady, favours southern skies.",         125.0,  25, 340, -16, 41},
+    {"June Bootids",       "Bootes",       "comet Pons-Winnecke (7P)",      "Very slow meteors; occasional bright surges.",       95.7,    5, 224,  48, 18},
+    {"Piscis Austrinids",  "Piscis Austrinus", "unknown",                   "Steady southern mid-year shower.",                  125.0,    5, 341, -30, 35},
+    {"Southern Delta Aquariids", "Aquarius", "comet Machholz (96P)",        "Faint but steady, favours southern skies.",         127.0,   25, 340, -16, 41},
     {"Alpha Capricornids", "Capricornus",  "comet NEAT (169P)",             "Slow, bright fireballs, few in number.",            127.0,   5, 307, -10, 23},
     {"Perseids",           "Perseus",      "comet Swift-Tuttle",            "Bright meteors, many with lingering trains.",       140.0, 100,  48,  58, 59},
     {"Draconids",          "Draco",        "comet Giacobini-Zinner",        "Slow meteors; rate can surge unpredictably.",       195.4,  10, 262,  54, 20},
@@ -94,6 +109,8 @@ const Shower SH[] = {
     {"Southern Taurids",   "Taurus",       "comet Encke (2P)",              "Slow, fireball-rich, spread over weeks.",           223.0,   5,  52,  13, 27},
     {"Northern Taurids",   "Taurus",       "comet Encke (2P)",              "Slow, fireball-rich, spread over weeks.",           230.0,   5,  58,  22, 29},
     {"Leonids",            "Leo",          "comet Tempel-Tuttle (55P)",     "Very fast with bright trains; occasional storms.",  235.27, 15, 152,  22, 71},
+    {"December Phoenicids","Phoenix",      "comet Blanpain (287P)",         "Deep-southern slow meteors; historic outbursts.",   250.0,   5,  18, -53, 18},
+    {"Puppid-Velids",      "Puppis / Vela","unknown",                       "Rich southern December complex of bright streaks.", 255.0,  10, 123, -45, 40},
     {"Geminids",           "Gemini",       "asteroid Phaethon (3200)",      "Slow, bright and often yellowish; the year's best.", 262.2, 150, 112,  33, 35},
     {"Ursids",             "Ursa Minor",   "comet Tuttle (8P)",             "Quiet shower near the northern pole.",              270.7,  10, 217,  76, 33},
     {"Alpha Centaurids",   "Centaurus",    "unknown",                       "Southern shower with bright fireballs.",            319.2,   6, 210, -59, 56},
@@ -126,13 +143,15 @@ void addMeteors(std::vector<Event>& out, double now, const Geo& g, const Options
         double tb = tp, ab = -90, zb = 0;
         bool dark = bestTimeFor([&](double) { return rd; }, tp, g, -12.0, tb, ab, zb);
         e.visible = dark && ab > 5.0;
+        e.region = meteorRegion(s.dec);
         double rate = s.zhr * std::sin(rad(std::max(ab, 0.0))) * 0.7;
         int n = rate >= 20 ? (int)(std::round(rate / 5.0) * 5) : (int)std::round(rate);
-        if (e.visible) e.subtitle = S("Peak %s  \xC2\xB7  up to ~%d meteors/hr", DTT(tp).c_str(), std::max(n, 1));
-        else e.subtitle = S("Peak %s  \xC2\xB7  radiant stays low from here", DTT(tp).c_str());
+        if (e.visible) e.subtitle = S("Peak %s  \xC2\xB7  up to ~%d/hr from %s", DTT(tp).c_str(), std::max(n, 1), placeLabel(g).c_str());
+        else e.subtitle = S("Peak %s  \xC2\xB7  best in %s", DTT(tp).c_str(), e.region.c_str());
         e.details.push_back({"Peak", DTT(tp)});
+        e.details.push_back({"Visible in", e.region});
         if (e.visible) {
-            e.details.push_back({"Best viewing", S("%s, radiant %.0f\xC2\xB0 high in the %s", TT(tb).c_str(), ab, compass(zb))});
+            e.details.push_back({"From " + placeLabel(g), S("%s, radiant %.0f\xC2\xB0 high in the %s", TT(tb).c_str(), ab, compass(zb))});
             MoonInfo m = moonInfo(tb, g);
             std::string mv;
             if (m.hor.alt <= 0) mv = S("%.0f%% lit, below the horizon \xE2\x80\x94 dark skies", m.illum * 100);
@@ -143,7 +162,7 @@ void addMeteors(std::vector<Event>& out, double now, const Geo& g, const Options
             }
             e.details.push_back({"Moon", mv});
         } else {
-            e.details.push_back({"Visibility", "Radiant never climbs high enough from your latitude"});
+            e.details.push_back({"From " + placeLabel(g), "Not visible \xE2\x80\x94 radiant stays too low from your latitude"});
         }
         e.details.push_back({"Rate", S("ZHR %.0f  \xC2\xB7  radiant in %s", s.zhr, s.con)});
         e.details.push_back({"Origin", s.parent});
@@ -190,8 +209,9 @@ Event makeConjunction(const std::vector<int>& ids, double tp, bool withMoon, con
         std::vector<Equatorial> p; for (int id : ids) p.push_back(bodyEq(id, t, g)); return midpoint(p);
     }, tp, g, -4.0, tb, ab, zb);
     e.visible = seen && ab > 3.0;
-    if (e.visible) e.details.push_back({"Best view", S("%s, %.0f\xC2\xB0 high in the %s", TT(tb).c_str(), ab, compass(zb))});
-    else e.details.push_back({"Best view", "Stays too close to the horizon from here"});
+    e.region = e.visible ? placeLabel(g) : "Worldwide (check local horizon)";
+    if (e.visible) e.details.push_back({"From " + placeLabel(g), S("%s, %.0f\xC2\xB0 high in the %s", TT(tb).c_str(), ab, compass(zb))});
+    else e.details.push_back({"From " + placeLabel(g), "Stays too close to the horizon from your area"});
     e.details.push_back({"Tip", sep < 0.6 ? "Close enough to share a telescope view"
                                 : sep < 2.0 ? "Both fit in a single binocular view" : "Look for the pair with the naked eye"});
     return e;
@@ -274,7 +294,8 @@ void addPlanets(std::vector<Event>& out, double now, const Geo& g, const Options
                     double tb = tp, ab = -90, zb = 0;
                     bool seen = bestTimeFor([&](double t) { return planetInfo(id, t, g).eq; }, tp, g, -12.0, tb, ab, zb);
                     e.visible = seen && ab > 5;
-                    if (seen) e.details.push_back({"Best view", S("%s, %.0f\xC2\xB0 high in the %s", TT(tb).c_str(), ab, compass(zb))});
+                    e.region = e.visible ? "Worldwide · visible from " + placeLabel(g) : "Worldwide";
+                    if (seen) e.details.push_back({"From " + placeLabel(g), S("%s, %.0f\xC2\xB0 high in the %s", TT(tb).c_str(), ab, compass(zb))});
                     e.details.push_back({"What it means", "The planet sits opposite the Sun: rises at sunset, up all night"});
                     out.push_back(e);
                 }
@@ -306,9 +327,43 @@ void addPlanets(std::vector<Event>& out, double now, const Geo& g, const Options
             double tb = tp, ab = -90, zb = 0;
             bool seen = bestTimeFor([&](double t) { return planetInfo(id, t, g).eq; }, tp, g, -4.0, tb, ab, zb);
             e.visible = seen && ab > 3;
-            if (e.visible) e.details.push_back({"Best view", S("%s, %.0f\xC2\xB0 high in the %s", TT(tb).c_str(), ab, compass(zb))});
-            else e.details.push_back({"Best view", "Low from here, hugging the horizon"});
+            e.region = e.visible ? placeLabel(g) : "Best at favourable latitudes";
+            if (e.visible) e.details.push_back({"From " + placeLabel(g), S("%s, %.0f\xC2\xB0 high in the %s", TT(tb).c_str(), ab, compass(zb))});
+            else e.details.push_back({"From " + placeLabel(g), "Low from here, hugging the horizon"});
             e.details.push_back({"What it means", east ? "Farthest the planet strays from the Sun: the best evening sighting" : "Farthest the planet strays from the Sun: the best morning sighting"});
+            out.push_back(e);
+        }
+    }
+
+    // ---- Venus greatest brilliancy (local minimum of apparent magnitude, typically -4.4 to -4.9)
+    {
+        const double st = 6 * HOUR;
+        int m = (int)((t1 - t0) / st) + 3;
+        std::vector<double> mags(m);
+        for (int i = 0; i < m; ++i) mags[i] = planetInfo(VENUS, t0 - st + i * st, g).mag;
+        for (int i = 1; i < m - 1; ++i) {
+            if (!(mags[i] <= mags[i - 1] && mags[i] < mags[i + 1])) continue;
+            if (mags[i] > -4.2) continue;
+            double ta = t0 - st + (i - 1) * st, tb2 = t0 - st + (i + 1) * st;
+            double tp = goldenMin([&](double x) { return planetInfo(VENUS, x, g).mag; }, ta, tb2, 120.0);
+            if (tp < t0 || tp > t1) continue;
+            PlanetInfo p = planetInfo(VENUS, tp, g);
+            if (p.elongation < 15.0 || p.mag > -4.2) continue;
+            bool east = norm180(eclLonOf(p.eq, tp) - sunInfo(tp, g).eclLon) > 0;
+            Event e; e.kind = BRILLIANCY; e.tPeak = tp; e.tStart = tp - 3 * DAY; e.tEnd = tp + 3 * DAY;
+            e.bodies[e.nBodies++] = VENUS; e.sepDeg = p.elongation;
+            e.title = "Venus at greatest brilliancy";
+            e.subtitle = S("Peak brightness mag %s  \xC2\xB7  %s sky", magStr(p.mag).c_str(), east ? "evening" : "morning");
+            e.details.push_back({"Peak brilliancy", DTT(tp)});
+            e.details.push_back({"Brightness", S("magnitude %s  \xC2\xB7  %.1f\xC2\xB0 %s of the Sun", magStr(p.mag).c_str(), p.elongation, east ? "east" : "west")});
+            e.details.push_back({"Distance", S("%.2f AU (%.0f million km)", p.distAU, p.distAU * AU_KM / 1e6)});
+            double tb = tp, ab = -90, zb = 0;
+            bool seen = bestTimeFor([&](double t) { return planetInfo(VENUS, t, g).eq; }, tp, g, -4.0, tb, ab, zb);
+            e.visible = seen && ab > 3;
+            e.region = e.visible ? placeLabel(g) : "Best at favourable latitudes";
+            if (e.visible) e.details.push_back({"From " + placeLabel(g), S("%s, %.0f\xC2\xB0 high in the %s", TT(tb).c_str(), ab, compass(zb))});
+            else e.details.push_back({"From " + placeLabel(g), "Low from here, close to the twilight horizon"});
+            e.details.push_back({"What it means", "A large close-range crescent reflects peak sunlight — dazzling enough to cast faint shadows under dark skies"});
             out.push_back(e);
         }
     }
@@ -355,6 +410,7 @@ void addPlanets(std::vector<Event>& out, double now, const Geo& g, const Options
         for (size_t i = 0; i < L.size(); ++i) gap = std::max(gap, norm360(L[(i + 1) % L.size()].first - L[i].first));
         double span = 360.0 - gap;
         e.sepDeg = span; e.visible = true;
+        e.region = placeLabel(g);
         e.title = bestN >= 5 ? "Five-planet parade" : "Four-planet parade";
         std::string names;
         for (int i = 0; i < e.nBodies; ++i) names += S("%s%s", i ? ", " : "", planetName(e.bodies[i]));
@@ -436,6 +492,48 @@ double geocentricSep(double t) {
 
 const double ECL_MAX_LAT = 1.65;   // Moon's ecliptic latitude (degrees) beyond which no eclipse is possible
 
+// Offline geographic visibility sampling across major world regions at eclipse peak +-1.5h
+std::string eclipseRegions(double tPeak, bool isSolar) {
+    struct Anchor { const char* name; double lat, lon; };
+    static const Anchor kAnchors[] = {
+        {"North America",  42.0, -100.0},
+        {"South America", -18.0,  -60.0},
+        {"Europe",         50.0,   10.0},
+        {"Africa",          5.0,   20.0},
+        {"Middle East",    26.0,   48.0},
+        {"South Asia",     18.0,   78.0},
+        {"East Asia",      34.0,  118.0},
+        {"Australia & NZ",-28.0,  140.0},
+        {"Pacific",         5.0, -155.0},
+        {"Arctic",         74.0,    0.0},
+        {"Antarctica",    -76.0,    0.0},
+    };
+    std::vector<const char*> found;
+    for (const auto& an : kAnchors) {
+        Geo ag{an.lat, an.lon, an.name, ""};
+        bool ok = false;
+        for (double dt : {-1.5 * HOUR, 0.0, 1.5 * HOUR}) {
+            double ts = tPeak + dt;
+            if (isSolar) {
+                SGeo q = solarTopo(ts, ag);
+                if (q.sep < q.sunR + q.moonR && q.sunAlt > -0.6) { ok = true; break; }
+            } else {
+                if (moonInfo(ts, ag).hor.alt > 2.0) { ok = true; break; }
+            }
+        }
+        if (ok) found.push_back(an.name);
+    }
+    if (found.empty()) return "Remote ocean / polar skies";
+    std::string out;
+    const size_t cap = std::min<size_t>(found.size(), 4);
+    for (size_t i = 0; i < cap; ++i) {
+        if (i) out += ", ";
+        out += found[i];
+    }
+    if (found.size() > cap) out += " & nearby regions";
+    return out;
+}
+
 void addLunar(std::vector<Event>& out, double now, const Geo& g, const Options& o) {
     double a = now - 12 * HOUR, b = now + o.windowDays * DAY + 12 * HOUR;
     for (double t = nextPhaseTime(a - 2 * DAY, 2); t <= b; t = nextPhaseTime(t + 5 * DAY, 2)) {
@@ -463,19 +561,21 @@ void addLunar(std::vector<Event>& out, double now, const Geo& g, const Options& 
         const char* tn = e.type == 2 ? "Total" : e.type == 1 ? "Partial" : "Penumbral";
         e.title = S("%s lunar eclipse", tn);
         MoonInfo mm = moonInfo(tm, g);
-        if (e.type == 2) e.subtitle = S("Totality %s\xE2\x80\x93%s  \xC2\xB7  %.0f min", TT(t2).c_str(), TT(t3).c_str(), (t3 - t2) / 60.0);
+        if (e.type == 2) e.subtitle = S("Blood Moon  \xC2\xB7  totality %s\xE2\x80\x93%s  \xC2\xB7  %.0f min", TT(t2).c_str(), TT(t3).c_str(), (t3 - t2) / 60.0);
         else if (e.type == 1) e.subtitle = S("%.0f%% of the Moon in the umbra at %s", std::min(um, 1.0) * 100, TT(tm).c_str());
         else e.subtitle = S("Faint shading at %s  \xC2\xB7  magnitude %.2f", TT(tm).c_str(), pm);
-        e.details.push_back({"Type", S("%s  \xC2\xB7  umbral magnitude %.2f", tn, std::max(um, 0.0))});
+        e.region = eclipseRegions(tm, false);
+        e.details.push_back({"Type", e.type == 2 ? S("Total (Blood Moon)  \xC2\xB7  umbral magnitude %.2f", std::max(um, 0.0)) : S("%s  \xC2\xB7  umbral magnitude %.2f", tn, std::max(um, 0.0))});
+        e.details.push_back({"Visible in", e.region});
         e.details.push_back({"Penumbral begins", TT(p1)});
         if (e.type >= 1) e.details.push_back({"Partial begins", TT(u1)});
         if (e.type == 2) e.details.push_back({"Totality", S("%s\xE2\x80\x93%s", TT(t2).c_str(), TT(t3).c_str())});
         e.details.push_back({"Greatest", S("%s  \xC2\xB7  Moon %.0f\xC2\xB0 %s", TT(tm).c_str(), mm.hor.alt, mm.hor.alt > 0 ? compass(mm.hor.az) : "below the horizon")});
         if (e.type >= 1) e.details.push_back({"Partial ends", TT(u4)});
         e.details.push_back({"Penumbral ends", TT(p4)});
-        if (mm.hor.alt > 0) e.details.push_back({"From here", "Visible \xE2\x80\x94 no equipment needed"});
-        else if (e.visible) e.details.push_back({"From here", "Partly visible \xE2\x80\x94 the Moon is up for only part of it"});
-        else e.details.push_back({"From here", "Not visible \xE2\x80\x94 the Moon is below the horizon"});
+        if (mm.hor.alt > 0) e.details.push_back({"From " + placeLabel(g), "Visible \xE2\x80\x94 no equipment needed"});
+        else if (e.visible) e.details.push_back({"From " + placeLabel(g), "Partly visible \xE2\x80\x94 the Moon is up for only part of it"});
+        else { e.subtitle = "Not visible here  \xC2\xB7  " + e.region; e.details.push_back({"From " + placeLabel(g), "Not visible \xE2\x80\x94 the Moon is below the horizon"}); }
         if (e.type == 0) e.details.push_back({"Tip", "A penumbral eclipse is a subtle dimming; look for a darker edge"});
         e.bodies[0] = MOON_ID; e.nBodies = 1;
         out.push_back(e);
@@ -529,11 +629,13 @@ void addSolar(std::vector<Event>& out, double now, const Geo& g, const Options& 
             int ltype = !ctr ? 0 : (L.moonR >= L.sunR ? 2 : 1);
             e.type = ltype;
             if (e.tEnd + 3 * HOUR < now || e.tStart > now + o.windowDays * DAY) continue;
+            e.region = eclipseRegions(tG, true);
             const char* lt = ltype == 2 ? "total" : ltype == 1 ? "annular" : "partial";
             e.title = S("%s solar eclipse", ltype == 2 ? "Total" : ltype == 1 ? "Annular" : "Partial");
-            if (ltype == 0) e.subtitle = S("Partial here  \xC2\xB7  %.0f%% of the Sun covered at %s", e.obscuration * 100, TT(tm).c_str());
-            else e.subtitle = S("%s here  \xC2\xB7  %s at %s", ltype == 2 ? "Total" : "Annular", ltype == 2 ? "totality" : "ring", TT(tm).c_str());
-            e.details.push_back({"Type", S("%s worldwide  \xC2\xB7  %s from here", tn, lt)});
+            if (ltype == 0) e.subtitle = S("Partial in %s  \xC2\xB7  %.0f%% covered at %s", placeLabel(g).c_str(), e.obscuration * 100, TT(tm).c_str());
+            else e.subtitle = S("%s in %s  \xC2\xB7  %s at %s", ltype == 2 ? "Total" : "Annular", placeLabel(g).c_str(), ltype == 2 ? "totality" : "ring", TT(tm).c_str());
+            e.details.push_back({"Type", S("%s worldwide  \xC2\xB7  %s from %s", tn, lt, placeLabel(g).c_str())});
+            e.details.push_back({"Visible in", e.region});
             e.details.push_back({"Begins", TT(c1)});
             if (ctr) {
                 auto f2 = [&](double x) { SGeo q = solarTopo(x, g); return q.sep - std::fabs(q.sunR - q.moonR); };
@@ -548,11 +650,13 @@ void addSolar(std::vector<Event>& out, double now, const Geo& g, const Options& 
             e.tPeak = tG; e.tStart = tG - 3 * HOUR; e.tEnd = tG + 3 * HOUR;
             if (e.tEnd + 3 * HOUR < now || e.tStart > now + o.windowDays * DAY) continue;
             e.visible = false;
-            e.subtitle = "Not visible from your location";
+            e.region = eclipseRegions(tG, true);
+            e.subtitle = "Visible in " + e.region;
             e.details.push_back({"Type", S("%s solar eclipse worldwide", tn)});
+            e.details.push_back({"Visible in", e.region});
             e.details.push_back({"Greatest eclipse", S("%s  \xC2\xB7  gamma %+.3f", TT(tG).c_str(), gam)});
-            if (local) { e.subtitle = "Happens while the Sun is below your horizon"; e.details.push_back({"From here", "Not visible \xE2\x80\x94 the Sun is below the horizon during the eclipse"}); }
-            else e.details.push_back({"From here", S("Not visible \xE2\x80\x94 the Moon passes %.1f\xC2\xB0 from the Sun's disc", std::max(0.0, L.sep - L.sunR - L.moonR))});
+            if (local) e.details.push_back({"From " + placeLabel(g), "Not visible \xE2\x80\x94 the Sun is below your horizon"});
+            else e.details.push_back({"From " + placeLabel(g), S("Not visible \xE2\x80\x94 Moon passes %.1f\xC2\xB0 from the Sun's disc", std::max(0.0, L.sep - L.sunR - L.moonR))});
         }
         out.push_back(e);
     }
@@ -566,6 +670,9 @@ std::vector<Event> find(double now, const Geo& g, const Options& o) {
     if (o.meteors) addMeteors(ev, now, g, o);
     if (o.planets) addPlanets(ev, now, g, o);
     if (o.eclipses) { addLunar(ev, now, g, o); addSolar(ev, now, g, o); }
+    if (o.onlyVisible) {
+        ev.erase(std::remove_if(ev.begin(), ev.end(), [](const Event& e) { return !e.visible; }), ev.end());
+    }
     std::stable_sort(ev.begin(), ev.end(), [&](const Event& a, const Event& b) {
         bool aa = a.active(now) && (a.kind == SOLAR_ECLIPSE || a.kind == LUNAR_ECLIPSE);
         bool bb = b.active(now) && (b.kind == SOLAR_ECLIPSE || b.kind == LUNAR_ECLIPSE);

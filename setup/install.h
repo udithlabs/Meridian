@@ -38,7 +38,7 @@ struct SetupPrefs {
 
 struct Options {
     std::wstring dir;
-    bool startMenu = true, desktop = true, runAtLogon = false, saver = false, gta = true, halloween = true, newyear = true, christmas = true;
+    bool startMenu = true, desktop = true, runAtLogon = false, saver = false, gta = false, halloween = true, newyear = true, christmas = true;
     int saverMinutes = 10;          // Meridian turns on after this many minutes of no use (1-60); needs `saver`
     bool sleep = false;             // then sleep or shut down the PC ...
     int sleepMinutes = 60;          // ... after Meridian has been on this many more minutes (20-120); needs `saver`

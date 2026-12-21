@@ -445,10 +445,11 @@ struct Worker {
 };
 Worker W;
 
-// named storms: one small download every half hour, for the whole world. Which ones are near is worked out on the main thread.
+// named storms: one small download every 3 hours (calm default) or every 30 min (when Live storm tracking is on).
 struct StormWorker {
     std::mutex mu; std::condition_variable cv;
-    bool stop = false, refresh = true, enabled = true, ready = false, busy = false;
+    bool stop = false, refresh = true, enabled = true, ready = false, busy = false, intervalChanged = false;
+    double pollIntervalSec = 3.0 * 3600.0;
     double lastTry = 0, lastOk = 0; std::string lastErr;             // shown in Settings > Weather
     storms::Data result; std::thread th;
     std::atomic<bool> exited{false};
@@ -461,8 +462,17 @@ struct StormWorker {
         if (exited) { th.join(); return true; }
         th.detach(); return false;
     }
-    void configure(bool en) {
-        { std::lock_guard<std::mutex> l(mu); if (en && !enabled) refresh = true; if (!en) refresh = false; enabled = en; }
+    void configure(bool en, double intervalSec = -1.0) {
+        {
+            std::lock_guard<std::mutex> l(mu);
+            if (en && !enabled) refresh = true;
+            if (!en) refresh = false;
+            enabled = en;
+            if (intervalSec > 0.0 && std::fabs(intervalSec - pollIntervalSec) > 0.5) {
+                pollIntervalSec = intervalSec;
+                intervalChanged = true;
+            }
+        }
         cv.notify_all();
     }
     void request() { { std::lock_guard<std::mutex> l(mu); if (enabled) refresh = true; } cv.notify_all(); }
@@ -481,8 +491,17 @@ struct StormWorker {
             if (stop) return;
             if (ok) { result = d; ready = true; failures = 0; lastOk = unixNow(); lastErr.clear(); } else { ++failures; lastErr = err; }
             if (!enabled) continue;
-            const double waitSec = ok ? 30 * 60.0 : std::min(30 * 60.0, 120.0 * (1 << std::min(failures, 4)));
-            cv.wait_for(l, std::chrono::milliseconds((long long)(waitSec * 1000)), [this] { return stop || refresh || !enabled; });
+            const auto waitStart = std::chrono::steady_clock::now();
+            while (!stop && !refresh && enabled) {
+                intervalChanged = false;
+                const double waitSec = ok ? pollIntervalSec : std::min(pollIntervalSec, 120.0 * (1 << std::min(failures, 4)));
+                const double elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - waitStart).count();
+                const double remSec = waitSec - elapsedSec;
+                if (remSec <= 0.001) break;
+                cv.wait_for(l, std::chrono::milliseconds((long long)std::max(1.0, remSec * 1000.0)), [this] {
+                    return stop || refresh || !enabled || intervalChanged;
+                });
+            }
             if (stop) return;
         }
     }
@@ -491,7 +510,7 @@ StormWorker SW;
 
 void applyStormConfig() {
     G.app.st.worldStorms = G.app.st.stormWatch;
-    SW.configure(G.app.st.stormWatch);
+    SW.configure(G.app.st.stormWatch, G.app.st.stormLive ? (30.0 * 60.0) : (3.0 * 3600.0));
 }
 
 // called every frame: take a finished download, and re-check which storms are near when the place, radius or switch changed
@@ -538,7 +557,7 @@ void startQuakeWorker() {
 
 void applyQuakeConfig() {
     G.app.st.worldQuakes = G.app.st.quakeWatch;
-    QW.configure(G.app.st.quakeWatch);
+    QW.configure(G.app.st.quakeWatch, G.app.st.quakeLive ? 60.0 : (3.0 * 3600.0));
 }
 
 // ---------------------------------------------------------------- World tab background poller (CelesTrak, Crew, NOAA OVATION, opt-in NASA GIBS; storms/quakes share core SW & QW!)

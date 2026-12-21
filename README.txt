@@ -64,24 +64,13 @@ Theme packs (new in 2.0.0)  -  themes/README.txt has the whole format
   A pack only adds its OWN tab by default: Sky, Quiet, Timer, Almanac and Widgets look exactly as before.
   (A pack that says "global": true in its theme.json can also be used as a theme for every tab.)
   A pack always looks the same: the weather (cloud, fog) never changes its colours. (Unless its theme.json says "weather": true.)
-  Both packs below are ALREADY in the themes folder that comes with this download. Nothing to copy: unzip, run
-  Meridian.exe, and press the Right arrow past Widgets to reach their tabs.
-  Included 1: GTA VI, a neon-sunset tab counting down to the 19 November 2026 release: a detailed Art Deco city with
-  palm trees, a turning Ferris wheel and a lighthouse, boats on the sea, a police helicopter patrolling the roofs, one
-  far-away plane, and six police stars that fill up as the date gets closer (2 days left = 4 stars) and then blink red and
-  blue once the game is out. A plane pulling a banner flies BEHIND the big number and the clock digits. A second view
-  (click the pill at the top, or press Tab) is a LAUNCH MAP: the world lights up from east to west, country by country,
-  as each of the 14 rolling-midnight launch waves goes live (times shown on your clock), and the whole map is lit when the
-  last one does. Click or hover a wave card to look at it. The art is original; it uses no logo, key art or characters.
-  The release date is Rockstar's announced one, counted down to midnight where the clock is; the regional times are the
-  rolling-midnight schedule reported from PlayStation Store data, not an announcement by Rockstar.
-  Remove GTA VI later: delete the folder themes\gta6 (or switch it off in Settings > Themes). It also hides
-  itself on 20 December 2026 (its "expires" line; delete the line to keep it).
-  Included 2: Halloween, a haunted night tab: a huge orange moon behind the time, ghosts, bats, a witch and her cat
-  dragging a banner behind the numbers, a haunted house with flickering windows, jack-o'-lanterns, a spider on its thread,
-  zombie hands, eyes in the dark, lightning, ground fog. It counts down to Halloween, then (on 31 October) to midnight when
-  "the spell breaks", with extra bats and confetti on the day. Original art. Remove it: delete themes\halloween
-  (or switch it off in Settings > Themes). It hides itself on 3 November and comes back on 1 October every year.
+  Included seasonal packs (already in the themes folder that comes with this download — nothing to copy):
+  - Halloween (1 Oct - 3 Nov): a haunted night tab with an orange moon, ghosts, bats, witch banner, haunted house,
+    jack-o'-lanterns, spider, lightning, and ground fog counting down to Halloween midnight. Remove it: delete themes\halloween.
+  - Christmas · Winter Nocturne (1 Nov - 10 Jan): 12 Advent starlight nights, alpine village decorations, 3-layer
+    parallax snowfall, aurora borealis, and a 14-zone Santa World Tracker map. Remove it: delete themes\christmas.
+  - New Year (1 Dec - 7 Jan): architectural Obsidian & Gold typographic ASCII countdown, ASCII sharks ocean,
+    11-country LED landmark artworks, and full-screen Expanded Global Map. Remove it: delete themes\newyear.
   Make your own: copy themes\_template, rename the copy, edit theme.json, save. Settings > Themes lists
   every pack, why one failed to load (with the line to fix), and has OPEN THEMES FOLDER and RESCAN.
 
@@ -151,7 +140,7 @@ Weather changes the light (new rules in 2.2.0)
              face become dim shapes at night instead of pale glowing ones.
     Dusk, Dawn, Sunset   show MORE of their own colours: under cloud the sky turns a rich violet above and a glowing
              orange below (dawn: indigo to orange-rose), instead of fading to grey. Auto mode glides through the same.
-  Theme packs (GTA VI, Halloween ...) are NOT touched by the weather at all: colours and scenes always stay exactly
+  Theme packs (Halloween, Christmas, New Year ...) are NOT touched by the weather at all: colours and scenes always stay exactly
   the same. A pack that wants the weather says "weather": true in its theme.json.
   The text keeps its contrast while the sky changes, so the clock and date stay readable in any weather.
   Settings > Themes > "Light follows the weather" switches it off or sets how strongly.
@@ -311,8 +300,8 @@ Setup file (Meridian-Setup-3.0.5.4.exe, a separate download next to this zip)
   code (same fonts, same Moon), one file with nothing unpacked beside it, and it needs NO administrator rights: it installs for you alone into
   %LOCALAPPDATA%\Programs\Meridian (or a folder you pick). The pages:
     Welcome        greets you by name, with tonight's real Moon (phase and all) drawn from the same astronomy code as the app
-    Make it yours  the folder, a Start menu shortcut, a Desktop shortcut, open Meridian when I sign in; the GTA VI, Halloween, Christmas
-                   and New Year theme packs are four chips you can untick (Customise, optional: Welcome's Next goes straight to the next page)
+    Make it yours  the folder, a Start menu shortcut, a Desktop shortcut, open Meridian when I sign in; the Halloween, Christmas
+                   and New Year theme packs are three chips you can untick (Customise, optional: Welcome's Next goes straight to the next page)
     While you're away   two switches: turn Meridian on when the PC is not used (1-60 minutes; it does exactly what Install-ScreenSaver.bat
                    does, and your old screen saver is remembered), and then sleep (default) or gracefully shut down the PC after another 20-120
                    minutes. A little timeline shows what happens when. Both are off until you switch them on (the second needs the first)
@@ -335,7 +324,7 @@ Setup file (Meridian-Setup-3.0.5.4.exe, a separate download next to this zip)
   2 = failed, 3 = Meridian would not close, 4 = it is already running, 5 = completed with non-fatal integration or cleanup warnings);  /D=C:\Tools\Meridian picks the folder;  /ScreenSaver=5 also sets the screen saver
   (5 minutes, 1-60);  /SleepAfter=60 sleeps (default) or shuts down after Meridian has been on 60 more minutes (20-120; turns screen saver on
   too, 10 minutes unless /ScreenSaver says otherwise);  /Shutdown (or /PowerAction=shutdown) shuts down instead of sleeping;  /NoSleep turns
-  the timer off;  /StartWithWindows opens at sign-in;  /NoDesktop  /NoStartMenu  /NoGTA  /NoHalloween  /NoChristmas  /NoNewYear leave those out;
+  the timer off;  /StartWithWindows opens at sign-in;  /NoDesktop  /NoStartMenu  /NoHalloween  /NoChristmas  /NoNewYear leave those out;
   /UseGPS  /NoGPS  /Earthquakes[=500]  /NoEarthquakes  /NoQuakeSound  /Storms[=1500]  /NoStorms configure opt-in location and alerts.
   Uninstall from a script: "<folder>\uninstall.exe" /uninstall /S  (add /DeleteSettings to remove settings too).
   Building the setup yourself: see setup\BUILD.txt in the source.
@@ -739,11 +728,11 @@ Build from source
   "bash tests/smoke_wine.sh" builds the test build and draws every face, theme and settings page under Wine, checking that each
   picture is really drawn (it needs wine, ImageMagick and mingw-w64; it cannot judge how things look). Nothing here replaces trying
   the app on a real Windows PC.
-Fonts: Sora, Outfit, Plus Jakarta Sans, Space Grotesk, Viaoda Libre, Instrument Serif, DM Mono; for the GTA VI pack Bungee and Chakra Petch (plus the optional Archivo Black,
-Big Shoulders Display and Anton); for the Halloween pack Creepster and Special Elite. All are SIL Open Font License except
-Special Elite (Apache 2.0). The licence texts are in licenses and in themes/gta6/fonts/licenses and themes/halloween/fonts/licenses.
-The GTA VI pack's Launch Map (themes/gta6/art/world.json) is made from Natural Earth country shapes (public domain) in the form published by the
-world-atlas package (ISC licence); the notice is in themes/gta6/art/world-LICENSE.txt.
+Fonts: Sora, Outfit, Plus Jakarta Sans, Space Grotesk, Viaoda Libre, Instrument Serif, DM Mono; for the Halloween pack Creepster and Special Elite;
+for the Christmas pack Mountains of Christmas and Cinzel Decorative. All are SIL Open Font License except Special Elite (Apache 2.0). The licence texts
+are in licenses and in themes/halloween/fonts/licenses and themes/christmas/fonts/licenses.
+The Christmas pack's Santa Map (themes/christmas/art/world.json) is made from Natural Earth country shapes (public domain) in the form published by the
+world-atlas package (ISC licence); the notice is in themes/christmas/art/world-LICENSE.txt.
 The Incense Focus GPU smoke shader is adapted from Realistic Smoke Wisps (zlollo/realistic-webgl-smoke, MIT) and webgl-noise (ashima/webgl-noise, MIT); see licenses/RealisticWebGLSmoke-MIT.txt.
 
 MIT License

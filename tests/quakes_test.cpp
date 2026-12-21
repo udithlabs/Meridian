@@ -153,6 +153,20 @@ int main() {
         }
         assert(calls.load() == 2);
 
+        // Dynamic interval switch: calm 3h mode -> switching to fast interval wakes promptly without waiting 3h
+        poller.configure(true, 10800.0);
+        for (int i = 0; i < 100 && calls.load() < 3; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        assert(calls.load() == 3);
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        assert(calls.load() == 3); // calm 3h interval does not re-fetch
+        poller.configure(true, 0.02); // switch to fast live interval -> elapsed (40ms) > 20ms -> wakes immediately!
+        for (int i = 0; i < 100 && calls.load() < 4; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        assert(calls.load() >= 4);
+
         poller.stopAsync();
         assert(poller.finish(2000));
     }

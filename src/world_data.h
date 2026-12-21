@@ -506,24 +506,52 @@ inline std::string tideStrengthNote(const astro::MoonInfo& m) {
     return "Moderate tides (waning moon)";
 }
 
-// Seasonal solstice / equinox daylight caption
+// Seasonal solstice, equinox & orbital apsis caption (exact offline astronomy)
 inline std::string solsticeNote(double unixSec, int tzOff, double obsLatDeg) {
     const util::LocalTime L = util::toLocal(unixSec, tzOff);
+    const double d0 = util::localMidnight(unixSec, tzOff);
+    const double d1 = d0 + 86400.0;
+    const bool north = obsLatDeg >= 3.0;
+    const bool south = obsLatDeg <= -3.0;
+
+    // Exact solstice / equinox on the day or tomorrow
+    for (int w = 0; w < 4; ++w) {
+        const double t = astro::seasonInstant(L.y, w);
+        const bool isToday = (t >= d0 && t < d1);
+        const bool isTom   = (t >= d1 && t < d1 + 86400.0);
+        if (!isToday && !isTom) continue;
+        const char* when = isToday ? "" : " tomorrow";
+        if (w == 3) {
+            if (north) return std::string("December solstice") + when + " \xC2\xB7 shortest day & longest night";
+            if (south) return std::string("December solstice") + when + " \xC2\xB7 longest day & shortest night";
+            return std::string("December solstice") + when + " \xC2\xB7 Sun furthest south (23.4\xC2\xB0 S)";
+        }
+        if (w == 1) {
+            if (north) return std::string("June solstice") + when + " \xC2\xB7 longest day & shortest night";
+            if (south) return std::string("June solstice") + when + " \xC2\xB7 shortest day & longest night";
+            return std::string("June solstice") + when + " \xC2\xB7 Sun furthest north (23.4\xC2\xB0 N)";
+        }
+        return std::string(w == 0 ? "March equinox" : "September equinox") + when + " \xC2\xB7 equal day and night";
+    }
+
     const int md = L.m * 100 + L.d;
-    const bool north = obsLatDeg >= 0.0;
+    if (md >= 101 && md <= 106) return "Earth near perihelion \xC2\xB7 closest to the Sun this year";
+    if (md >= 702 && md <= 707) return "Earth near aphelion \xC2\xB7 farthest from the Sun this year";
     if (md >= 1214 && md <= 1231) {
         return north ? "December solstice \xC2\xB7 from now, the days get longer in the north"
-                     : "December solstice \xC2\xB7 longest days of the year in the south";
+             : south ? "December solstice \xC2\xB7 longest days of the year in the south"
+                     : "December solstice \xC2\xB7 Sun furthest south over Capricorn";
     }
     if (md >= 614 && md <= 628) {
         return north ? "June solstice \xC2\xB7 longest days of the year in the north"
-                     : "June solstice \xC2\xB7 from now, the days get longer in the south";
+             : south ? "June solstice \xC2\xB7 from now, the days get longer in the south"
+                     : "June solstice \xC2\xB7 Sun furthest north over Cancer";
     }
     if (md >= 316 && md <= 325) return "March equinox \xC2\xB7 day and night stand nearly equal everywhere";
     if (md >= 918 && md <= 927) return "September equinox \xC2\xB7 day and night stand nearly equal everywhere";
     // Otherwise gentle hemispheric sunlight trend
-    if ((md > 1221 || md < 621)) return north ? "Days are gently growing longer in the north" : "Days are gently growing shorter in the south";
-    return north ? "Days are gently growing shorter in the north" : "Days are gently growing longer in the south";
+    if ((md > 1221 || md < 621)) return north ? "Days are gently growing longer in the north" : south ? "Days are gently growing shorter in the south" : "Sun moving northward toward the equator";
+    return north ? "Days are gently growing shorter in the north" : south ? "Days are gently growing longer in the south" : "Sun moving southward toward the equator";
 }
 
 // ============================================================================
@@ -583,6 +611,7 @@ inline HistoryPin onThisDayPin(double unixSec, int tzOff) {
         { 2, 18,  35.2, -111.7, "1930 \xC2\xB7 Pluto discovered at Lowell Observatory" },
         { 3, 13,  51.4,   -2.4, "1781 \xC2\xB7 William Herschel discovers Uranus (Bath)" },
         { 3, 25,  52.1,    4.3, "1655 \xC2\xB7 Christiaan Huygens discovers Titan" },
+        { 4, 10,  22.3, -155.5, "2019 \xC2\xB7 First black hole image unveiled (M87*)" },
         { 4, 12,  45.9,   63.3, "1961 \xC2\xB7 First human orbits Earth (Baikonur)" },
         { 4, 24,  28.6,  -80.6, "1990 \xC2\xB7 Hubble Space Telescope launches" },
         { 5,  5,  28.5,  -80.6, "1961 \xC2\xB7 Freedom 7 reaches space (Cape Canaveral)" },
@@ -596,6 +625,7 @@ inline HistoryPin onThisDayPin(double unixSec, int tzOff) {
         { 9,  5,  28.5,  -80.6, "1977 \xC2\xB7 Voyager 1 launches toward interstellar space" },
         { 9, 23,  52.5,   13.4, "1846 \xC2\xB7 Neptune observed at Berlin Observatory" },
         {10,  4,  45.9,   63.3, "1957 \xC2\xB7 Sputnik 1 opens the Space Age" },
+        {10, 13,  51.5,    0.0, "1884 \xC2\xB7 Greenwich chosen as the Prime Meridian" },
         {10, 15,  28.5,  -80.6, "1997 \xC2\xB7 Cassini-Huygens departs for Saturn" },
         {11,  2,  45.9,   63.3, "2000 \xC2\xB7 Continuous human presence begins on the ISS" },
         {11, 20,  45.9,   63.3, "1998 \xC2\xB7 Zarya module launches to start the ISS" },

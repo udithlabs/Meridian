@@ -56,7 +56,7 @@
 - `setup/minimp3.h` (1874): Vendored CC0 single-header MP3 decoder.
 - `setup/pack.py` (80): `payload.bin` + `notes.txt` packer.
 - `tests/` (33 code/script files, 12 sample JSONs): `tests/audit_300_test.cpp` (4886, 12 audit groups), 21 unit/regression tests (`tests/run_all.sh`), CLI probes (`*_cli.cpp`), `tests/compare_astro.py`.
-- `themes/*/_source/`: Offline art/code generators (`themes/newyear/_source/pack_led_art.cpp`, `README.txt`; `themes/gta6/_source/make_{art,city,map,theme}.py`, `marks.json`; `themes/halloween/_source/make_art.py`).
+- `themes/*/_source/`: Offline art/code generators (`themes/newyear/_source/pack_led_art.cpp`, `README.txt`; `themes/halloween/_source/make_art.py`).
 
 ## 4. UI, Artwork & Assets Map
 - **Faces (Built-In + Pack Tabs):** Sky (`App::renderSky`, `src/scene.cpp`), Quiet (`App::renderQuiet`, `src/scene.cpp` + `drawQuietFx`, `src/scene_quiet.cpp`), Timer (`App::renderTimer`, `src/scene_faces.cpp`), Almanac (`App::renderAlmanac`, `src/scene_faces.cpp`), World (`App::renderWorld`, `src/scene_world.h` + `src/world_data.h`), Focus (`App::renderFocus`, `src/scene_faces.cpp` + `src/scene_focus_incense.h` + `drawFocusBackdrop`, `src/scene_quiet.cpp`), ASCII (`App::renderAscii`, `src/scene_ascii.cpp` + `src/scene_ascii_engine.h`), Pack Faces (`drawThemeFace`, `src/scene_theme.cpp`; New Year tab & Expanded Global Map in `src/scene_dotmatrix.cpp` + `src/scene_dotmatrix_art.h` + `src/scene_dotmatrix_ocean.h`).
@@ -69,7 +69,6 @@
 - **Theme Pack Assets (`themes/`, loaded by `src/themes.cpp`):**
   - `themes/christmas/`: `theme.json`, `art/*` (48 alpine/ornament/snow/aurora/Santa-map assets + `world.json`, `world-LICENSE.txt`), `fonts/*.ttf` + `fonts/licenses/*.txt`.
   - `themes/newyear/`: `theme.json` (triggers native `src/scene_dotmatrix.cpp` LED tab).
-  - `themes/gta6/`: `theme.json`, `art/{city_far,city_mid,city_near,palm_a,palm_b,palm_c,palm_d,plane,sun,wheel}.png`, `art/world.json`, `fonts/{Bungee-Regular,ChakraPetch-SemiBold}.ttf`, `fonts/alternatives/{Anton,ArchivoBlack,BigShouldersDisplay-Black}.ttf`.
   - `themes/halloween/`: `theme.json`, `art/{bat,bolt,cat,cloud,eyes,ghost_a,ghost_b,ghost_c,graves,hand,hills_far,hills_near,house,moon,pumpkin_a,pumpkin_b,pumpkin_c,spider,tree_a,tree_b,web,witch}.png`, `fonts/{Creepster-Regular,SpecialElite-Regular}.ttf`.
   - `themes/_template/`: `theme.json` (starter template); `themes/README.txt`.
 - **Other Static Paths:** `licenses/*.txt` (OFL, MIT, CC0).

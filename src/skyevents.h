@@ -7,7 +7,7 @@
 
 namespace skyev {
 
-enum Kind { METEOR = 0, CONJUNCTION, MOON_NEAR, OPPOSITION, ELONGATION, PARADE, SOLAR_ECLIPSE, LUNAR_ECLIPSE };
+enum Kind { METEOR = 0, CONJUNCTION, MOON_NEAR, OPPOSITION, ELONGATION, BRILLIANCY, PARADE, SOLAR_ECLIPSE, LUNAR_ECLIPSE };
 const int MOON_ID = 100;                       // body id for the Moon in Event::bodies (planets use astro::Planet ids)
 
 struct Detail { std::string label, value; };   // value may contain time tokens {t:UNIX}, formatted by the UI
@@ -27,12 +27,14 @@ struct Event {
     int type = 0;                              // lunar: 0 penumbral, 1 partial, 2 total.  solar: 0 partial, 1 annular, 2 total
     double magnitude = 0, obscuration = 0, gamma = 0;
     bool visible = false;                      // can be seen from the observer's location
+    std::string region;                        // geographic area(s) where the event is visible (e.g. "Europe, Africa" or "Northern Hemisphere")
     double daysAway(double now) const { return (tPeak - now) / 86400.0; }
     bool active(double now) const { return now >= tStart && now <= tEnd; }
 };
 
 struct Options {
     bool meteors = true, planets = true, eclipses = true;
+    bool onlyVisible = true;                   // hide events not visible from the observer's location
     double windowDays = 5.0;                   // list events that peak within this many days (and those still under way)
 };
 

@@ -101,7 +101,7 @@ struct Settings {
     std::string weatherApiKey;              // optional free WeatherAPI.com API key (enables WeatherAPI fallback + AQI)
     std::string openWeatherKey;             // optional free OpenWeatherMap API key (enables OWM fallback + AQI)
     // sky events (shown only when they are close)
-    bool evMeteors = true, evPlanets = true, evEclipses = true, evChips = true, evAnimate = true;
+    bool evMeteors = true, evPlanets = true, evEclipses = true, evOnlyVisible = true, evChips = true, evAnimate = true;
     int evDays = 5;
     // elements of the Sky face that can be switched off
     bool elToday = true, elWeather = true, elSunMoon = true, elBand = true, elLabels = true, elConst = true,
@@ -149,9 +149,11 @@ struct Settings {
     std::vector<std::string> packsOff;      // packs switched off in Settings (still installed)
     // named storms (cyclones, typhoons, hurricanes) near the place
     bool stormWatch = true;
+    bool stormLive = false;                 // off by default: calm 3-hour checks; on: live 30-minute tracking
     int stormRadius = 1500;                 // km
-    // opt-in fast earthquake alerts (off by default: zero network traffic until enabled; coordinates never leave this PC)
+    // opt-in earthquake alerts (off by default: zero network traffic until enabled; coordinates never leave this PC)
     bool quakeWatch = false;                // off by default
+    bool quakeLive = false;                 // off by default: calm 3-hour checks; on: live 60-second seismic polling
     bool quakeSound = true;                 // urgent danger alert tone when a new qualifying quake occurs
     bool quakeDetails = true;               // show full details (depth, region, time ago, tsunami) vs compact badge
     int quakeRadiusKm = 500;                // km (local Haversine filter)

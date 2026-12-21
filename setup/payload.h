@@ -9,8 +9,8 @@
 #include "song_lock.h"          // the packed files are locked with a key made from the song inside the setup (see song_engine.h)
 
 struct PayloadEntry {
-    std::string path;            // 'themes/gta6/theme.json'
-    uint8_t group = 0;           // 0 always, 1 GTA VI pack, 2 Halloween pack, 3 New Year pack, 4 Christmas pack
+    std::string path;            // 'themes/halloween/theme.json'
+    uint8_t group = 0;           // 0 always, 1 retired, 2 Halloween pack, 3 New Year pack, 4 Christmas pack
     bool deflated = false;
     uint32_t size = 0, stored = 0, crc = 0, offset = 0;
     uint64_t seed = 0;           // the keystream this file was locked with: song key x its place in the blob

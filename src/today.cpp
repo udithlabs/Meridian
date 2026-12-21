@@ -16,22 +16,24 @@ const Observance OBS[] = {
     {1,1,"New Year's Day",false}, {1,4,"World Braille Day",false}, {1,24,"International Day of Education",false},
     {1,27,"International Holocaust Remembrance Day",false}, {2,2,"World Wetlands Day",false}, {2,4,"World Cancer Day",false},
     {2,4,"Independence Day",true}, {2,11,"International Day of Women and Girls in Science",false},
+    {2,12,"Darwin Day",false},
     {2,13,"World Radio Day",false}, {2,14,"Valentine's Day",false}, {2,20,"World Day of Social Justice",false},
     {2,21,"International Mother Language Day",false}, {3,3,"World Wildlife Day",false},
     {3,8,"International Women's Day",false}, {3,14,"Pi Day",false}, {3,20,"International Day of Happiness",false},
-    {3,21,"World Poetry Day",false}, {3,22,"World Water Day",false}, {3,23,"World Meteorological Day",false},
+    {3,21,"World Day for Glaciers",false}, {3,21,"World Poetry Day",false}, {3,22,"World Water Day",false}, {3,23,"World Meteorological Day",false},
     {3,24,"World Tuberculosis Day",false}, {4,1,"April Fools' Day",false}, {4,7,"World Health Day",false},
-    {4,12,"International Day of Human Space Flight",false}, {4,13,"Sinhala and Tamil New Year's Eve",true},
+    {4,12,"Yuri's Night \xC2\xB7 International Day of Human Space Flight",false}, {4,13,"Sinhala and Tamil New Year's Eve",true},
     {4,14,"Sinhala and Tamil New Year",true}, {4,22,"Earth Day",false}, {4,23,"World Book Day",false},
     {5,1,"Labour Day",false}, {5,3,"World Press Freedom Day",false}, {5,4,"Star Wars Day",false},
-    {5,12,"International Nurses Day",false}, {5,15,"International Day of Families",false},
-    {5,17,"World Telecommunication and Information Society Day",false}, {5,22,"International Day for Biological Diversity",false},
+    {5,12,"International Nurses Day",false}, {5,15,"International Day of Families",false}, {5,16,"International Day of Light",false},
+    {5,17,"World Telecommunication and Information Society Day",false}, {5,20,"World Bee Day",false}, {5,22,"International Day for Biological Diversity",false},
     {5,31,"World No Tobacco Day",false}, {6,1,"Global Day of Parents",false}, {6,5,"World Environment Day",false},
-    {6,8,"World Oceans Day",false}, {6,14,"World Blood Donor Day",false}, {6,21,"International Day of Yoga",false},
+    {6,8,"World Oceans Day",false}, {6,14,"World Blood Donor Day",false}, {6,17,"World Day to Combat Desertification and Drought",false}, {6,21,"International Day of Yoga",false},
     {6,30,"International Asteroid Day",false}, {7,11,"World Population Day",false},
-    {7,18,"Nelson Mandela International Day",false}, {7,30,"International Day of Friendship",false},
+    {7,18,"Nelson Mandela International Day",false}, {7,20,"International Moon Day",false}, {7,30,"International Day of Friendship",false},
     {8,12,"International Youth Day",false}, {8,19,"World Humanitarian Day",false}, {9,5,"International Day of Charity",false},
-    {9,8,"International Literacy Day",false}, {9,15,"International Day of Democracy",false},
+    {9,7,"International Day of Clean Air for Blue Skies",false}, {9,8,"International Literacy Day",false},
+    {9,15,"International Day of Democracy",false}, {9,16,"International Day for the Preservation of the Ozone Layer",false},
     {9,21,"International Day of Peace",false}, {9,27,"World Tourism Day",false},
     {10,1,"International Day of Older Persons",false}, {10,2,"International Day of Non-Violence",false},
     {10,4,"World Animal Day",false}, {10,5,"World Teachers' Day",false}, {10,9,"World Post Day",false},
@@ -39,21 +41,18 @@ const Observance OBS[] = {
     {10,13,"International Day for Disaster Risk Reduction",false}, {10,15,"Global Handwashing Day",false},
     {10,16,"World Food Day",false}, {10,17,"International Day for the Eradication of Poverty",false},
     {10,18,"World Menopause Day",false}, {10,24,"United Nations Day",false}, {10,31,"Halloween",false},
+    {11,10,"World Science Day for Peace and Development",false},
     {11,14,"World Diabetes Day",false}, {11,16,"International Day for Tolerance",false}, {11,19,"International Men's Day",false},
     {11,20,"Universal Children's Day",false}, {11,25,"International Day for the Elimination of Violence against Women",false},
     {12,1,"World AIDS Day",false}, {12,3,"International Day of Persons with Disabilities",false},
-    {12,5,"International Volunteer Day",false}, {12,10,"Human Rights Day",false}, {12,18,"International Migrants Day",false},
+    {12,5,"World Soil Day",false}, {12,5,"International Volunteer Day",false}, {12,10,"Human Rights Day",false},
+    {12,11,"International Mountain Day",false}, {12,18,"International Migrants Day",false},
     {12,25,"Christmas Day",false}, {12,31,"New Year's Eve",false},
-};
-
-// One-off events on one exact date (they do not repeat): the day itself, with a line of detail.
-struct OneOff { int y, m, d; const char* title; const char* detail; };
-const OneOff ONEOFF[] = {
-    {2026, 11, 19, "GTA VI is released", "Grand Theft Auto VI \xC2\xB7 PS5 and Xbox Series X|S"},
 };
 
 struct HistoryItem { int m, d, year; const char* text; };
 const HistoryItem HIST[] = {
+    {1,1,1801,"Giuseppe Piazzi discovers Ceres, the first known dwarf planet in the asteroid belt."},
     {1,3,2019,"China's Chang'e 4 makes the first soft landing on the far side of the Moon."},
     {1,4,1643,"Isaac Newton is born (Gregorian calendar)."},
     {1,7,1610,"Galileo first sees three of Jupiter's moons."},
@@ -68,6 +67,7 @@ const HistoryItem HIST[] = {
     {3,13,1781,"William Herschel discovers Uranus."},
     {3,14,1879,"Albert Einstein is born in Ulm."},
     {3,14,2018,"Stephen Hawking dies at 76."},
+    {4,10,2019,"The Event Horizon Telescope unveils the first image of a black hole (M87*)."},
     {4,12,1961,"Yuri Gagarin becomes the first human in space."},
     {4,12,1981,"Space Shuttle Columbia makes the first shuttle launch."},
     {4,24,1990,"Space Shuttle Discovery launches the Hubble Space Telescope."},
@@ -78,6 +78,7 @@ const HistoryItem HIST[] = {
     {5,29,1919,"A solar eclipse confirms Einstein's prediction that gravity bends starlight."},
     {6,16,1963,"Valentina Tereshkova becomes the first woman in space."},
     {6,23,1912,"Alan Turing is born in London."},
+    {7,4,1054,"Astronomers record the bright supernova that creates the Crab Nebula."},
     {7,12,2022,"The James Webb Space Telescope releases its first full-colour images."},
     {7,14,2015,"New Horizons flies past Pluto."},
     {7,16,1969,"Apollo 11 launches toward the Moon."},
@@ -90,19 +91,23 @@ const HistoryItem HIST[] = {
     {9,5,1977,"Voyager 1 launches."},
     {9,8,2016,"NASA's OSIRIS-REx launches to the asteroid Bennu."},
     {9,12,1962,"Kennedy gives his \"We choose to go to the Moon\" speech."},
+    {9,23,1846,"Johann Galle observes Neptune at Berlin Observatory from mathematical predictions."},
     {9,28,1928,"Alexander Fleming notices the mould that leads to penicillin."},
     {10,4,1957,"Sputnik 1, the first artificial satellite, is launched."},
     {10,6,1995,"The first exoplanet around a Sun-like star, 51 Pegasi b, is announced."},
+    {10,13,1884,"Greenwich is adopted internationally as the Prime Meridian of the world."},
     {10,14,1947,"Chuck Yeager breaks the sound barrier."},
     {10,15,1997,"The Cassini-Huygens probe launches toward Saturn."},
     {10,18,1967,"Venera 4 becomes the first probe to send data from another planet's atmosphere."},
     {10,24,1946,"A V-2 rocket takes the first photographs of Earth from space."},
     {10,29,1969,"The first ARPANET message is sent."},
+    {11,2,2000,"Expedition 1 arrives, beginning continuous human presence aboard the ISS."},
     {11,3,1957,"Laika becomes the first animal to orbit Earth."},
     {11,12,2014,"Rosetta's Philae lander touches down on a comet."},
     {11,16,1974,"The Arecibo message is beamed toward the star cluster M13."},
     {11,20,1998,"Zarya, the first International Space Station module, is launched."},
     {12,3,1992,"The first SMS text message is sent."},
+    {12,7,1972,"Apollo 17 captures the iconic Blue Marble photograph of Earth."},
     {12,14,1972,"The last humans leave the Moon as Apollo 17 lifts off."},
     {12,16,1917,"Arthur C. Clarke, who later made Sri Lanka his home, is born in England."},
     {12,17,1903,"The Wright brothers make the first powered flights."},
@@ -112,9 +117,97 @@ const HistoryItem HIST[] = {
 
 struct Shower { int m, d; const char* name; double radiantDec; };
 const Shower SHOWERS[] = {
-    {1,3,"Quadrantid",49}, {4,22,"Lyrid",34}, {5,6,"Eta Aquariid",-1}, {8,12,"Perseid",58}, {10,8,"Draconid",54},
-    {10,21,"Orionid",16}, {11,17,"Leonid",22}, {12,14,"Geminid",33}, {12,22,"Ursid",76},
+    {1,3,"Quadrantid",49}, {2,8,"Alpha Centaurid",-59}, {4,22,"Lyrid",34}, {5,6,"Eta Aquariid",-1},
+    {7,30,"Southern Delta Aquariid",-16}, {8,12,"Perseid",58}, {10,8,"Draconid",54},
+    {10,21,"Orionid",16}, {11,5,"Southern Taurid",13}, {11,12,"Northern Taurid",22},
+    {11,17,"Leonid",22}, {12,7,"Puppid-Velid",-45}, {12,14,"Geminid",33}, {12,22,"Ursid",76},
 };
+
+// Golden-section search for finding exact solar/lunar distance extrema (apsides) offline.
+template <class F> double findMin1D(F f, double a, double b, int iters = 36) {
+    const double gr = 0.6180339887498949;
+    double c = b - gr * (b - a), d = a + gr * (b - a), fc = f(c), fd = f(d);
+    for (int i = 0; i < iters; ++i) {
+        if (fc < fd) { b = d; d = c; fd = fc; c = b - gr * (b - a); fc = f(c); }
+        else { a = c; c = d; fc = fd; d = a + gr * (b - a); fd = f(d); }
+    }
+    return 0.5 * (a + b);
+}
+
+// Earth's exact perihelion (aphelion = false, early Jan) or aphelion (aphelion = true, early Jul) for a calendar year.
+double earthApsis(int year, bool aphelion, double& distKmOut) {
+    static const Geo g0;
+    const double tStart = daysFromCivil(year, aphelion ? 7 : 1, 1) * 86400.0;
+    const double tEnd   = tStart + (aphelion ? 9.0 : 8.0) * 86400.0;
+    double bestT = tStart, bestV = aphelion ? -1.0 : 99.0;
+    for (double t = tStart; t <= tEnd; t += 6.0 * 3600.0) {
+        double d = sunInfo(t, g0).distAU;
+        if (aphelion ? (d > bestV) : (d < bestV)) { bestV = d; bestT = t; }
+    }
+    double lo = std::max(tStart, bestT - 8.0 * 3600.0), hi = std::min(tEnd, bestT + 8.0 * 3600.0);
+    double tp = findMin1D([&](double x) { double d = sunInfo(x, g0).distAU; return aphelion ? -d : d; }, lo, hi, 36);
+    distKmOut = sunInfo(tp, g0).distAU * 149597870.7;
+    return tp;
+}
+
+// Relative orbital closeness of the Moon at instant t (1.0 = nearest perigee, 0.0 = nearest apogee; Fred Espenak 90% rule).
+double lunarPerigeeRatio(double t) {
+    static const Geo g0;
+    double dMin = 1e9, dMax = 0.0;
+    for (double x = t - 15.0 * 86400.0; x <= t + 15.0 * 86400.0; x += 12.0 * 3600.0) {
+        double dk = moonInfo(x, g0).distKm;
+        if (dk < dMin) dMin = dk;
+        if (dk > dMax) dMax = dk;
+    }
+    double dm = moonInfo(t, g0).distKm;
+    return (dMax > dMin + 100.0) ? (dMax - dm) / (dMax - dMin) : 0.5;
+}
+
+// Traditional Northern-convention seasonal full moon names (Harvest Moon anchored to Sept equinox).
+const char* traditionalFullMoonName(int year, int month, double fullT) {
+    const double sepEq = seasonInstant(year, 2);
+    const double prevF = prevPhaseTime(fullT - 3600.0, 2);
+    const double nextF = nextPhaseTime(fullT + 3600.0, 2);
+    if (std::fabs(fullT - sepEq) <= std::fabs(prevF - sepEq) && std::fabs(fullT - sepEq) <= std::fabs(nextF - sepEq))
+        return "Harvest Moon";
+    if (std::fabs(prevF - sepEq) <= std::fabs(fullT - sepEq) &&
+        std::fabs(prevF - sepEq) <= std::fabs(prevPhaseTime(prevF - 3600.0, 2) - sepEq) &&
+        std::fabs(fullT - sepEq) < 46.0 * 86400.0 && fullT > sepEq)
+        return "Hunter's Moon";
+    static const char* kMonthly[12] = {
+        "Wolf Moon", "Snow Moon", "Worm Moon", "Pink Moon", "Flower Moon", "Strawberry Moon",
+        "Buck Moon", "Sturgeon Moon", "Corn Moon", "Hunter's Moon", "Beaver Moon", "Cold Moon"
+    };
+    return kMonthly[(month - 1 + 12) % 12];
+}
+
+// True if fullT is the 3rd Full Moon in an astronomical season containing 4 Full Moons (Seasonal Blue Moon).
+bool isSeasonalBlueMoon(int year, double fullT) {
+    double prevS = seasonInstant(year - 1, 3), nextS = seasonInstant(year + 1, 0);
+    for (int yr = year - 1; yr <= year + 1; ++yr) {
+        for (int w = 0; w < 4; ++w) {
+            double s = seasonInstant(yr, w);
+            if (s <= fullT && s > prevS) prevS = s;
+            if (s > fullT && s < nextS) nextS = s;
+        }
+    }
+    int total = 0, idx = 0;
+    for (double f = nextPhaseTime(prevS + 60.0, 2); f < nextS; f = nextPhaseTime(f + 5.0 * 86400.0, 2)) {
+        ++total;
+        if (std::fabs(f - fullT) < 12.0 * 3600.0) idx = total;
+    }
+    return total == 4 && idx == 3;
+}
+
+// Saturday closest to targetUnix (within +-3 days) as local civil date.
+void closestSaturday(double targetUnix, int tzOff, int& sy, int& sm, int& sd) {
+    LocalTime tl = util::toLocal(targetUnix, tzOff);
+    int wd = dayOfWeek(tl.y, tl.m, tl.d); // 0=Sun..6=Sat
+    int delta = 6 - wd;
+    if (delta > 3) delta -= 7;
+    long long z = (long long)std::llround(daysFromCivil(tl.y, tl.m, tl.d)) + delta;
+    civilFromDays(z, sy, sm, sd);
+}
 
 } // namespace
 
@@ -189,32 +282,65 @@ std::vector<TodayItem> buildToday(const Input& in) {
         for (const auto& h : holiday::onDate(yy, mm, dd)) if (h.poya()) { poyaYesterday = holiday::shortName(h) + " was yesterday"; break; }
     }
 
-    // lunar phases that happen today, or soon
+    // lunar phases that happen today, or soon (Supermoon, Micromoon, Blue Moon, Black Moon, King Tide, Harvest Moon)
+    const std::string placeStr = in.geo.name.empty() ? std::string("your area") : in.geo.name;
     const char* phaseTitles[4] = {"New Moon", "First Quarter", "Full Moon", "Last Quarter"};
     for (int w = 0; w < 4; ++w) {
         double t = nextPhaseTime(d0 - 1.0, w);
         if (t >= d0 && t < d1) {
             MoonInfo m = moonInfo(t, in.geo);
             LocalTime pl = util::toLocal(t, in.tzOff);
+            const double pRatio = (w == 0 || w == 2) ? lunarPerigeeRatio(t) : 0.5;
+            const bool isSuper = (m.distKm <= 360000.0 || pRatio >= 0.90);
+            const bool isMicro = (!isSuper && (m.distKm >= 404500.0 || pRatio <= 0.10));
             if (w == 2) {
-                std::string title = "Full Moon";
-                std::string detail = "at " + clock(t) + " \xC2\xB7 fully lit";
-                if (m.distKm < 360000.0) detail += fmt(" \xC2\xB7 supermoon, %d km away", (int)(std::round(m.distKm / 1000.0) * 1000));
+                std::string title = isSuper ? "Super Full Moon" : isMicro ? "Micro Full Moon" : "Full Moon";
+                std::string detail = "at " + clock(t);
+                const int kmRound = (int)(std::round(m.distKm / 1000.0) * 1000);
+                if (isSuper) {
+                    detail += fmt(" \xC2\xB7 supermoon, %d km away", kmRound);
+                    if (m.distKm <= 358500.0) detail += " \xC2\xB7 king tide";
+                } else if (isMicro) {
+                    detail += fmt(" \xC2\xB7 micromoon, %d km away", kmRound);
+                } else {
+                    detail += " \xC2\xB7 fully lit";
+                }
                 double pt = prevPhaseTime(t - 3600.0, 2);
                 LocalTime pp = util::toLocal(pt, in.tzOff);
-                if (pp.m == pl.m && pp.y == pl.y) { title += " \xC2\xB7 Blue Moon"; }
-                if (poyaItem >= 0) poyaNote = "Full Moon at " + clock(t);                 // today is the Poya: one line, not two
-                else {
+                if (pp.m == pl.m && pp.y == pl.y) title += " \xC2\xB7 Blue Moon";
+                else if (isSeasonalBlueMoon(pl.y, t)) title += " \xC2\xB7 Seasonal Blue Moon";
+                if (!lk) {
+                    const char* trad = traditionalFullMoonName(pl.y, pl.m, t);
+                    if (trad) detail += std::string(" \xC2\xB7 ") + trad;
+                }
+                if (poyaItem >= 0) {
+                    poyaNote = std::string(isSuper ? "Super Full Moon at " : isMicro ? "Micro Full Moon at " : "Full Moon at ") + clock(t);
+                } else {
                     if (!poyaYesterday.empty()) detail += " \xC2\xB7 " + poyaYesterday;
                     out.push_back({"MOON", title, detail, lk ? 70 : 92});
                 }
+            } else if (w == 0) {
+                std::string title = "New Moon";
+                double pt = prevPhaseTime(t - 3600.0, 0);
+                LocalTime pp = util::toLocal(pt, in.tzOff);
+                if (pp.m == pl.m && pp.y == pl.y) title += " \xC2\xB7 Black Moon";
+                std::string detail = "at " + clock(t) + " \xC2\xB7 dark skies for faint stars";
+                if (isSuper) detail += " \xC2\xB7 perigean spring tide";
+                out.push_back({"MOON", title, detail, 85});
             } else {
-                static const char* phaseNote[4] = {"the dark Moon, a good night for faint stars", "half lit and waxing", "", "half lit and waning"};
-                out.push_back({"MOON", w == 1 || w == 3 ? std::string(phaseTitles[w]) + " Moon" : std::string(phaseTitles[w]), fmt("at %s \xC2\xB7 %s", clock(t).c_str(), phaseNote[w]), 85});
+                static const char* phaseNote[4] = {"", "half lit and waxing", "", "half lit and waning"};
+                out.push_back({"MOON", std::string(phaseTitles[w]) + " Moon", fmt("at %s \xC2\xB7 %s", clock(t).c_str(), phaseNote[w]), 85});
             }
         } else if (t >= d1 && t < d1 + 86400.0) {
             if (w == 2 && poyaItem >= 0) poyaNote = "Full Moon tomorrow at " + clock(t);
-            else out.push_back({"SOON", std::string(phaseTitles[w]) + " tomorrow", "at " + clock(t), 40});
+            else {
+                std::string soonTitle = std::string(phaseTitles[w]) + " tomorrow";
+                if (w == 2) {
+                    MoonInfo m = moonInfo(t, in.geo);
+                    if (m.distKm <= 360000.0 || lunarPerigeeRatio(t) >= 0.90) soonTitle = "Supermoon tomorrow";
+                }
+                out.push_back({"SOON", soonTitle, "at " + clock(t), 40});
+            }
         }
     }
     if (poyaItem >= 0 && !poyaNote.empty()) out[poyaItem].detail += " \xC2\xB7 " + poyaNote;
@@ -241,18 +367,217 @@ std::vector<TodayItem> buildToday(const Input& in) {
         }
     }
 
-    // equinox / solstice
+    // Compute today's solar events once and reuse across seasons, local solar extremes, zenith, golden hour, and daylight fill.
+    const DayEvents todayEv = dayEvents(d0, in.geo);
+    const bool northHem = in.geo.lat >= 3.0;
+    const bool southHem = in.geo.lat <= -3.0;
+
+    // equinoxes & solstices (hemisphere-aware + 1-day advance heads-up)
     for (int w = 0; w < 4; ++w) {
         double t = seasonInstant(L.y, w);
-        if (t >= d0 && t < d1) {
-            static const char* names[4] = {"March equinox", "June solstice", "September equinox", "December solstice"};
-            static const char* info[4] = {
-                "The Sun crosses the celestial equator heading north. Day and night are nearly equal everywhere.",
-                "The Sun reaches its northernmost point, 23.4\xC2\xB0 N.",
-                "The Sun crosses the celestial equator heading south. Day and night are nearly equal everywhere.",
-                "The Sun reaches its southernmost point, 23.4\xC2\xB0 S."};
-            out.push_back({"SEASON", names[w], fmt("%s \xC2\xB7 %s", clock(t).c_str(), info[w]), 88});
+        const bool isToday = (t >= d0 && t < d1);
+        const bool isTom   = (t >= d1 && t < d1 + 86400.0);
+        if (!isToday && !isTom) continue;
+        static const char* names[4] = {"March equinox", "June solstice", "September equinox", "December solstice"};
+        std::string title, detail;
+        if (w == 3) {
+            if (northHem) {
+                title  = isToday ? "December solstice" : "Shortest day and longest night tomorrow";
+                detail = isToday
+                    ? fmt("%s \xC2\xB7 Shortest day and longest night in %s (%s)", clock(t).c_str(), placeStr.c_str(), util::fmtDuration(todayEv.dayLengthSec).c_str())
+                    : fmt("December solstice at %s \xC2\xB7 %s", clock(t).c_str(), placeStr.c_str());
+            } else if (southHem) {
+                title  = isToday ? "December solstice" : "Longest day and shortest night tomorrow";
+                detail = isToday
+                    ? fmt("%s \xC2\xB7 Longest day and shortest night in %s (%s)", clock(t).c_str(), placeStr.c_str(), util::fmtDuration(todayEv.dayLengthSec).c_str())
+                    : fmt("December solstice at %s \xC2\xB7 %s", clock(t).c_str(), placeStr.c_str());
+            } else {
+                title  = isToday ? "December solstice" : "December solstice tomorrow";
+                detail = fmt("%s \xC2\xB7 The Sun reaches its southernmost point, 23.4\xC2\xB0 S", clock(t).c_str());
+            }
+        } else if (w == 1) {
+            if (northHem) {
+                title  = isToday ? "June solstice" : "Longest day and shortest night tomorrow";
+                detail = isToday
+                    ? fmt("%s \xC2\xB7 Longest day and shortest night in %s (%s)", clock(t).c_str(), placeStr.c_str(), util::fmtDuration(todayEv.dayLengthSec).c_str())
+                    : fmt("June solstice at %s \xC2\xB7 %s", clock(t).c_str(), placeStr.c_str());
+            } else if (southHem) {
+                title  = isToday ? "June solstice" : "Shortest day and longest night tomorrow";
+                detail = isToday
+                    ? fmt("%s \xC2\xB7 Shortest day and longest night in %s (%s)", clock(t).c_str(), placeStr.c_str(), util::fmtDuration(todayEv.dayLengthSec).c_str())
+                    : fmt("June solstice at %s \xC2\xB7 %s", clock(t).c_str(), placeStr.c_str());
+            } else {
+                title  = isToday ? "June solstice" : "June solstice tomorrow";
+                detail = fmt("%s \xC2\xB7 The Sun reaches its northernmost point, 23.4\xC2\xB0 N", clock(t).c_str());
+            }
+        } else {
+            const bool isSpring = (w == 0) ? northHem : southHem;
+            const char* seasonBegin = (northHem || southHem) ? (isSpring ? "Spring begins" : "Autumn begins") : "Sun crosses the celestial equator";
+            title  = isToday ? std::string(names[w]) : std::string(names[w]) + " tomorrow";
+            detail = fmt("%s \xC2\xB7 %s \xC2\xB7 nearly equal day and night", clock(t).c_str(), seasonBegin);
         }
+        out.push_back({"SEASON", title, detail, isToday ? 88 : 78});
+    }
+
+    // Earth's orbital extremes: Perihelion (early Jan) and Aphelion (early Jul), today or tomorrow
+    if ((L.m == 1 && L.d <= 8) || (L.m == 12 && L.d == 31)) {
+        const int yr = (L.m == 12) ? (L.y + 1) : L.y;
+        double km = 0.0;
+        const double tp = earthApsis(yr, false, km);
+        if (tp >= d0 && tp < d1)
+            out.push_back({"ORBIT", "Earth at perihelion", fmt("Closest to the Sun this year \xC2\xB7 %.1fM km at %s", km / 1e6, clock(tp).c_str()), 82});
+        else if (tp >= d1 && tp < d1 + 86400.0)
+            out.push_back({"ORBIT", "Earth reaches perihelion tomorrow", fmt("Closest to the Sun this year (%.1fM km) at %s", km / 1e6, clock(tp).c_str()), 64});
+    } else if ((L.m == 7 && L.d <= 9) || (L.m == 6 && L.d == 30)) {
+        double km = 0.0;
+        const double ta = earthApsis(L.y, true, km);
+        if (ta >= d0 && ta < d1)
+            out.push_back({"ORBIT", "Earth at aphelion", fmt("Farthest from the Sun this year \xC2\xB7 %.1fM km at %s", km / 1e6, clock(ta).c_str()), 82});
+        else if (ta >= d1 && ta < d1 + 86400.0)
+            out.push_back({"ORBIT", "Earth reaches aphelion tomorrow", fmt("Farthest from the Sun this year (%.1fM km) at %s", km / 1e6, clock(ta).c_str()), 64});
+    }
+
+    // Location-based Equilux (true 12h daylight / 12h night day; never occurs right on the equator due to refraction)
+    if (std::fabs(in.geo.lat) >= 4.0 && (L.m == 3 || L.m == 9 || L.m == 10) && todayEv.sun.hasRise && todayEv.sun.hasSet) {
+        const double e0 = std::fabs(todayEv.dayLengthSec - 43200.0);
+        if (e0 < 240.0) {
+            const DayEvents yEv = dayEvents(d0 - 86400.0, in.geo);
+            const DayEvents tEv = dayEvents(d0 + 86400.0, in.geo);
+            if (yEv.sun.hasRise && yEv.sun.hasSet && tEv.sun.hasRise && tEv.sun.hasSet) {
+                const double em = std::fabs(yEv.dayLengthSec - 43200.0);
+                const double ep = std::fabs(tEv.dayLengthSec - 43200.0);
+                if (e0 <= em && e0 < ep) {
+                    const bool isSpring = (L.m == 3) == (in.geo.lat >= 0.0);
+                    out.push_back({"SOLAR", isSpring ? "Spring equilux" : "Autumn equilux",
+                        fmt("Closest day to 12h daylight & 12h night in %s (%s)", placeStr.c_str(), util::fmtDuration(todayEv.dayLengthSec).c_str()), 74});
+                }
+            }
+        }
+    }
+
+    // Location-based Earliest Sunset / Latest Sunrise & Earliest Sunrise / Latest Sunset (non-polar, near solstices)
+    if (std::fabs(in.geo.lat) >= 5.0 && std::fabs(in.geo.lat) < 65.0 && std::fabs(sunDeclination(d0 + 43200.0)) > 19.5) {
+        DayEvents win[5];
+        win[2] = todayEv;
+        win[0] = dayEvents(d0 - 2 * 86400.0, in.geo);
+        win[1] = dayEvents(d0 - 86400.0, in.geo);
+        win[3] = dayEvents(d0 + 86400.0, in.geo);
+        win[4] = dayEvents(d0 + 2 * 86400.0, in.geo);
+        bool allOk = true;
+        double ro[5], so[5];
+        for (int k = 0; k < 5; ++k) {
+            if (!win[k].sun.hasRise || !win[k].sun.hasSet) { allOk = false; break; }
+            const double dayStart = d0 + (k - 2) * 86400.0;
+            ro[k] = win[k].sun.rise - dayStart;
+            so[k] = win[k].sun.set  - dayStart;
+        }
+        if (allOk) {
+            const bool winterHalf = (in.geo.lat >= 0.0) ? (L.m == 11 || L.m == 12 || L.m == 1) : (L.m == 5 || L.m == 6 || L.m == 7);
+            if (winterHalf) {
+                if (so[2] <= so[1] && so[2] < so[3] && so[2] < so[0] && so[2] < so[4])
+                    out.push_back({"SOLAR", "Earliest sunset of the year",
+                        fmt("Sun sets at %s in %s \xC2\xB7 evenings brighten from tomorrow", clock(todayEv.sun.set).c_str(), placeStr.c_str()), 70});
+                if (ro[2] >= ro[1] && ro[2] > ro[3] && ro[2] > ro[0] && ro[2] > ro[4])
+                    out.push_back({"SOLAR", "Latest sunrise of the year",
+                        fmt("Sun rises at %s in %s \xC2\xB7 mornings brighten from tomorrow", clock(todayEv.sun.rise).c_str(), placeStr.c_str()), 70});
+            } else {
+                if (ro[2] <= ro[1] && ro[2] < ro[3] && ro[2] < ro[0] && ro[2] < ro[4])
+                    out.push_back({"SOLAR", "Earliest sunrise of the year",
+                        fmt("Sun rises at %s in %s", clock(todayEv.sun.rise).c_str(), placeStr.c_str()), 70});
+                if (so[2] >= so[1] && so[2] > so[3] && so[2] > so[0] && so[2] > so[4])
+                    out.push_back({"SOLAR", "Latest sunset of the year",
+                        fmt("Sun sets at %s in %s", clock(todayEv.sun.set).c_str(), placeStr.c_str()), 70});
+            }
+        }
+    }
+
+    // Location-based Polar Day (Midnight Sun) & Polar Night transitions (|lat| >= 65 deg)
+    if (std::fabs(in.geo.lat) >= 65.0) {
+        const DayEvents yEv = dayEvents(d0 - 86400.0, in.geo);
+        const DayEvents tEv = dayEvents(d0 + 86400.0, in.geo);
+        if (todayEv.dayLengthSec >= 86399.0 && yEv.dayLengthSec < 86399.0)
+            out.push_back({"SOLAR", "Midnight Sun begins", fmt("The Sun stays above the horizon all night in %s", placeStr.c_str()), 86});
+        else if (todayEv.dayLengthSec >= 86399.0 && tEv.dayLengthSec < 86399.0)
+            out.push_back({"SOLAR", "Last day of Midnight Sun", fmt("The Sun sets again tomorrow in %s", placeStr.c_str()), 86});
+        else if (todayEv.dayLengthSec <= 1.0 && yEv.dayLengthSec > 1.0)
+            out.push_back({"SOLAR", "Polar Night begins", fmt("The Sun stays below the horizon all day in %s", placeStr.c_str()), 86});
+        else if (todayEv.dayLengthSec > 1.0 && yEv.dayLengthSec <= 1.0)
+            out.push_back({"SOLAR", "The Sun returns", fmt("Polar Night ends today in %s \xC2\xB7 sunrise at %s", placeStr.c_str(), clock(todayEv.sun.rise).c_str()), 86});
+    }
+
+    // Cross-quarter days (exact astronomical midpoints between equinox and solstice: solar lon 315, 45, 135, 225)
+    {
+        const double lon0 = sunInfo(d0, in.geo).eclLon;
+        const double lon1 = sunInfo(d1, in.geo).eclLon;
+        static const double kCqLon[4] = {315.0, 45.0, 135.0, 225.0};
+        for (int q = 0; q < 4; ++q) {
+            if (norm180(lon0 - kCqLon[q]) <= 0.0 && norm180(lon1 - kCqLon[q]) > 0.0) {
+                const int idx = southHem ? ((q + 2) & 3) : q;
+                static const char* kCqName[4] = {"Mid-winter cross-quarter day", "Mid-spring cross-quarter day", "Mid-summer cross-quarter day", "Mid-autumn cross-quarter day"};
+                out.push_back({"SEASON", (northHem || southHem) ? kCqName[idx] : "Astronomical cross-quarter day",
+                    "Halfway between solstice and equinox", 52});
+                break;
+            }
+        }
+    }
+
+    // Equation of Time extremes (fastest solar noon ~Nov 3, slowest ~Feb 11)
+    if (L.m == 2 || L.m == 11) {
+        const double e0 = equationOfTimeMinutes(d0 + 43200.0);
+        const double em = equationOfTimeMinutes(d0 - 43200.0);
+        const double ep = equationOfTimeMinutes(d0 + 129600.0);
+        if (L.m == 11 && e0 > 16.0 && e0 >= em && e0 > ep)
+            out.push_back({"SOLAR", "Fastest solar noon of the year", fmt("Sundials run +%.0f min ahead of clock time", e0), 48});
+        else if (L.m == 2 && e0 < -14.0 && e0 <= em && e0 < ep)
+            out.push_back({"SOLAR", "Slowest solar noon of the year", fmt("Sundials run %.0f min behind clock time", std::fabs(e0)), 48});
+    }
+
+    // Russell-McPherron equinox aurora season (location-based: only mid/high latitudes |lat| >= 42 deg)
+    if (std::fabs(in.geo.lat) >= 42.0 && (L.m == 3 || L.m == 9)) {
+        const double eqT = seasonInstant(L.y, L.m == 3 ? 0 : 2);
+        const double dEq = std::fabs((d0 + 43200.0) - eqT) / 86400.0;
+        if (dEq > 1.2 && dEq <= 5.5)
+            out.push_back({"SKY", "Equinox aurora season", "Earth's tilt aligns with the solar wind \xC2\xB7 stronger aurora odds", 42});
+    }
+
+    // Dynamic-date global sky & Earth events (computed offline every year)
+    {
+        const int wd = dayOfWeek(L.y, L.m, L.d);
+        if (L.m == 3 && wd == 6 && L.d > 24)
+            out.push_back({"WORLD", "Earth Hour", "8:30 PM local time \xC2\xB7 switch off non-essential lights for an hour", 61});
+        if (L.m == 4) {
+            const double apr1 = daysFromCivil(L.y, 4, 1) * 86400.0 - in.tzOff;
+            const double nm = nextPhaseTime(apr1, 0);
+            const LocalTime nml = util::toLocal(nm, in.tzOff);
+            if (nml.m == 4) {
+                const int nmWd = dayOfWeek(nml.y, nml.m, nml.d); // 0=Sun..6=Sat
+                const int offsetToMon = (nmWd == 0) ? -6 : (1 - nmWd);
+                const long long monDay = (long long)std::llround(daysFromCivil(nml.y, nml.m, nml.d)) + offsetToMon;
+                const long long curDay = (long long)std::llround(daysFromCivil(L.y, L.m, L.d));
+                if (curDay >= monDay && curDay <= monDay + 6)
+                    out.push_back({"WORLD", "International Dark Sky Week", "April New Moon week \xC2\xB7 protect natural night skies", 59});
+            }
+        }
+        if (L.m == 4 || L.m == 5) {
+            const double fq = nextPhaseTime(daysFromCivil(L.y, 4, 15) * 86400.0 - in.tzOff, 1);
+            const LocalTime fql = util::toLocal(fq, in.tzOff);
+            if ((fql.m == 4 && fql.d >= 15) || (fql.m == 5 && fql.d <= 15)) {
+                int sy, sm, sd; closestSaturday(fq, in.tzOff, sy, sm, sd);
+                if (L.y == sy && L.m == sm && L.d == sd)
+                    out.push_back({"SKY", "Spring Astronomy Day", "First Quarter Moon \xC2\xB7 global stargazing & telescope outreach", 61});
+            }
+        }
+        if (L.m == 9 || L.m == 10) {
+            const double fq = nextPhaseTime(daysFromCivil(L.y, 9, 15) * 86400.0 - in.tzOff, 1);
+            const LocalTime fql = util::toLocal(fq, in.tzOff);
+            if ((fql.m == 9 && fql.d >= 15) || (fql.m == 10 && fql.d <= 15)) {
+                int sy, sm, sd; closestSaturday(fq, in.tzOff, sy, sm, sd);
+                if (L.y == sy && L.m == sm && L.d == sd)
+                    out.push_back({"SKY", "International Observe the Moon Night", "First Quarter Moon \xC2\xB7 crisp shadows along lunar craters", 63});
+            }
+        }
+        if ((L.m == 5 || L.m == 10) && wd == 6 && L.d >= 8 && L.d <= 14)
+            out.push_back({"WORLD", "World Migratory Bird Day", "Celebrating seasonal bird journeys across flyways", 59});
     }
 
     // observances (up to two)
@@ -265,24 +590,27 @@ std::vector<TodayItem> buildToday(const Input& in) {
             ++shown;
         }
     }
-    for (const auto& o : ONEOFF)
-        if (o.y == L.y && o.m == L.m && o.d == L.d) out.push_back({"WORLD", o.title, o.detail, 62});          // above the day's observances (60)
     if (L.m == 10 && L.d >= 4 && L.d <= 10) out.push_back({"WORLD", "World Space Week", "October 4\xE2\x80\x93" "10", 58});
 
-    // meteor showers
-    for (const auto& s : SHOWERS) {
-        int dd = (int)std::llround(daysFromCivil(L.y, L.m, L.d) - daysFromCivil(L.y, s.m, s.d));
-        if (std::abs(dd) <= 1) {
-            double tNight = d1 + 2 * 3600.0;   // 2 AM tonight/tomorrow morning
-            MoonInfo m = moonInfo(tNight, in.geo);
-            double bestAlt = 90.0 - std::fabs(in.geo.lat - s.radiantDec);
-            std::string sky;
-            if (m.hor.alt < -2.0) sky = "the Moon is down at 2 AM";
-            else if (m.illum < 0.3) sky = fmt("Moon only %d%% lit", (int)std::round(m.illum * 100));
-            else sky = fmt("Moon %d%% lit will wash out fainter meteors", (int)std::round(m.illum * 100));
-            std::string low = bestAlt < 30.0 ? " \xC2\xB7 radiant stays low from here" : "";
-            std::string when = dd == 0 ? "peaks tonight" : (dd < 0 ? "peaks tomorrow" : "peaked yesterday");
-            out.push_back({"SKY", std::string(s.name) + " meteor shower " + when, sky + low, 72});
+    // meteor showers (location-filtered: only show showers whose radiant climbs >= 10 deg above your horizon & when nights get dark)
+    if (todayEv.dayLengthSec < 86399.0) {
+        for (const auto& s : SHOWERS) {
+            int dd = (int)std::llround(daysFromCivil(L.y, L.m, L.d) - daysFromCivil(L.y, s.m, s.d));
+            if (std::abs(dd) <= 1) {
+                double bestAlt = 90.0 - std::fabs(in.geo.lat - s.radiantDec);
+                if (bestAlt < 10.0) continue; // not visible from observer's latitude (e.g. skip southern-only showers in UK/US)
+                double tNight = d1 + 2 * 3600.0;   // 2 AM tonight/tomorrow morning
+                MoonInfo m = moonInfo(tNight, in.geo);
+                std::string sky;
+                if (m.hor.alt < -2.0) sky = "the Moon is down at 2 AM";
+                else if (m.illum < 0.3) sky = fmt("Moon only %d%% lit", (int)std::round(m.illum * 100));
+                else sky = fmt("Moon %d%% lit will wash out fainter meteors", (int)std::round(m.illum * 100));
+                std::string vis = bestAlt < 30.0
+                    ? fmt(" \xC2\xB7 low from %s", placeStr.c_str())
+                    : fmt(" \xC2\xB7 visible from %s", placeStr.c_str());
+                std::string when = dd == 0 ? "peaks tonight" : (dd < 0 ? "peaks tomorrow" : "peaked yesterday");
+                out.push_back({"SKY", std::string(s.name) + " meteor shower " + when, sky + vis, 72});
+            }
         }
     }
 
@@ -315,10 +643,25 @@ std::vector<TodayItem> buildToday(const Input& in) {
         }
     }
 
-    // Sun near the zenith (compute dayEvents once and reuse for Golden Hour and daylight fill below)
-    const DayEvents todayEv = dayEvents(d0, in.geo);
-    if (todayEv.noonAlt >= 89.0) out.push_back({"SKY", "The Sun is almost directly overhead at noon", fmt("%.1f\xC2\xB0 high at %s \xC2\xB7 shadows nearly vanish", todayEv.noonAlt, clock(todayEv.noon).c_str()), 80});
-    else if (todayEv.noonAlt >= 86.0) out.push_back({"SKY", "The Sun passes close to overhead this week", fmt("%.1f\xC2\xB0 high at %s", todayEv.noonAlt, clock(todayEv.noon).c_str()), 55});
+    // Location-based Zero Shadow Day (Lahaina Noon, strictly tropical |lat| <= 23.5 deg) & high overhead Sun
+    if (std::fabs(in.geo.lat) <= 23.5) {
+        if (todayEv.noonAlt >= 89.3) {
+            out.push_back({"SKY", "Zero Shadow Day (L\xC4\x81hain\xC4\x81 Noon)",
+                fmt("%.1f\xC2\xB0 directly overhead at %s in %s \xC2\xB7 shadows vanish", todayEv.noonAlt, clock(todayEv.noon).c_str(), placeStr.c_str()), 82});
+        } else {
+            const DayEvents tomEv = dayEvents(d0 + 86400.0, in.geo);
+            if (tomEv.noonAlt >= 89.3) {
+                out.push_back({"SKY", "Zero Shadow Day tomorrow",
+                    fmt("Sun passes directly overhead at %s in %s", clock(tomEv.noon).c_str(), placeStr.c_str()), 68});
+            } else if (todayEv.noonAlt >= 89.0) {
+                out.push_back({"SKY", "The Sun is almost directly overhead at noon",
+                    fmt("%.1f\xC2\xB0 high at %s \xC2\xB7 shadows nearly vanish", todayEv.noonAlt, clock(todayEv.noon).c_str()), 80});
+            } else if (todayEv.noonAlt >= 86.0) {
+                out.push_back({"SKY", "The Sun passes close to overhead this week",
+                    fmt("%.1f\xC2\xB0 high at %s", todayEv.noonAlt, clock(todayEv.noon).c_str()), 55});
+            }
+        }
+    }
 
     // Golden hour cue (active right now, or beginning within 45 minutes)
     {

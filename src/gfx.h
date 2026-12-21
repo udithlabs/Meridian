@@ -42,7 +42,7 @@ struct Palette {
     Color plate;      // colour used to occlude shapes behind icons
     float starVis = 1;
     float ember = 0;  // 0..1: how far toward the red night palette
-    float neon = 0;   // 0..1: neon bloom around the big time digits (the GTA VI & Neon Tokyo themes)
+    float neon = 0;   // 0..1: neon bloom around the big time digits (e.g. Neon Tokyo & custom themes)
     // How the light of the weather treats this palette (moodPalette). Night and the twilights do not go grey under cloud and fog:
     float nightness = 0;   // 0..1: how much of a night sky this is. Under cloud and fog it turns deeper and darker, blue-black, never grey
     float twilight = 0;    // 0..1: how much of a dusk or dawn sky this is. Under cloud and fog it turns richer, more purple and orange, never grey

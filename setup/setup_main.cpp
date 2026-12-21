@@ -898,10 +898,9 @@ struct App {
         toggleRow(I_T_RUN, y, L"Open when I sign in", L"Starts with Windows. Switch it off any time in Meridian's right-click menu.", opt.runAtLogon, dt); y += 38;
         y += 20;
         T(F_MEDIUM, 14.f, RX, y + 20, L"Extra tabs", INK);
-        chip(I_T_GTA,  {RX + 124, y + 2,  178, 28}, L"GTA VI",    opt.gta,       dt);
-        chip(I_T_HAL,  {RX + 314, y + 2,  178, 28}, L"Halloween", opt.halloween, dt);
-        chip(I_T_XMAS, {RX + 124, y + 38, 178, 28}, L"Christmas", opt.christmas, dt);
-        chip(I_T_NY,   {RX + 314, y + 38, 178, 28}, L"New Year",  opt.newyear,   dt);
+        chip(I_T_HAL,  {RX + 124, y + 4,  116, 28}, L"Halloween", opt.halloween, dt);
+        chip(I_T_XMAS, {RX + 250, y + 4,  116, 28}, L"Christmas", opt.christmas, dt);
+        chip(I_T_NY,   {RX + 376, y + 4,  116, 28}, L"New Year",  opt.newyear,   dt);
         buttonsRow(L"Back", I_BACK, L"Next");
         songCorner(dt);
     }
@@ -1397,7 +1396,6 @@ struct App {
                                                 minutesText(opt.sleepMinutes) + L" (" + std::to_wstring(opt.saverMinutes + opt.sleepMinutes) + L" in all)");
             {
                 std::vector<std::wstring> tabs;
-                if (opt.gta) tabs.push_back(L"GTA VI");
                 if (opt.halloween) tabs.push_back(L"Halloween");
                 if (opt.christmas) tabs.push_back(L"Christmas");
                 if (opt.newyear) tabs.push_back(L"New Year");
@@ -2443,7 +2441,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     }
     app.opt.dir = app.ex.found ? app.ex.dir : inst::defaultDir();
     if (app.ex.found) { app.opt.startMenu = app.ex.startMenu; app.opt.desktop = app.ex.desktop; app.opt.runAtLogon = app.ex.runAtLogon; app.opt.saver = app.ex.saver;
-                        app.opt.saverMinutes = app.ex.saverMinutes; app.opt.gta = app.ex.gta; app.opt.halloween = app.ex.halloween; app.opt.newyear = app.ex.newyear; app.opt.christmas = app.ex.christmas;
+                        app.opt.saverMinutes = app.ex.saverMinutes; app.opt.gta = false; app.opt.halloween = app.ex.halloween; app.opt.newyear = app.ex.newyear; app.opt.christmas = app.ex.christmas;
                         app.opt.sleep = app.ex.sleep; app.opt.sleepMinutes = app.ex.sleepMinutes; app.opt.sleepShutdown = app.ex.sleepShutdown; }
     inst::loadSetupPrefs(app.opt.prefs);
     applyArgs(args, app.opt);
@@ -2531,7 +2529,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
             app.mode = Mode::Install; app.ex.found = false; app.uninstallFromSetup = false;
             app.opt.dir = L"C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian";
             app.opt.startMenu = true; app.opt.desktop = true; app.opt.runAtLogon = false;
-            app.opt.gta = true; app.opt.halloween = true; app.opt.christmas = true; app.opt.newyear = true;
+            app.opt.gta = false; app.opt.halloween = true; app.opt.christmas = true; app.opt.newyear = true;
             app.page = Page::Customise;
             snap(L"setup_customise");
             // 5. Away (with Sleep default enabled)
@@ -2598,7 +2596,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
             app.lastInstallRes.pendingOldDir = L"C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian-Old";
             app.warnMsgs = {
                 L"Meridian moved to C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian-New, but these old files in C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian-Old could not be removed: Meridian.exe. Close any program using them and run \"C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian-Old\\uninstall.exe\" /uninstall to finish cleanup.",
-                L"Kept your custom themes\\gta6\\theme.json (packaged copy saved as themes\\gta6\\theme.json.meridian-new).",
+                L"Kept your custom themes\\christmas\\theme.json (packaged copy saved as themes\\christmas\\theme.json.meridian-new).",
                 L"Kept your custom themes\\halloween\\theme.json (packaged copy saved as themes\\halloween\\theme.json.meridian-new).",
                 L"Kept your custom LICENSE (packaged copy saved as LICENSE.meridian-new)."
             };
@@ -2619,8 +2617,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
             app.errMsg = L"Could not remove all files in C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian. Still locked: "
                 L"Meridian.exe, Meridian.scr, uninstall.exe, README.txt, LICENSE, "
                 L"licenses\\Sora-OFL.txt, licenses\\InstrumentSerif-OFL.txt, licenses\\DMMono-OFL.txt, licenses\\QuakeAlert-CC0.txt, "
-                L"themes\\gta6\\theme.json, themes\\gta6\\bg_day.jpg, themes\\gta6\\bg_night.jpg, themes\\gta6\\bg_dusk.jpg, themes\\gta6\\bg_dawn.jpg, themes\\gta6\\bg_sunset.jpg, "
-                L"themes\\gta6\\font_display.ttf, themes\\gta6\\font_mono.ttf, themes\\gta6\\preview.png, "
+                L"themes\\christmas\\theme.json, themes\\christmas\\art\\santa_map.json, themes\\christmas\\art\\sleigh.png, themes\\christmas\\art\\snow.png, themes\\christmas\\art\\village.png, "
+                L"themes\\newyear\\theme.json, "
                 L"themes\\halloween\\theme.json, themes\\halloween\\bg_day.jpg, themes\\halloween\\bg_night.jpg, themes\\halloween\\bg_dusk.jpg, themes\\halloween\\bg_dawn.jpg, "
                 L"themes\\halloween\\font_display.ttf, themes\\halloween\\preview.png, "
                 L"themes\\_template\\theme.json, themes\\_template\\README.txt, themes\\README.txt. "

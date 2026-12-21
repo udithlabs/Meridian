@@ -352,11 +352,11 @@ void App::releaseDeviceResources(gfx::Gfx& g) {
 
 void App::refreshEvents(bool force) {
     const double t = now;
-    const int key = (st.evMeteors ? 1 : 0) | (st.evPlanets ? 2 : 0) | (st.evEclipses ? 4 : 0) | (st.evDays << 3);
+    const int key = (st.evMeteors ? 1 : 0) | (st.evPlanets ? 2 : 0) | (st.evEclipses ? 4 : 0) | (st.evOnlyVisible ? 8 : 0) | (st.evDays << 4);
     if (!force && key == eventsKey && std::fabs(t - eventsAt) < 600.0 &&
         std::fabs(st.geo.lat - eventsLat) < 1e-9 && std::fabs(st.geo.lon - eventsLon) < 1e-9) return;
     eventsAt = t; eventsKey = key; eventsLat = st.geo.lat; eventsLon = st.geo.lon;
-    skyev::Options o; o.meteors = st.evMeteors; o.planets = st.evPlanets; o.eclipses = st.evEclipses; o.windowDays = std::max(1, std::min(30, st.evDays));
+    skyev::Options o; o.meteors = st.evMeteors; o.planets = st.evPlanets; o.eclipses = st.evEclipses; o.onlyVisible = st.evOnlyVisible; o.windowDays = std::max(1, std::min(30, st.evDays));
     events = skyev::find(t, st.geo, o);
     hoverEvent = -1;
     hasNextEvent = false;

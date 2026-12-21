@@ -11,7 +11,7 @@
 payload.bin:  "MPK1", u32 count, then per file: u16 pathLength, path (UTF-8, '/' separators), u8 group, u8 flags (1 = deflated, 0 = stored),
               u32 size, u32 storedSize (bytes in the blob), u32 crc32 (of the unpacked file), u32 offset (counts from the end of the table), then the data
               (each file's stored bytes are XORed with a keystream seeded from the hash of song.dat and the file's offset: payload.h undoes it).
-groups: 0 = always installed, 1 = GTA VI theme pack, 2 = Halloween theme pack, 3 = New Year Dot Matrix pack, 4 = Christmas theme pack.
+groups: 0 = always installed, 1 = (reserved/retired), 2 = Halloween theme pack, 3 = New Year Dot Matrix pack, 4 = Christmas theme pack.
 """
 import ast, os, re, struct, sys, zlib
 sys.dont_write_bytecode = True                   # (no __pycache__ folder next to the sources)
@@ -31,7 +31,7 @@ def collect(app, lic):
             p = os.path.join(root, n); add(os.path.join("licenses", os.path.relpath(p, lic)), p, 0)
     themes = os.path.join(app, "themes")
     add("themes/README.txt", os.path.join(themes, "README.txt"), 0)
-    for sub, group in (("_template", 0), ("gta6", 1), ("halloween", 2), ("newyear", 3), ("christmas", 4)):
+    for sub, group in (("_template", 0), ("halloween", 2), ("newyear", 3), ("christmas", 4)):
         base = os.path.join(themes, sub)
         for root, dirs, names in os.walk(base):
             dirs[:] = [d for d in sorted(dirs) if d not in ("_source", "alternatives")]

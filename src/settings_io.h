@@ -184,7 +184,7 @@ inline bool isKnownSettingsKey(const std::string& sec, const std::string& key) {
         {"view", "ember_at_bedtime"}, {"view", "bedtime_from"}, {"view", "bedtime_to"}, {"view", "auto_dim"},
         {"view", "dim_at_night"}, {"view", "hourly_chime"},
         {"weather", "contact"}, {"weather", "weatherapi_key"}, {"weather", "openweather_key"},
-        {"sky", "days"}, {"sky", "meteors"}, {"sky", "planets"}, {"sky", "eclipses"}, {"sky", "chips"}, {"sky", "animate"},
+        {"sky", "days"}, {"sky", "meteors"}, {"sky", "planets"}, {"sky", "eclipses"}, {"sky", "only_visible"}, {"sky", "chips"}, {"sky", "animate"},
         {"elements", "today"}, {"elements", "weather"}, {"elements", "sun_moon"}, {"elements", "day_band"},
         {"elements", "labels"}, {"elements", "constellations"}, {"elements", "milky_way"}, {"elements", "ecliptic"},
         {"elements", "clouds"}, {"elements", "tracks"}, {"elements", "day_stars"},
@@ -195,8 +195,8 @@ inline bool isKnownSettingsKey(const std::string& sec, const std::string& key) {
         {"quiet", "weather"}, {"quiet", "strength"}, {"quiet", "sun_flare"}, {"quiet", "smooth_motion"},
         {"quiet", "sky_rain"}, {"quiet", "midnight_sky"}, {"quiet", "aurora_auto"}, {"quiet", "glass_drops"},
         {"quiet", "aliens"}, {"quiet", "weather_light"}, {"quiet", "weather_light_strength"},
-        {"storms", "watch"}, {"storms", "radius_km"},
-        {"earthquakes", "watch"}, {"earthquakes", "sound"}, {"earthquakes", "details"}, {"earthquakes", "radius_km"}, {"earthquakes", "min_mag"},
+        {"storms", "watch"}, {"storms", "live"}, {"storms", "radius_km"},
+        {"earthquakes", "watch"}, {"earthquakes", "live"}, {"earthquakes", "sound"}, {"earthquakes", "details"}, {"earthquakes", "radius_km"}, {"earthquakes", "min_mag"},
         {"earthquakes", "dismissed"}, {"earthquakes", "alerted"},
         {"themes", "disabled"},
         {"widgets", "list"}, {"widgets", "per_page"}, {"widgets", "page_seconds"}, {"widgets", "layout"},
@@ -344,7 +344,8 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
     st.openWeatherKey = ini.get("weather", "openweather_key", "");
 
     st.evMeteors = ini.getBool("sky", "meteors", st.evMeteors); st.evPlanets = ini.getBool("sky", "planets", st.evPlanets);
-    st.evEclipses = ini.getBool("sky", "eclipses", st.evEclipses); st.evChips = ini.getBool("sky", "chips", st.evChips);
+    st.evEclipses = ini.getBool("sky", "eclipses", st.evEclipses); st.evOnlyVisible = ini.getBool("sky", "only_visible", st.evOnlyVisible);
+    st.evChips = ini.getBool("sky", "chips", st.evChips);
     st.evAnimate = ini.getBool("sky", "animate", st.evAnimate);
     st.evDays = (int)std::max(1.0, std::min(30.0, ini.getNum("sky", "days", st.evDays)));
 
@@ -369,8 +370,10 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
 
     st.quietFx = ini.getBool("quiet", "weather", st.quietFx);
     st.stormWatch = ini.getBool("storms", "watch", st.stormWatch);
+    st.stormLive = ini.getBool("storms", "live", st.stormLive);
     st.stormRadius = (int)std::max(100.0, std::min(6000.0, ini.getNum("storms", "radius_km", st.stormRadius)));
     st.quakeWatch = ini.getBool("earthquakes", "watch", st.quakeWatch);
+    st.quakeLive = ini.getBool("earthquakes", "live", st.quakeLive);
     st.quakeSound = ini.getBool("earthquakes", "sound", st.quakeSound);
     st.quakeDetails = ini.getBool("earthquakes", "details", st.quakeDetails);
     st.quakeRadiusKm = (int)std::max(100.0, std::min(5000.0, ini.getNum("earthquakes", "radius_km", st.quakeRadiusKm)));
@@ -664,7 +667,7 @@ inline std::string serializeSettingsText(const App& a) {
     o += "\n";
 
     o += "[sky]\n; events appear on the sky map when they are this many days away or less. 1 = on, 0 = off\n";
-    o += fmt("days=%d\nmeteors=%d\nplanets=%d\neclipses=%d\nchips=%d\nanimate=%d\n", st.evDays, st.evMeteors, st.evPlanets, st.evEclipses, st.evChips, st.evAnimate);
+    o += fmt("days=%d\nmeteors=%d\nplanets=%d\neclipses=%d\nonly_visible=%d\nchips=%d\nanimate=%d\n", st.evDays, st.evMeteors, st.evPlanets, st.evEclipses, st.evOnlyVisible, st.evChips, st.evAnimate);
     appendExtrasFor(o, "sky");
     o += "\n";
 
@@ -698,12 +701,12 @@ inline std::string serializeSettingsText(const App& a) {
     appendExtrasFor(o, "quiet");
     o += "\n";
 
-    o += fmt("[storms]\n; show named storms (cyclones, typhoons, hurricanes) when one is near you: its name, distance and direction. 1 = on, 0 = off\nwatch=%d\n; how far away still counts as near, in km\nradius_km=%d\n", st.stormWatch, st.stormRadius);
+    o += fmt("[storms]\n; show named storms (cyclones, typhoons, hurricanes) when one is near you: its name, distance and direction. 1 = on, 0 = off\nwatch=%d\n; live=1 polls every 30 min; live=0 (default) checks calmly every 3 hours\nlive=%d\n; how far away still counts as near, in km\nradius_km=%d\n", st.stormWatch ? 1 : 0, st.stormLive ? 1 : 0, st.stormRadius);
     appendExtrasFor(o, "storms");
     o += "\n";
 
-    o += fmt("[earthquakes]\n; opt-in fast earthquake alerts from USGS global feed (filtered locally on this PC; coordinates are never sent). 0 = off by default\nwatch=%d\nsound=%d\ndetails=%d\nradius_km=%d\nmin_mag=%.1f\n",
-             st.quakeWatch ? 1 : 0, st.quakeSound ? 1 : 0, st.quakeDetails ? 1 : 0, st.quakeRadiusKm, st.quakeMinMag);
+    o += fmt("[earthquakes]\n; opt-in earthquake alerts from USGS global feed (filtered locally on this PC; coordinates are never sent). 0 = off by default\nwatch=%d\n; live=1 polls every 60 seconds; live=0 (default) checks calmly every 3 hours\nlive=%d\nsound=%d\ndetails=%d\nradius_km=%d\nmin_mag=%.1f\n",
+             st.quakeWatch ? 1 : 0, st.quakeLive ? 1 : 0, st.quakeSound ? 1 : 0, st.quakeDetails ? 1 : 0, st.quakeRadiusKm, st.quakeMinMag);
     {
         auto fmtQuakeAckList = [&](const std::vector<app::App::QuakeAck>& src) {
             std::vector<app::App::QuakeAck> valid;

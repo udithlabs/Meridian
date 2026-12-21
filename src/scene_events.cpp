@@ -20,6 +20,7 @@ Color kindColor(skyev::Kind k) {
         case skyev::MOON_NEAR: return rgb(0xB9C8FF);
         case skyev::OPPOSITION: return rgb(0xFF9F7A);
         case skyev::ELONGATION: return rgb(0xB8E0A0);
+        case skyev::BRILLIANCY: return rgb(0xFFE39E);
         case skyev::PARADE: return rgb(0xE2A8FF);
         case skyev::SOLAR_ECLIPSE: return rgb(0xFFC24D);
         default: return rgb(0xFF7A52);
@@ -32,6 +33,7 @@ const char* kindLabel(skyev::Kind k) {
         case skyev::MOON_NEAR: return "MOON AND PLANET";
         case skyev::OPPOSITION: return "OPPOSITION";
         case skyev::ELONGATION: return "ELONGATION";
+        case skyev::BRILLIANCY: return "GREATEST BRILLIANCY";
         case skyev::PARADE: return "PLANET PARADE";
         case skyev::SOLAR_ECLIPSE: return "SOLAR ECLIPSE";
         default: return "LUNAR ECLIPSE";
@@ -444,7 +446,7 @@ void drawEventsBelow(Ctx& c, float cx, float cy, float R, bool labels) {
         const skyev::Event& e = a.events[i];
         switch (e.kind) {
             case skyev::METEOR: drawMeteors(c, e, (int)i, cx, cy, R, labels, night, proximity(a, e), false); break;
-            case skyev::CONJUNCTION: case skyev::MOON_NEAR: case skyev::PARADE: case skyev::OPPOSITION: case skyev::ELONGATION:
+            case skyev::CONJUNCTION: case skyev::MOON_NEAR: case skyev::PARADE: case skyev::OPPOSITION: case skyev::ELONGATION: case skyev::BRILLIANCY:
                 drawGroup(c, e, (int)i, cx, cy, R, labels, false, skyA); break;
             case skyev::LUNAR_ECLIPSE: drawLunarEclipse(c, e, (int)i, cx, cy, R, labels, moonSize, false); break;
             default: break;
@@ -461,7 +463,7 @@ void drawEventsAbove(Ctx& c, float cx, float cy, float R, bool labels, float moo
         const skyev::Event& e = a.events[i];
         switch (e.kind) {
             case skyev::METEOR: drawMeteors(c, e, (int)i, cx, cy, R, labels, night, proximity(a, e), true); break;
-            case skyev::CONJUNCTION: case skyev::MOON_NEAR: case skyev::PARADE: case skyev::OPPOSITION: case skyev::ELONGATION:
+            case skyev::CONJUNCTION: case skyev::MOON_NEAR: case skyev::PARADE: case skyev::OPPOSITION: case skyev::ELONGATION: case skyev::BRILLIANCY:
                 drawGroup(c, e, (int)i, cx, cy, R, labels, true, skyA); break;
             case skyev::LUNAR_ECLIPSE: drawLunarEclipse(c, e, (int)i, cx, cy, R, labels, moonSize, true); break;
             case skyev::SOLAR_ECLIPSE: if (sunUp && e.active(a.now) && e.visible) drawSolarInset(c, e, (int)i, cx, cy, R, labels, sunX, sunY); break;

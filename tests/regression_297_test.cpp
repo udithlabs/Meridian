@@ -6,6 +6,7 @@
 #include "astro.h"
 #include "daily.h"
 #include "dockanim.h"
+#include "skyevents.h"
 #include "today.h"
 #include "weather.h"
 #include <cstdio>
@@ -455,6 +456,170 @@ int main() {
                 CHECK(f.curY >= -1e-3f && f.curY + f.curH <= H + 1e-3f);
                 if (f.e <= 0.62f) CHECK(!f.canHit);
             }
+        }
+    }
+
+    // 9. Location-based astronomical, Earth, sky & global events
+    {
+        auto hasDetailSub = [](const std::vector<today::TodayItem>& items, const char* sub) {
+            for (const auto& it : items) if (it.detail.find(sub) != std::string::npos) return true;
+            return false;
+        };
+        const astro::Geo london{51.5072, -0.1276, "London", ""};
+        const astro::Geo sydney{-33.8688, 151.2093, "Sydney", ""};
+        const astro::Geo colombo{6.9271, 79.8612, "Colombo", ""};
+        const astro::Geo equator{0.0, 0.0, "Equator", ""};
+        const astro::Geo tromso{69.6492, 18.9553, "Tromso", ""};
+
+        // 9a. Hemisphere-aware Solstice + 1-day advance notice ("tomorrow")
+        {
+            today::Input in; in.poya = false; in.h24 = true;
+            in.geo = london; in.tzOff = 0;
+            in.now = astro::daysFromCivil(2026, 12, 20) * 86400.0 + 12 * 3600.0;
+            CHECK(hasTitleSub(today::buildToday(in), "Shortest day and longest night tomorrow"));
+            in.now = astro::daysFromCivil(2026, 12, 21) * 86400.0 + 12 * 3600.0;
+            auto lonSol = today::buildToday(in);
+            CHECK(hasTitleSub(lonSol, "December solstice") && hasDetailSub(lonSol, "Shortest day and longest night"));
+
+            // Southern Hemisphere flips automatically (Sydney Dec 21 UTC+11 -> solstice falls Dec 22 07:50 AEDT!)
+            in.geo = sydney; in.tzOff = 11 * 3600;
+            in.now = astro::daysFromCivil(2026, 12, 21) * 86400.0 + 1 * 3600.0; // Dec 21 12:00 AEDT -> Dec 22 07:50 AEDT is tomorrow!
+            CHECK(hasTitleSub(today::buildToday(in), "Longest day and shortest night tomorrow"));
+            in.now = astro::daysFromCivil(2026, 12, 22) * 86400.0 + 1 * 3600.0;
+            auto sydSol = today::buildToday(in);
+            CHECK(hasTitleSub(sydSol, "December solstice") && hasDetailSub(sydSol, "Longest day and shortest night"));
+        }
+
+        // 9b. Earth Perihelion (Jan 3, 2026) & Aphelion (Jul 6, 2026)
+        {
+            today::Input in; in.geo = london; in.tzOff = 0; in.poya = false;
+            bool foundPeri = false, foundAph = false;
+            for (int d = 1; d <= 7; ++d) {
+                in.now = astro::daysFromCivil(2026, 1, d) * 86400.0 + 12 * 3600.0;
+                if (hasTitleSub(today::buildToday(in), "Earth at perihelion")) foundPeri = true;
+                in.now = astro::daysFromCivil(2026, 7, d) * 86400.0 + 12 * 3600.0;
+                if (hasTitleSub(today::buildToday(in), "Earth at aphelion")) foundAph = true;
+            }
+            CHECK(foundPeri && foundAph);
+        }
+
+        // 9c. Location-based Sky Events filtering (UK vs Australia / worldwide toggle + geographic visibility regions)
+        {
+            CHECK(skyev::showerCount() == 19);
+            // Aug 12, 2026 Total Solar Eclipse: visible in Europe/London, NOT visible in Sydney
+            const double aug12 = astro::daysFromCivil(2026, 8, 12) * 86400.0 + 12 * 3600.0;
+            skyev::Options oVis; oVis.meteors = false; oVis.planets = false; oVis.eclipses = true; oVis.onlyVisible = true; oVis.windowDays = 2.0;
+            auto lonEv = skyev::find(aug12, london, oVis);
+            auto sydEv = skyev::find(aug12, sydney, oVis);
+            bool lonSees = false, sydSees = false;
+            for (const auto& e : lonEv) if (e.kind == skyev::SOLAR_ECLIPSE && e.visible && !e.region.empty()) lonSees = true;
+            for (const auto& e : sydEv) if (e.kind == skyev::SOLAR_ECLIPSE) sydSees = true;
+            CHECK(lonSees && !sydSees);
+
+            // Worldwide mode (onlyVisible = false) DOES return the eclipse for Sydney, with its visible regions named
+            skyev::Options oAll = oVis; oAll.onlyVisible = false;
+            auto sydAll = skyev::find(aug12, sydney, oAll);
+            bool sydSeesRegion = false;
+            for (const auto& e : sydAll) if (e.kind == skyev::SOLAR_ECLIPSE && !e.visible && e.region.find("Europe") != std::string::npos) sydSeesRegion = true;
+            CHECK(sydSeesRegion);
+
+            // Southern-only Alpha Centaurids (Feb 8): visible in Sydney, hidden in London (both Sky Events & Today)
+            const double feb7 = astro::daysFromCivil(2026, 2, 7) * 86400.0 + 12 * 3600.0;
+            skyev::Options oMet; oMet.meteors = true; oMet.planets = false; oMet.eclipses = false; oMet.onlyVisible = true; oMet.windowDays = 4.0;
+            bool lonAlpha = false, sydAlpha = false;
+            for (const auto& e : skyev::find(feb7, london, oMet)) if (e.title.find("Alpha Centaurid") != std::string::npos) lonAlpha = true;
+            for (const auto& e : skyev::find(feb7, sydney, oMet)) if (e.title.find("Alpha Centaurid") != std::string::npos) sydAlpha = true;
+            CHECK(!lonAlpha && sydAlpha);
+
+            today::Input tin; tin.poya = false; tin.now = astro::daysFromCivil(2026, 2, 8) * 86400.0 + 12 * 3600.0;
+            tin.geo = london; tin.tzOff = 0; CHECK(!hasTitleSub(today::buildToday(tin), "Alpha Centaurid"));
+            tin.geo = sydney; tin.tzOff = 11 * 3600; CHECK(hasTitleSub(today::buildToday(tin), "Alpha Centaurid"));
+
+            // Deep-Northern Ursids (Dec 22): visible in London, hidden in Sydney
+            tin.now = astro::daysFromCivil(2026, 12, 22) * 86400.0 + 12 * 3600.0;
+            tin.geo = london; tin.tzOff = 0; CHECK(hasTitleSub(today::buildToday(tin), "Ursid"));
+            tin.geo = sydney; tin.tzOff = 11 * 3600; CHECK(!hasTitleSub(today::buildToday(tin), "Ursid"));
+
+            // Total lunar eclipse (Mar 3, 2026) carries Blood Moon label & geographic region
+            const double mar3 = astro::daysFromCivil(2026, 3, 3) * 86400.0 + 6 * 3600.0;
+            bool foundBlood = false;
+            for (const auto& e : skyev::find(mar3, sydney, oVis)) {
+                if (e.kind == skyev::LUNAR_ECLIPSE && e.type == 2 && e.subtitle.find("Blood Moon") != std::string::npos && !e.region.empty())
+                    foundBlood = true;
+            }
+            CHECK(foundBlood);
+
+            // Venus Greatest Brilliancy detected in 2026 (Sep 2026 evening apparition)
+            skyev::Options oPl; oPl.meteors = false; oPl.planets = true; oPl.eclipses = false; oPl.onlyVisible = false; oPl.windowDays = 30.0;
+            bool foundBril = false;
+            for (int mo = 8; mo <= 10; ++mo) {
+                double tm = astro::daysFromCivil(2026, mo, 1) * 86400.0;
+                for (const auto& e : skyev::find(tm, colombo, oPl)) if (e.kind == skyev::BRILLIANCY) foundBril = true;
+            }
+            CHECK(foundBril);
+        }
+
+        // 9d. Location-based Solar Extremes: Equilux, Earliest Sunset, Zero Shadow Day, Polar Midnight Sun
+        {
+            today::Input in; in.poya = false; in.tzOff = 0;
+            // Equilux in London around Mar 15..20, NEVER at equator
+            bool lonEqx = false, eqEqx = false;
+            for (int d = 14; d <= 22; ++d) {
+                in.now = astro::daysFromCivil(2026, 3, d) * 86400.0 + 12 * 3600.0;
+                in.geo = london; if (hasTitleSub(today::buildToday(in), "Spring equilux")) lonEqx = true;
+                in.geo = equator; if (hasTitleSub(today::buildToday(in), "equilux")) eqEqx = true;
+            }
+            CHECK(lonEqx && !eqEqx);
+
+            // Earliest sunset in London in mid-December (Dec 8..18)
+            bool lonEarlySet = false;
+            in.geo = london; in.tzOff = 0;
+            for (int d = 8; d <= 18; ++d) {
+                in.now = astro::daysFromCivil(2026, 12, d) * 86400.0 + 12 * 3600.0;
+                if (hasTitleSub(today::buildToday(in), "Earliest sunset")) lonEarlySet = true;
+            }
+            CHECK(lonEarlySet);
+
+            // Zero Shadow Day in Colombo (Apr 5..12), NEVER in London
+            bool cmbZsd = false, lonZsd = false;
+            for (int d = 4; d <= 12; ++d) {
+                in.now = astro::daysFromCivil(2026, 4, d) * 86400.0 + 6 * 3600.0;
+                in.geo = colombo; in.tzOff = 19800; if (hasTitleSub(today::buildToday(in), "Zero Shadow Day")) cmbZsd = true;
+                in.geo = london;  in.tzOff = 0;     if (hasTitleSub(today::buildToday(in), "Zero Shadow Day")) lonZsd = true;
+            }
+            CHECK(cmbZsd && !lonZsd);
+
+            // Polar Midnight Sun transition in Tromso (May 16..24)
+            bool tromsoMid = false;
+            in.geo = tromso; in.tzOff = 7200;
+            for (int d = 16; d <= 24; ++d) {
+                in.now = astro::daysFromCivil(2026, 5, d) * 86400.0 + 10 * 3600.0;
+                if (hasTitleSub(today::buildToday(in), "Midnight Sun begins")) tromsoMid = true;
+            }
+            CHECK(tromsoMid);
+        }
+
+        // 9e. Lunar extremes (Supermoon Dec 24, 2026; Calendar Blue Moon May 31, 2026) & Dynamic Global Sky Days
+        {
+            today::Input in; in.geo = london; in.tzOff = 0; in.poya = false;
+            in.now = astro::daysFromCivil(2026, 12, 24) * 86400.0 + 12 * 3600.0;
+            CHECK(hasTitleSub(today::buildToday(in), "Super Full Moon"));
+            in.now = astro::daysFromCivil(2026, 5, 31) * 86400.0 + 12 * 3600.0;
+            CHECK(hasTitleSub(today::buildToday(in), "Blue Moon"));
+            // Earth Hour (Mar 28, 2026), International Dark Sky Week (Apr 15, 2026), Spring Astronomy Day (Apr 25, 2026),
+            // International Moon Day (Jul 20), Observe the Moon Night (Sep 19, 2026), Greenwich Prime Meridian (Oct 13)
+            in.now = astro::daysFromCivil(2026, 3, 28) * 86400.0 + 12 * 3600.0;
+            CHECK(hasTitleSub(today::buildToday(in), "Earth Hour"));
+            in.now = astro::daysFromCivil(2026, 4, 15) * 86400.0 + 12 * 3600.0;
+            CHECK(hasTitleSub(today::buildToday(in), "International Dark Sky Week"));
+            in.now = astro::daysFromCivil(2026, 4, 25) * 86400.0 + 12 * 3600.0;
+            CHECK(hasTitleSub(today::buildToday(in), "Spring Astronomy Day"));
+            in.now = astro::daysFromCivil(2026, 7, 20) * 86400.0 + 12 * 3600.0;
+            CHECK(hasTitleSub(today::buildToday(in), "International Moon Day"));
+            in.now = astro::daysFromCivil(2026, 9, 19) * 86400.0 + 12 * 3600.0;
+            CHECK(hasTitleSub(today::buildToday(in), "International Observe the Moon Night"));
+            in.now = astro::daysFromCivil(2026, 10, 13) * 86400.0 + 12 * 3600.0;
+            CHECK(hasDetailSub(today::buildToday(in), "Prime Meridian"));
         }
     }
 

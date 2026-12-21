@@ -1269,8 +1269,19 @@ void tabQuiet(UI& u, float x, float y, float w, float h) {
         for (auto& l : lines) { g.text(F_LIGHT, 13.4f * s, x, yy + 10 * s, l, P.ink3); yy += 18 * s; }
     }
     yy += 8 * s;
-    u.sectionLabel(x, yy, "Named storms"); yy += 24 * s;
+    u.sectionLabel(x, yy, "Named storms"); yy += 22 * s;
     yy += u.toggle(x, yy, lw, "Show storms near me", "Shared with World tab \xC2\xB7 off downloads no storm data", st.stormWatch, [ap] { ap->st.worldStorms = ap->st.stormWatch; ap->cmd(CMD_STORM_CFG); });
+    if (st.stormWatch) {
+        const float rH = 34 * s, mid = yy + rH * 0.5f;
+        const bool hv = u.over(x - 8 * s, yy, lw + 16 * s, rH);
+        if (hv) g.fillRoundRect(x - 8 * s, yy + 1 * s, lw + 16 * s, rH - 2 * s, 10 * s, mulA(P.ink, 0.05f));
+        g.text(F_LIGHT, 15.5f * s, x, u.capMid(F_LIGHT, 15.5f * s, mid),
+               g.ellipsize(F_LIGHT, 15.5f * s, st.stormLive ? L"Live storm tracking (every 30m)" : L"Live storm tracking (30m) \xB7 off = every 3h", lw - 58 * s), P.ink);
+        const uint64_t gk = settingsGlassKey(a.settingsTab, "qt_stog", "live");
+        u.drawSwitch(x + lw, mid, st.stormLive, gk, hv);
+        u.act(x - 8 * s, yy, lw + 16 * s, rH, [ap] { ap->st.stormLive = !ap->st.stormLive; ap->cmd(CMD_STORM_CFG); ap->cmd(CMD_SAVE); }, gk);
+        yy += rH + 4 * s;
+    }
     {
         static const int steps[6] = {300, 500, 1000, 1500, 2500, 4000};
         auto idxOf = [](int km) { int b = 0; for (int i = 0; i < 6; ++i) if (std::abs(steps[i] - km) < std::abs(steps[b] - km)) b = i; return b; };
@@ -1374,8 +1385,9 @@ void tabSky(UI& u, float x, float y, float w, float h) {
     float yy = y;
     u.sectionLabel(x, yy, "Show"); yy += 28 * s;
     yy += u.toggle(x, yy, lw, "Meteor showers", "A shower of streaks, with its radiant point", st.evMeteors, refresh);
-    yy += u.toggle(x, yy, lw, "Planets lining up", "Meetings, oppositions and planet parades", st.evPlanets, refresh);
+    yy += u.toggle(x, yy, lw, "Planets lining up", "Meetings, oppositions, brilliance and planet parades", st.evPlanets, refresh);
     yy += u.toggle(x, yy, lw, "Eclipses", "Solar and lunar, drawn on the Sun and Moon", st.evEclipses, refresh);
+    yy += u.toggle(x, yy, lw, "Only visible from my location", "Hide showers, eclipses and events you cannot see here", st.evOnlyVisible, refresh);
     yy += u.toggle(x, yy, lw, "Event chips under the map", "Tap or hover them for details", st.evChips);
     yy += u.toggle(x, yy, lw, "Animate meteors", "Off keeps the screen perfectly still", st.evAnimate);
     yy += 8 * s;
@@ -1384,7 +1396,10 @@ void tabSky(UI& u, float x, float y, float w, float h) {
                     [ap] { ap->st.evDays = std::min(30, ap->st.evDays + 1); ap->refreshEvents(true); ap->cmd(CMD_SAVE); });
 
     g.line(rx - gap * 0.5f, y, rx - gap * 0.5f, y + h - 10 * s, P.line, std::max(1.f, s), false);
-    u.sectionLabel(rx, y, "Coming up");
+    const std::string locHead = st.evOnlyVisible
+        ? (st.geo.name.empty() ? std::string("Coming up · your area") : "Coming up · " + st.geo.name)
+        : std::string("Coming up · worldwide");
+    u.sectionLabel(rx, y, locHead.c_str());
     float ry = y + 30 * s;
     if (a.events.empty()) {
         auto lines = g.wrap(F_SERIF_I, 24.f * s, Ws(fmt("Nothing in the next %d day%s.", st.evDays, st.evDays == 1 ? "" : "s")), rw, 0, 3);
@@ -1488,56 +1503,74 @@ void tabWeather(UI& u, float x, float y, float w, float h) {
         u.buttonAuto(bx, ry, L"OPEN LOG", [ap] { ap->cmd(CMD_OPEN_LOG); }, false, settingsGlassKey(a.settingsTab, "btn", "open_log"));
         ry += 46 * s;
     }
-    u.divider(rx, ry, rw); ry += 16 * s;
-    u.sectionLabel(rx, ry, "Cyclones and storms, last fetched"); ry += 26 * s;
+    u.divider(rx, ry, rw); ry += 12 * s;
+    u.sectionLabel(rx, ry, "Cyclones and storms, last fetched"); ry += 24 * s;
     {
         const double stormAt = a.stormData.fetched > 0 ? a.stormData.fetched : a.stormOk;
         const bool have = stormAt > 0;
         if (!st.stormWatch) {
-            g.text(F_LIGHT, 15.f * s, rx, ry + 13 * s, g.ellipsize(F_LIGHT, 15.f * s, L"Switched off (Quiet tab). Nothing is downloaded while off.", rw), P.ink3); ry += 28 * s;
+            g.text(F_LIGHT, 15.f * s, rx, ry + 13 * s, g.ellipsize(F_LIGHT, 15.f * s, L"Switched off (Quiet tab). Nothing is downloaded while off.", rw), P.ink3); ry += 26 * s;
         } else {
+            const char* rateLbl = st.stormLive ? "every 30m" : "every 3h";
             std::string line = a.stormBusy ? std::string("Asking for storm reports\xE2\x80\xA6")
-                             : have ? stampText(a, stormAt) + "  \xC2\xB7  " + (a.stormData.source.empty() ? std::string("GDACS") : a.stormData.source) + fmt("  \xC2\xB7  %d active", (int)a.stormData.list.size())
-                             : std::string("Waiting for first report (GDACS, NASA EONET)");
+                             : have ? stampText(a, stormAt) + "  \xC2\xB7  " + (a.stormData.source.empty() ? std::string("GDACS") : a.stormData.source) + fmt("  \xC2\xB7  %d active  \xC2\xB7  %s", (int)a.stormData.list.size(), rateLbl)
+                             : fmt("Waiting for report (GDACS / EONET \xC2\xB7 %s)", rateLbl);
             g.text(F_LIGHT, 15.f * s, rx, ry + 13 * s, g.ellipsize(F_LIGHT, 15.f * s, Ws(line), rw), P.ink2); ry += 22 * s;
             if (!a.stormErr.empty() && !a.stormBusy) { g.text(F_LIGHT, 13.5f * s, rx, ry + 12 * s, g.ellipsize(F_LIGHT, 13.5f * s, Ws("Last try failed: " + a.stormErr), rw), rgb(0xFF9F7A)); ry += 20 * s; }
             ry += 4 * s;
-            u.buttonAuto(rx, ry, L"REFRESH STORMS", [ap] { ap->cmd(CMD_STORM_REFRESH); }, false, settingsGlassKey(a.settingsTab, "btn", "refresh_storms"));
-            ry += 44 * s;
+            const float btnW = u.buttonAuto(rx, ry, L"REFRESH STORMS", [ap] { ap->cmd(CMD_STORM_REFRESH); }, false, settingsGlassKey(a.settingsTab, "btn", "refresh_storms"));
+            // Compact right-aligned Live (30m) switch on the same row as REFRESH STORMS
+            const float stX = rx + btnW + 18 * s, stW = std::max(120 * s, rw - btnW - 18 * s);
+            const float stH = 34 * s, stMid = ry + stH * 0.5f;
+            const bool stHv = u.over(stX - 6 * s, ry, stW + 12 * s, stH);
+            if (stHv) g.fillRoundRect(stX - 6 * s, ry, stW + 12 * s, stH, 10 * s, mulA(P.ink, 0.05f));
+            g.text(F_LIGHT, 15.5f * s, stX, u.capMid(F_LIGHT, 15.5f * s, stMid), g.ellipsize(F_LIGHT, 15.5f * s, st.stormLive ? L"Live (30m)" : L"Live (30m) \xB7 off=3h", stW - 56 * s), P.ink);
+            const uint64_t sgk = settingsGlassKey(a.settingsTab, "stog", "live");
+            u.drawSwitch(stX + stW, stMid, st.stormLive, sgk, stHv);
+            u.act(stX - 6 * s, ry, stW + 12 * s, stH, [ap] { ap->st.stormLive = !ap->st.stormLive; ap->cmd(CMD_STORM_CFG); ap->cmd(CMD_SAVE); }, sgk);
+            ry += 40 * s;
         }
     }
-    u.divider(rx, ry, rw); ry += 16 * s;
-    u.sectionLabel(rx, ry, "Earthquake alerts (opt-in)"); ry += 24 * s;
+    u.divider(rx, ry, rw); ry += 12 * s;
+    u.sectionLabel(rx, ry, "Earthquake alerts (opt-in)"); ry += 22 * s;
     {
-        ry += u.toggle(rx, ry, rw, "Earthquake alerts near me", "Fast 60s USGS feed \xC2\xB7 shared with World tab, filtered locally", st.quakeWatch, [ap] { ap->st.worldQuakes = ap->st.quakeWatch; ap->cmd(CMD_QUAKE_CFG); });
+        const char* qSub = st.quakeLive
+            ? "Live 60s USGS feed \xC2\xB7 shared with World tab"
+            : "Every 3h (calm) \xC2\xB7 turn on Live below for 60s";
+        ry += u.toggle(rx, ry, rw, "Earthquake alerts near me", qSub, st.quakeWatch, [ap] { ap->st.worldQuakes = ap->st.quakeWatch; ap->cmd(CMD_QUAKE_CFG); });
         if (!st.quakeWatch) {
             auto ls = g.wrap(F_LIGHT, 13.5f * s, L"Off by default — zero seismic data is downloaded while off (alerts & World map).", rw, 0, 2);
             for (auto& l : ls) { g.text(F_LIGHT, 13.5f * s, rx, ry + 12 * s, l, P.ink3); ry += 18 * s; }
             ry += 8 * s;
             u.buttonAuto(rx, ry, L"TEST ALERT", [ap] { ap->cmd(CMD_QUAKE_TEST); }, false, settingsGlassKey(a.settingsTab, "btn", "quake_test"));
         } else {
-            // Two compact side-by-side toggles: Danger sound & Show details
-            const float halfG = 22 * s, halfW = (rw - halfG) * 0.5f;
-            const float rowH = 42 * s, mid = ry + rowH * 0.5f;
-            auto miniToggle = [&](float tx, const char* lbl, bool& val, const char* keyId) {
-                const bool hv = u.over(tx - 8 * s, ry, halfW + 16 * s, rowH);
-                if (hv) g.fillRoundRect(tx - 8 * s, ry + 2 * s, halfW + 16 * s, rowH - 4 * s, 12 * s, mulA(P.ink, 0.05f));
-                g.text(F_LIGHT, 16.5f * s, tx, u.capMid(F_LIGHT, 16.5f * s, mid), g.ellipsize(F_LIGHT, 16.5f * s, Ws(lbl), halfW - 58 * s), P.ink);
+            // Compact 2x2 toggle grid: Live (60s) | Danger sound, Show details | cadence hint
+            const float halfG = 20 * s, halfW = (rw - halfG) * 0.5f;
+            const float rowH = 36 * s;
+            auto miniToggle = [&](float tx, float ty, const char* lbl, bool& val, const char* keyId) {
+                const float mid = ty + rowH * 0.5f;
+                const bool hv = u.over(tx - 8 * s, ty, halfW + 16 * s, rowH);
+                if (hv) g.fillRoundRect(tx - 8 * s, ty + 2 * s, halfW + 16 * s, rowH - 4 * s, 10 * s, mulA(P.ink, 0.05f));
+                g.text(F_LIGHT, 16.f * s, tx, u.capMid(F_LIGHT, 16.f * s, mid), g.ellipsize(F_LIGHT, 16.f * s, Ws(lbl), halfW - 56 * s), P.ink);
                 const uint64_t gk = settingsGlassKey(a.settingsTab, "qtog", keyId);
                 u.drawSwitch(tx + halfW, mid, val, gk, hv);
                 bool* vp = &val;
-                u.act(tx - 8 * s, ry, halfW + 16 * s, rowH, [vp, ap] { *vp = !*vp; ap->quakesChanged(); ap->cmd(CMD_QUAKE_CFG); ap->cmd(CMD_SAVE); }, gk);
+                u.act(tx - 8 * s, ty, halfW + 16 * s, rowH, [vp, ap] { *vp = !*vp; ap->quakesChanged(); ap->cmd(CMD_QUAKE_CFG); ap->cmd(CMD_SAVE); }, gk);
             };
-            miniToggle(rx, "Danger sound", st.quakeSound, "sound");
-            miniToggle(rx + halfW + halfG, "Show details", st.quakeDetails, "details");
-            ry += rowH + 8 * s;
+            miniToggle(rx, ry, "Live (60s)", st.quakeLive, "live");
+            miniToggle(rx + halfW + halfG, ry, "Danger sound", st.quakeSound, "sound");
+            ry += rowH + 2 * s;
+            miniToggle(rx, ry, "Show details", st.quakeDetails, "details");
+            g.text(F_LIGHT, 13.5f * s, rx + halfW + halfG, u.capMid(F_LIGHT, 13.5f * s, ry + rowH * 0.5f),
+                   g.ellipsize(F_LIGHT, 13.5f * s, st.quakeLive ? L"Polling USGS every 60s" : L"Off: checks every 3h", halfW), P.ink3);
+            ry += rowH + 6 * s;
 
             // Radius chips (km) — all 4 fit cleanly on one aligned row (including portrait/narrow layouts)
             const bool tightChips = rw < 370 * s;
             const float chipLblW = tightChips ? 56 * s : 68 * s;
             const float chipPad = tightChips ? 7.f : 14.f;
             {
-                g.text(F_MONO, 11.f * s, rx, ry + 20 * s, L"RADIUS", P.ink3, Align::Left, 0.12f);
+                g.text(F_MONO, 11.f * s, rx, ry + 19 * s, L"RADIUS", P.ink3, Align::Left, 0.12f);
                 static const int kRads[4] = {250, 500, 1000, 2000};
                 float cx = rx + chipLblW, cy = ry;
                 for (int rkm : kRads) {
@@ -1545,12 +1578,12 @@ void tabWeather(UI& u, float x, float y, float w, float h) {
                         ap->st.quakeRadiusKm = rkm; ap->quakesChanged(); ap->cmd(CMD_SAVE);
                     }, chipPad);
                 }
-                if (cx + 22 * s <= rx + rw + 6 * s) g.text(F_MONO, 11.5f * s, cx + 2 * s, cy + 21 * s, L"KM", P.ink3, Align::Left, 0.10f);
-                ry = cy + 42 * s;
+                if (cx + 22 * s <= rx + rw + 6 * s) g.text(F_MONO, 11.5f * s, cx + 2 * s, cy + 20 * s, L"KM", P.ink3, Align::Left, 0.10f);
+                ry = cy + 38 * s;
             }
             // Min magnitude chips
             {
-                g.text(F_MONO, 11.f * s, rx, ry + 20 * s, L"MIN MAG", P.ink3, Align::Left, 0.12f);
+                g.text(F_MONO, 11.f * s, rx, ry + 19 * s, L"MIN MAG", P.ink3, Align::Left, 0.12f);
                 static const double kMags[4] = {3.5, 4.5, 5.0, 6.0};
                 float cx = rx + chipLblW, cy = ry;
                 for (double mg : kMags) {
@@ -1558,7 +1591,7 @@ void tabWeather(UI& u, float x, float y, float w, float h) {
                         ap->st.quakeMinMag = mg; ap->quakesChanged(); ap->cmd(CMD_SAVE);
                     }, chipPad);
                 }
-                ry = cy + 42 * s;
+                ry = cy + 38 * s;
             }
             const double qAt = a.quakeData.fetched > 0 ? a.quakeData.fetched : a.quakeOk;
             const bool degraded = a.quakeData.valid && a.quakeData.feedMinMag > st.quakeMinMag + 0.05;
@@ -1568,7 +1601,7 @@ void tabWeather(UI& u, float x, float y, float w, float h) {
             else if (!a.quakeErr.empty()) qLine = "Last check failed: " + a.quakeErr;
             else if (degraded) qLine = fmt("Backup USGS M%.1f+ feed only (M%.1f\xE2\x80\x93%.1f unavailable)", a.quakeData.feedMinMag, st.quakeMinMag, a.quakeData.feedMinMag - 0.1);
             else if (qAt > 0) qLine = fmt("Watching %s \xC2\xB7 %s \xC2\xB7 %d within %d km (M%.1f+)", a.home.name.empty() ? "home" : a.home.name.c_str(), agoText(a.now, qAt).c_str(), (int)a.quakeNear.size(), st.quakeRadiusKm, st.quakeMinMag);
-            else qLine = fmt("Watching %s \xC2\xB7 waiting for first USGS check (60s)", a.home.name.empty() ? "home" : a.home.name.c_str());
+            else qLine = fmt("Watching %s \xC2\xB7 waiting for first USGS check (%s)", a.home.name.empty() ? "home" : a.home.name.c_str(), st.quakeLive ? "60s" : "every 3h");
             g.text(F_LIGHT, 13.5f * s, rx, ry + 12 * s, g.ellipsize(F_LIGHT, 13.5f * s, Ws(qLine), rw), (a.quakeErr.empty() && !degraded && a.located) ? P.ink3 : rgb(0xFF9F7A));
             ry += 22 * s;
             float bx = rx;
@@ -2035,12 +2068,18 @@ void tabWorld(UI& u, float x, float y, float w, float h) {
     yy += wtog(x, yy, lw, "ISS flyover chime", "Soft harmonic bell when ISS crosses your sky.", st.worldIssChime, true);
     yy += 12.f * s;
     u.sectionLabel(x, yy, "Live earth & space feeds"); yy += 24.f * s;
-    yy += u.toggle(x, yy, lw, "Live tropical storms", "Shared with Show storms near me \xC2\xB7 off downloads none.", st.stormWatch, [ap] {
+    yy += u.toggle(x, yy, lw, "Tropical storms",
+        !st.stormWatch ? "Shared with Quiet & Weather \xC2\xB7 off downloads none."
+        : st.stormLive ? "Live 30m feed \xC2\xB7 change pace in Quiet or Weather."
+                       : "Every 3h (calm) \xC2\xB7 enable Live (30m) in Weather.", st.stormWatch, [ap] {
         ap->st.worldStorms = ap->st.stormWatch;
         ap->cmd(CMD_STORM_CFG);
         ap->cmd(CMD_SAVE);
     });
-    yy += u.toggle(x, yy, lw, "Live earthquakes", "Shared with Earthquake alerts near me \xC2\xB7 off downloads none.", st.quakeWatch, [ap] {
+    yy += u.toggle(x, yy, lw, "Earthquakes",
+        !st.quakeWatch ? "Shared with Weather alerts \xC2\xB7 off downloads none."
+        : st.quakeLive ? "Live 60s USGS feed \xC2\xB7 change pace in Weather."
+                       : "Every 3h (calm) \xC2\xB7 enable Live (60s) in Weather.", st.quakeWatch, [ap] {
         ap->st.worldQuakes = ap->st.quakeWatch;
         ap->cmd(CMD_QUAKE_CFG);
         ap->cmd(CMD_SAVE);

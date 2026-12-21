@@ -70,7 +70,7 @@ private:
     struct State {
         std::mutex mu;
         std::condition_variable cv;
-        bool stop = false, refresh = false, oneShot = false, ready = false, busy = false, enabled = false;
+        bool stop = false, refresh = false, oneShot = false, ready = false, busy = false, enabled = false, intervalChanged = false;
         Data result;
         double lastTry = 0.0, lastOk = 0.0;
         std::string lastErr;
@@ -131,11 +131,18 @@ public:
         th.detach();
         return false;
     }
-    void configure(bool on) {
+    void configure(bool on, double intervalSec = -1.0) {
         {
             std::lock_guard<std::mutex> l(st_->mu);
             const bool turningOn = on && !st_->enabled;
             st_->enabled = on;
+            if (intervalSec > 0.0) {
+                const double diff = intervalSec - st_->pollIntervalSec;
+                if (diff > 0.5 || diff < -0.5) {
+                    st_->pollIntervalSec = intervalSec;
+                    st_->intervalChanged = true;
+                }
+            }
             if (turningOn) st_->refresh = true;
             if (!on) st_->refresh = false;
         }
@@ -188,10 +195,17 @@ private:
             else { ++failures; st->lastErr = err; }
             if (st->stop) return;
             if (wasOneShot || !st->enabled) continue;
-            const double waitSec = ok ? st->pollIntervalSec : std::min(st->pollIntervalSec * 5.0, st->retryBaseSec * (1 << std::min(failures, 4)));
-            st->cv.wait_for(l, std::chrono::milliseconds((long long)std::max(1.0, waitSec * 1000.0)), [&] {
-                return st->stop || st->refresh || st->oneShot || !st->enabled;
-            });
+            const auto waitStart = std::chrono::steady_clock::now();
+            while (!st->stop && !st->refresh && !st->oneShot && st->enabled) {
+                st->intervalChanged = false;
+                const double waitSec = ok ? st->pollIntervalSec : std::min(st->pollIntervalSec * 5.0, st->retryBaseSec * (1 << std::min(failures, 4)));
+                const double elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - waitStart).count();
+                const double remSec = waitSec - elapsedSec;
+                if (remSec <= 0.001) break;
+                st->cv.wait_for(l, std::chrono::milliseconds((long long)std::max(1.0, remSec * 1000.0)), [&] {
+                    return st->stop || st->refresh || st->oneShot || !st->enabled || st->intervalChanged;
+                });
+            }
             if (st->stop) return;
         }
     }
