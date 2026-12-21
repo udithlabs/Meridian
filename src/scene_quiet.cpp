@@ -459,7 +459,7 @@ template <class Build> bool ensure(Gfx& g, Slot& s, uint64_t key, float nominal,
 void trackSize(const Ctx& c) {
     static float lw = 0, lh = 0; static double at = -1e18;
     if (std::fabs(c.W - lw) > 0.5f || std::fabs(c.H - lh) > 0.5f) { lw = c.W; lh = c.H; at = c.a.now; }
-    gResizing = (c.a.now - at) < 0.35 && c.a.now >= at;
+    gResizing = c.a.resizing || ((c.a.now - at) < 0.35 && c.a.now >= at);
 }
 // sizes in the image keys are rounded, so the image is rebuilt every ~10% of resize, not at every pixel
 uint64_t qsz(float v) { return (uint64_t)std::lround(std::log2(std::max(8.f, v)) * 6.f); }

@@ -80,8 +80,9 @@ void drawEventsPanel(Ctx& c, float x, float y, float w, float h) {
     Gfx& g = c.g; App& a = c.a; const Palette& P = c.P; const float s = c.s;
     const float rowH = 112 * s;
     const int n = rowsFor(h, s);
+    const float navReserve = std::max(90.f, 102.f * s);
     if (a.events.empty()) {
-        header(c, x, y, "SKY EVENTS", a.st.panelDots ? std::max(80.f * s, w - 180.f * s) : w);
+        header(c, x, y, "SKY EVENTS", a.st.panelDots ? std::max(80.f * s, w - navReserve) : w);
         g.text(F_SERIF_I, 34 * s, x, y + 40 * s, L"Nothing in the sky right now.", P.ink2);
         g.text(F_LIGHT, 21 * s, x, y + 76 * s, Ws(fmt("Events show up %d days before they happen.", a.st.evDays)), P.ink3);
         if (a.hasNextEvent) {
@@ -94,7 +95,7 @@ void drawEventsPanel(Ctx& c, float x, float y, float w, float h) {
         }
         return;
     }
-    header(c, x, y, a.events.size() > 1 ? fmt("SKY EVENTS  \xC2\xB7  %d COMING UP", (int)a.events.size()).c_str() : "SKY EVENTS", a.st.panelDots ? std::max(80.f * s, w - 180.f * s) : w);
+    header(c, x, y, a.events.size() > 1 ? fmt("SKY EVENTS  \xC2\xB7  %d COMING UP", (int)a.events.size()).c_str() : "SKY EVENTS", a.st.panelDots ? std::max(80.f * s, w - navReserve) : w);
     for (int i = 0; i < n && i < (int)a.events.size(); ++i) {
         const skyev::Event& e = a.events[i];
         float yy = y + i * rowH;
@@ -120,7 +121,7 @@ void drawHolidayPanel(Ctx& c, float x, float y, float w, float h, bool head, int
     Gfx& g = c.g; App& a = c.a; const Palette& P = c.P; const float s = c.s;
     const float rowH = 112 * s;
     const int n = rowsFor(h, s, maxRows);
-    const float hw = a.st.panelDots ? std::max(80.f * s, w - 180.f * s) : w;
+    const float hw = a.st.panelDots ? std::max(80.f * s, w - std::max(90.f, 102.f * s)) : w;
     if (head) { const std::string ht = "HOLIDAYS  \xC2\xB7  " + util::upper(holidayCountriesLabel()); header(c, x, y, ht.c_str(), hw); }
     util::LocalTime N = util::toLocal(a.now, a.tzOff);
     static long long cDay = -1; static int cMask = -1, cNat = -1, cVer = -1, cN = -1;
@@ -270,8 +271,7 @@ void drawHolidayTooltip(Ctx& c) {
 // ---------------------------------------------------------------- the rotor
 // A rotor takes turns between pages (ids). The state machine, the transition and the dots are shared by the Sky panel and the Widgets face.
 void App::panelNext(int dir) {
-    if (st.face == FACE_WIDGETS) wgtRot.pending = dir < 0 ? -1 : 1;
-    else skyRot.pending = dir < 0 ? -1 : 1;
+    skyRot.pending = dir < 0 ? -1 : 1;
 }
 
 bool rotorUpdate(App& a, Rotor& r, const std::vector<int>& list, int secs, bool over) {
@@ -338,74 +338,72 @@ void rotorDraw(Ctx& c0, Rotor& r, float travel, const std::function<void(Ctx&, i
     drawOne(r.cur, aIn, dxI, dyI);
 }
 
-// page dots flanked by theme-adaptive circular previous (<) and next (>) buttons; align: -1 ends at x, 0 centred on x, 1 starts at x
+// Two modern minimal Liquid Glass previous (<) and next (>) circular buttons; align: -1 ends at x, 0 centred on x, 1 starts at x
 void rotorDots(Ctx& c, Rotor& r, const std::vector<int>& list, int secs, float x, float cy, int align) {
+    (void)secs;
     App& a = c.a; Gfx& g = c.g; const Palette& P = c.P; const float s = c.s;
     const int n = (int)list.size();
     if (n < 2) return;
-    const float dh = std::max(4.f, 5.5f * s), dw = dh, act = 26.f * s, gap = 9.f * s;
-    const float d = std::max(24.f, 26.f * s), br = d * 0.5f, btnGap = 10.f * s;
-    const float dotsW = (n - 1) * dw + act + (n - 1) * gap;
-    const float total = d + btnGap + dotsW + btnGap + d;
+
+    const float d = std::max(30.f, 36.f * s);
+    const float br = d * 0.5f;
+    const float btnGap = std::max(8.f, 10.f * s);
+    const float total = d * 2.f + btnGap;
     const float leftX = align == 0 ? x - total * 0.5f : (align > 0 ? x : x - total);
     const float mx = a.mouseX - a.shiftX, my = a.mouseY - a.shiftY;
-    const bool allowHover = !a.showSettings && !a.showHelp && a.mouseX >= 0;
-    Rotor* rp = &r;
-
+    const bool allowHover = !a.showSettings && !a.showHelp && !a.isSaver && a.mouseX >= 0.f;
     const bool isSkyRot = (&r == &a.skyRot);
+
     auto drawNavBtn = [&](float bx, int dir) {
         const float by = cy - br;
-        // Generous hit area extending outward and vertically so stepping panels never needs pixel-precise aim
-        const float padL = dir < 0 ? 6.f * s : 4.f * s;
-        const float padR = dir > 0 ? 6.f * s : 4.f * s;
-        const float hx = bx - padL, hy = cy - 18.f * s, hw = d + padL + padR, hh = 36.f * s;
+        // Symmetric generous hit area (padded cleanly below half the gap so sibling buttons never overlap and ripple origin stays true)
+        const float pad = std::min(btnGap * 0.42f, 4.5f * s);
+        const float hx = bx - pad, hy = by - pad, hw = d + pad * 2.f, hh = d + pad * 2.f;
         const bool hover = allowHover && mx >= hx && mx <= hx + hw && my >= hy && my <= hy + hh;
-        // Dedicated stable HitId so click ripple & jelly bounce survive page/panel slide transitions cleanly!
+
+        // Dedicated stable HitId so click ripple & jelly bounce survive page/panel slide transitions cleanly
         const int hitId = isSkyRot ? (dir < 0 ? HIT_PANEL_PREV : HIT_PANEL_NEXT)
                                    : (dir < 0 ? HIT_WGT_PREV : HIT_WGT_NEXT);
         const uint64_t gkey = (uint64_t)hitId;
         const glassfx::Pose gp = a.glass.pose(gkey, bx, by, d, d, br, s, hover, false);
 
-        Color bg = P.panel;
-        bg.a = std::max(bg.a, P.dark ? 0.095f : 0.08f) * c.alpha;
-        g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, bg);
-
+        const float al = clamp01(c.alpha);
         const Color ac = tint(P, P.accent);
-        if (gp.hoverT > 0.01f) g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, withA(ac, (P.dark ? 0.26f : 0.18f) * gp.hoverT * c.alpha));
+        const float gcx = gp.x + gp.w * 0.5f;
+        const float gcy = gp.y + gp.h * 0.5f;
 
-        Color brd = lerp(withA(P.line, std::min(1.f, P.line.a * (P.dark ? 1.50f : 1.40f)) * c.alpha),
-                         withA(ac, (P.dark ? 0.85f : 0.78f) * c.alpha), gp.hoverT);
-        g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, std::max(1.f, gp.w - 1.f), std::max(1.f, gp.h - 1.f), std::max(0.5f, gp.r - 0.5f), brd, std::max(1.f, s));
+        // Flat minimal circular surface + crisp 1px hairline border (paired with full Liquid Glass tactile animations)
+        Color bg = P.panel;
+        bg.a = std::max(bg.a, P.dark ? 0.085f : 0.065f) * al;
+        g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, bg);
+        if (gp.hoverT > 0.01f) {
+            g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, withA(ac, (P.dark ? 0.18f : 0.14f) * gp.hoverT * al));
+        }
+
+        const Color rimBase = withA(P.line, std::min(1.f, P.line.a * (P.dark ? 1.35f : 1.25f)) * al);
+        const Color rimHover = withA(ac, (P.dark ? 0.78f : 0.72f) * al);
+        g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, std::max(1.f, gp.w - 1.f), std::max(1.f, gp.h - 1.f),
+                          std::max(0.5f, gp.r - 0.5f), lerp(rimBase, rimHover, gp.hoverT), std::max(1.f, s));
+
+        // Tactile Liquid Glass animations: hover sheen, rim bloom, press squish, elastic jelly bounce & dual-ring click ripple
         drawGlassEffects(c, gkey, gp, false, false);
 
-        // Symmetric geometric chevron, optically centered inside the true 1:1 circle
-        const float ch = gp.h * 0.195f, cw = gp.w * 0.135f;
-        const float gcy = gp.y + gp.h * 0.5f;
-        const float ccx = gp.x + gp.w * 0.5f + (float)dir * (cw * 0.18f);
+        // Minimal optically centered geometric chevron with smooth directional hover glide & press inertia
+        const float ch = gp.h * 0.185f;
+        const float cw = gp.w * 0.115f;
+        const float nudge = (float)dir * ((1.6f * gp.hoverT - 0.6f * gp.holdT + 1.2f * gp.bounceEnergy) * s);
+        const float ccx = gcx + (float)dir * (cw * 0.20f) + nudge;
         const std::vector<Pt> chev = dir < 0
             ? std::vector<Pt>{{ccx + cw, gcy - ch}, {ccx - cw, gcy}, {ccx + cw, gcy + ch}}
             : std::vector<Pt>{{ccx - cw, gcy - ch}, {ccx + cw, gcy}, {ccx - cw, gcy + ch}};
-        const Color col = lerp(mulA(P.ink2, (P.dark ? 0.92f : 0.96f) * c.alpha), mulA(P.ink, c.alpha), gp.hoverT);
-        g.polyline(chev, false, col, std::max(1.35f, (1.60f + 0.30f * gp.hoverT) * s), true);
+        const Color col = lerp(mulA(P.ink2, (P.dark ? 0.92f : 0.88f) * al), mulA(P.ink, al), gp.hoverT);
+        g.polyline(chev, false, col, std::max(1.55f, (1.80f + 0.25f * gp.hoverT) * s), true);
 
         addHit(a, hx, hy, hw, hh, hitId);
     };
 
     drawNavBtn(leftX, -1);
-
-    float dx = leftX + d + btnGap;
-    const float prog = r.prev >= 0 ? 0.f : clamp01((float)((a.now - r.switchAt) / std::max(1, secs)));
-    for (int i = 0; i < n; ++i) {
-        const bool on = list[i] == r.cur;
-        const float ww = on ? act : dw;
-        g.fillRoundRect(dx, cy - dh * 0.5f, ww, dh, dh * 0.5f, on ? mulA(P.ink, 0.22f) : mulA(P.ink, 0.28f));
-        if (on) g.fillRoundRect(dx, cy - dh * 0.5f, std::max(dh, ww * prog), dh, dh * 0.5f, mulA(P.accent, 0.95f));
-        const int id = list[i];
-        a.addAction(dx - 4 * s + a.shiftX, cy - 14 * s + a.shiftY, ww + 8 * s, 28 * s, [rp, id]() { rp->want = id; });
-        dx += ww + gap;
-    }
-
-    drawNavBtn(leftX + d + btnGap + dotsW + btnGap, +1);
+    drawNavBtn(leftX + d + btnGap, +1);
 }
 
 void drawSkyPanel(Ctx& c0, float x, float y, float w, float h) {
@@ -431,12 +429,15 @@ void drawSkyPanel(Ctx& c0, float x, float y, float w, float h) {
             case PANEL_EVENTS: drawEventsPanel(c, x, y, w, h); break;
             case PANEL_HOLIDAYS: drawHolidayPanel(c, x, y, w, h); break;
             case PANEL_WORLD: drawWorldClocks(c, x, y, w, h); break;
-            case PANEL_PINNED: drawWidgetTile(c, st.pinned, x, y - 6 * s, w, h + 6 * s); break;
+            case PANEL_PINNED: drawWidgetTile(c, st.pinned, x, y - 2 * s, w, h + 2 * s); break;
             default: break;
         }
     });
     g.popClip();
-    if (st.panelDots) rotorDots(c0, a.skyRot, list, st.panelSecs, x + w, y - 21 * s, -1);
+    if (st.panelDots) {
+        const float navCy = std::min(y - 21.f * s, y - 0.5f * std::max(30.f, 36.f * s) - 3.f * s);
+        rotorDots(c0, a.skyRot, list, st.panelSecs, x + w, navCy, -1);
+    }
 }
 
 } // namespace app

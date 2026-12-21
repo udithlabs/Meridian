@@ -55,8 +55,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-rem Remember what was set before, so Remove-ScreenSaver.bat can put it back. Only the first time: running this again with another number
-rem (or from another folder) must not save Meridian's own setting as "what was there before".
+rem Remember what was set before, so Remove-ScreenSaver.bat can put it back. Only when Windows does not already point at THIS folder's Meridian.scr.
 set "CUR="
 set "CURTYPE=REG_SZ"
 rem (a screen saver can be stored as REG_SZ or, with a variable such as SystemRoot in it, as REG_EXPAND_SZ: both are remembered, with their type)
@@ -65,9 +64,7 @@ for /f "tokens=2,*" %%A in ('reg query "HKCU\Control Panel\Desktop" /v SCRNSAVE.
   if /i "%%A"=="REG_EXPAND_SZ" set "CUR=%%B"
   if /i "%%A"=="REG_EXPAND_SZ" set "CURTYPE=REG_EXPAND_SZ"
 )
-set "CURNAME="
-for %%F in ("%CUR%") do set "CURNAME=%%~nxF"
-if /i "%CURNAME%"=="Meridian.scr" goto :backedup
+if /i "%CUR%"=="%~dp0Meridian.scr" goto :backedup
 set "OLDACT="
 for /f "tokens=2,*" %%A in ('reg query "HKCU\Control Panel\Desktop" /v ScreenSaveActive 2^>nul') do if /i "%%A"=="REG_SZ" set "OLDACT=%%B"
 set "OLDWAIT="

@@ -1,4 +1,4 @@
-// Native Windows engineering verification suite for Meridian 3.0.5.3 ("Beacon").
+// Native Windows engineering verification suite for Meridian 3.0.5.4 ("Atlas").
 // Exercises every engineering fix end-to-end with zero mocks on real Windows filesystem,
 // Win32 Dynamic TZ, INI persistence, NOAA Poller, Weather/AQI parsers, Settings focus trap,
 // Installer ACID/ownership, Earthquake/GPS state machines, and Media Foundation audio recovery.
@@ -23,11 +23,14 @@
 
 #include "app.h"
 #include "astro.h"
+#include "dockanim.h"
 #include "gfx.h"
 #include "locate.h"
 #include "locate_flow.h"
 #include "resource.h"
 #include "robust.h"
+#include "saver.h"
+#include "scene.h"
 #include "settings_io.h"
 #include "skyevents.h"
 #include "spacewx.h"
@@ -97,7 +100,7 @@ static void testInstallerTransactions() {
         assert(readTextFile(dir / L"README.txt") == "old" && !fs::exists(log));
         fs::remove_all(dir);
     }
-    std::puts("[1/11] Installer transactional rollback, lock recovery, and verified move...");
+    std::puts("[1/12] Installer transactional rollback, lock recovery, and verified move...");
 
     // 1a. Lock on later target rolls back earlier replacement completely
     {
@@ -254,7 +257,7 @@ static void testInstallerTransactions() {
 // 2. Live NOAA Space Weather boundaries, staleness, validation, and Poller
 // ============================================================================
 static void testSpaceWx() {
-    std::puts("[2/11] NOAA Space Weather G-scale, freshness, parser validation, and Poller...");
+    std::puts("[2/12] NOAA Space Weather G-scale, freshness, parser validation, and Poller...");
 
     // Official NOAA third-step G-scale boundaries
     assert(spacewx::stormScale(3.67) == 0 && std::string(spacewx::scaleLabel(3.67)) == "Unsettled");
@@ -377,7 +380,7 @@ static void testOrreryAndMeasurements() {
         assert(parse("2024-02-29T18:29:15.25Z", utc) && d.cur.time == utc.cur.time);
         assert(std::fmod(d.cur.time, 1.0) == 0.25);
     }
-    std::puts("[3/11] Orrery Moon phase orientation & missing vs zero weather measurements...");
+    std::puts("[3/12] Orrery Moon phase orientation & missing vs zero weather measurements...");
 
     auto angDiff = [](double a, double b) {
         double d = std::fabs(astro::norm360(a - b));
@@ -445,7 +448,7 @@ static void testTimezoneSessionsAndAlarm() {
         assert(app::resolvePlaceOffset(maine, local, 1795356000.0) == -5 * 3600);
         assert(app::resolvePlaceWinTz("Portland", 45.52, -122.68) == "Pacific Standard Time");
     }
-    std::puts("[4/11] Saved-place TZ authority, active sessions, and fired one-shot alarm...");
+    std::puts("[4/12] Saved-place TZ authority, active sessions, and fired one-shot alarm...");
 
     // MET Norway for New York while host PC is UTC+05:30 (+19800) must NOT stamp +19800 onto New York
     const double tNov22_2000Utc = astro::daysFromCivil(2026, 11, 22) * 86400.0 + 20 * 3600.0;
@@ -554,7 +557,7 @@ static void testAqiAndNws() {
                                  d, err, 0, 0, now));
         assert(d.aqi == 0 && d.aqiScale == weather::AqiScale::Pm25Est);
     }
-    std::puts("[5/11] AQI scale fidelity, EPA 2024 breakpoints, observation age, & NWS wording...");
+    std::puts("[5/12] AQI scale fidelity, EPA 2024 breakpoints, observation age, & NWS wording...");
 
     const double now = astro::daysFromCivil(2026, 11, 22) * 86400.0 + 15 * 3600.0;
 
@@ -692,7 +695,7 @@ static void testSettingsFocusAndDowngrade() {
         assert(std::distance(fs::directory_iterator(root), fs::directory_iterator()) == 1);
         fs::remove_all(root);
     }
-    std::puts("[6/11] Settings modal focus trap & repeated newer-schema downgrades...");
+    std::puts("[6/12] Settings modal focus trap & repeated newer-schema downgrades...");
 
     // 6a. Modal focus trap isolated from underlying Sky carousel and scrim backdrop
     {
@@ -818,7 +821,7 @@ static void* denyMfLoader(const wchar_t* dllName) {
 }
 
 static void testAudioFailureRecovery() {
-    std::puts("[7/11] Audio worker failure recovery & hourly chime unblocking...");
+    std::puts("[7/12] Audio worker failure recovery & hourly chime unblocking...");
 
     ufoaudio::shutdown();
     ufoaudio::setLibraryLoaderForTest(&denyMfLoader);
@@ -858,7 +861,7 @@ static void testAudioFailureRecovery() {
 //    timer/focus backspace clamp, NWS missing-field flags, uninstall TX cleanup
 // ============================================================================
 static void testOfficialV3AuditFixes() {
-    std::puts("[8/11] Official 3.0.0 audit fixes (pristine .bak, backspace clamp, NWS flags, uninstall TX cleanup)...");
+    std::puts("[8/12] Official 3.0.0 audit fixes (pristine .bak, backspace clamp, NWS flags, uninstall TX cleanup)...");
 
     // 8a. Consecutive launches on older Meridian MUST keep the pristine newer-version .bak untouched,
     //     while a subsequent real downgrade from newer version DOES refresh .bak.
@@ -1231,7 +1234,7 @@ static void testOfficialV3AuditFixes() {
 //    unique atomic TX temps), autoscroll edge safety, and opt-in live WinRT GPS.
 // ============================================================================
 static void testV305FeaturesAndHardening(bool runLiveGps) {
-    std::puts("[9/11] 3.0.5 QoL & review hardening (R01-R18: quakes, installer ownership/V1/locks, scroll, GPS)...");
+    std::puts("[9/12] 3.0.5 QoL & review hardening (R01-R18: quakes, installer ownership/V1/locks, scroll, GPS)...");
 
     // 9a. Privacy-first defaults: Earthquake Alerts & System GPS are BOTH OFF by default
     {
@@ -1448,7 +1451,7 @@ static void testV305FeaturesAndHardening(bool runLiveGps) {
     {
         app::App a;
         a.showSettings = true;
-        a.settingsTab = 11;
+        a.settingsTab = 14;
         a.aboutSub = 1;
         a.aboutScrollMax = 600.f;
         a.aboutScroll = 0.f;
@@ -1770,8 +1773,8 @@ static void testV305FeaturesAndHardening(bool runLiveGps) {
                 MockReg reg; auto ro = reg.ops();
                 inst::Options opt; opt.dir = oldDir.wstring(); opt.startMenu = false; opt.desktop = false; opt.runAtLogon = true;
                 assert(inst::install(oldP->pl, opt, nop, nullptr, nullptr, &ro).empty());
-                assert(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"DisplayVersion") == L"3.0.5.3");
-                assert(reg.getS(L"Software\\Meridian", L"DisplayCodename") == L"Beacon");
+                assert(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"DisplayVersion") == L"3.0.5.4");
+                assert(reg.getS(L"Software\\Meridian", L"DisplayCodename") == L"Atlas");
 
                 // Lock oldDir\Meridian.exe and run SILENT move (warnings == nullptr)
                 HANDLE hLock = CreateFileW((oldDir / L"Meridian.exe").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -1796,7 +1799,7 @@ static void testV305FeaturesAndHardening(bool runLiveGps) {
                 assert(inst::resolveUninstallerLaunch((portDir / L"uninstall.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::RejectUnowned);
 
                 // Regular setup binary is NotUninstaller
-                assert(inst::resolveUninstallerLaunch((newDir / L"Meridian-Setup-3.0.5.3.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::NotUninstaller);
+                assert(inst::resolveUninstallerLaunch((newDir / L"Meridian-Setup-3.0.5.4.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::NotUninstaller);
 
                 CloseHandle(hLock);
                 // Retrying uninstall strictly on oldDir cleans oldDir WITHOUT touching active newDir registration!
@@ -2058,7 +2061,7 @@ static void testV305FeaturesAndHardening(bool runLiveGps) {
 //     GPS preflight HRESULT classification & cancel-immediate findEx, selective reg failures.
 // ============================================================================
 static void testV3052QuartzHardening() {
-    std::puts("[10/11] 3.0.5.2 core hardening (F01-F15: ACID opId, ownership, scr, quakes, GPS, InstallResult)...");
+    std::puts("[10/12] 3.0.5.2 core hardening (F01-F15: ACID opId, ownership, scr, quakes, GPS, InstallResult)...");
 
     struct MockReg10 {
         std::map<std::wstring, std::pair<std::wstring, DWORD>> strs;
@@ -2539,7 +2542,7 @@ static void testV3052QuartzHardening() {
 //     quake demo expiry/preemption, live age tick, and zero-now INI quake pruning.
 // ============================================================================
 static void testV3052LodestarRedTeamFixes() {
-    std::puts("[11/11] 3.0.5.2 Lodestar red-team fixes (fail-closed manifest, ROLLING_BACK, legacy moves, payload fuzz, quakes, parsers)...");
+    std::puts("[11/12] 3.0.5.2 Lodestar red-team fixes (fail-closed manifest, ROLLING_BACK, legacy moves, payload fuzz, quakes, parsers)...");
 
     struct MockReg11 {
         std::map<std::wstring, std::pair<std::wstring, DWORD>> strs;
@@ -2835,8 +2838,10 @@ static void testV3052LodestarRedTeamFixes() {
             auto b = makeMultiBlob({{bad, 0, 0, 4, 4}});
             assert(!pl.loadFromBuffer(b.data(), b.size(), 1));
         }
-        // Invalid group / unknown flag / stored!=size when uncompressed / >256 MiB
-        { auto b = makeMultiBlob({{"ok.txt", 3, 0, 4, 4}}); assert(!pl.loadFromBuffer(b.data(), b.size(), 1)); }
+        // Valid group 3 (New Year pack) and group 4 (Christmas pack) accepted; invalid group 5 / unknown flag / stored!=size when uncompressed / >256 MiB rejected
+        { auto b = makeMultiBlob({{"ok.txt", 3, 0, 4, 4}}); assert(pl.loadFromBuffer(b.data(), b.size(), 1)); }
+        { auto b = makeMultiBlob({{"ok.txt", 4, 0, 4, 4}}); assert(pl.loadFromBuffer(b.data(), b.size(), 1)); }
+        { auto b = makeMultiBlob({{"ok.txt", 5, 0, 4, 4}}); assert(!pl.loadFromBuffer(b.data(), b.size(), 1)); }
         { auto b = makeMultiBlob({{"ok.txt", 0, 2, 4, 4}}); assert(!pl.loadFromBuffer(b.data(), b.size(), 1)); }
         { auto b = makeMultiBlob({{"ok.txt", 0, 0, 8, 4}}); assert(!pl.loadFromBuffer(b.data(), b.size(), 1)); }
         { auto b = makeMultiBlob({{"ok.txt", 0, 1, 300u * 1024u * 1024u, 4}}); assert(!pl.loadFromBuffer(b.data(), b.size(), 1)); }
@@ -3165,6 +3170,7 @@ static void testV3053BeaconReviewFixes() {
         std::map<std::wstring, std::pair<std::wstring, DWORD>> strs;
         std::map<std::wstring, DWORD> dwords;
         bool denyReadAppKey = false;
+        bool denyReadUninstallKey = false;
         bool denyReadAsError = true; // when false, simulates legacy bool getStr failure without status hook
         bool denyDeleteUninstallKey = false;
         std::wstring failOnceVal;
@@ -3184,6 +3190,9 @@ static void testV3053BeaconReviewFixes() {
                     if (denyReadAppKey && lowerW(k).find(L"software\\meridian") != std::wstring::npos) {
                         return inst::RegReadStatus::Error;
                     }
+                    if (denyReadUninstallKey && lowerW(k).find(L"uninstall\\meridian") != std::wstring::npos) {
+                        return inst::RegReadStatus::Error;
+                    }
                     auto it = strs.find(normKey(k, n));
                     if (it == strs.end()) return inst::RegReadStatus::Missing;
                     out = it->second.first;
@@ -3192,7 +3201,8 @@ static void testV3053BeaconReviewFixes() {
                 };
             }
             o.getStr = [this](const wchar_t* k, const wchar_t* n, std::wstring& out, DWORD* ty) {
-                if (denyReadAppKey && lowerW(k).find(L"software\\meridian") != std::wstring::npos) {
+                if ((denyReadAppKey && lowerW(k).find(L"software\\meridian") != std::wstring::npos) ||
+                    (denyReadUninstallKey && lowerW(k).find(L"uninstall\\meridian") != std::wstring::npos)) {
                     if (denyReadAsError) SetLastError(ERROR_ACCESS_DENIED);
                     else SetLastError(ERROR_FILE_NOT_FOUND);
                     return false;
@@ -3203,10 +3213,17 @@ static void testV3053BeaconReviewFixes() {
                 if (ty) *ty = it->second.second;
                 return true;
             };
-            o.getDword = [this](const wchar_t* k, const wchar_t* n, DWORD& out) {
-                if (denyReadAppKey && lowerW(k).find(L"software\\meridian") != std::wstring::npos) return false;
+            o.getDwordStatus = [this](const wchar_t* k, const wchar_t* n, DWORD& out) {
+                if (denyReadAppKey && lowerW(k).find(L"software\\meridian") != std::wstring::npos) return inst::RegReadStatus::Error;
                 auto it = dwords.find(normKey(k, n));
-                if (it == dwords.end()) return false;
+                if (it == dwords.end()) return inst::RegReadStatus::Missing;
+                out = it->second;
+                return inst::RegReadStatus::Ok;
+            };
+            o.getDword = [this](const wchar_t* k, const wchar_t* n, DWORD& out) {
+                if (denyReadAppKey && lowerW(k).find(L"software\\meridian") != std::wstring::npos) { SetLastError(ERROR_ACCESS_DENIED); return false; }
+                auto it = dwords.find(normKey(k, n));
+                if (it == dwords.end()) { SetLastError(ERROR_FILE_NOT_FOUND); return false; }
                 out = it->second;
                 return true;
             };
@@ -3249,6 +3266,53 @@ static void testV3053BeaconReviewFixes() {
         std::wstring getS(const wchar_t* k, const wchar_t* n) const {
             auto it = strs.find(normKey(k, n));
             return it == strs.end() ? L"" : it->second.first;
+        }
+        saver::TestEnv saverEnv(const std::wstring& exePath) {
+            saver::TestEnv e;
+            e.exePathOverride = exePath;
+            e.skipShell = true;
+            e.getStr = [this](const wchar_t* k, const wchar_t* n, std::wstring& out, DWORD* ty) {
+                auto it = strs.find(normKey(k, n));
+                if (it == strs.end()) return saver::RegReadStatus::Missing;
+                out = it->second.first;
+                if (ty) *ty = it->second.second;
+                return saver::RegReadStatus::Ok;
+            };
+            e.getDword = [this](const wchar_t* k, const wchar_t* n, DWORD& out) {
+                auto it = dwords.find(normKey(k, n));
+                if (it == dwords.end()) return saver::RegReadStatus::Missing;
+                out = it->second;
+                return saver::RegReadStatus::Ok;
+            };
+            e.setStr = [this](const wchar_t* k, const wchar_t* n, const std::wstring& v, DWORD ty) {
+                if (!failOnceVal.empty() && lowerW(n) == lowerW(failOnceVal)) { failOnceVal.clear(); return false; }
+                strs[normKey(k, n)] = {v, ty};
+                return true;
+            };
+            e.setDword = [this](const wchar_t* k, const wchar_t* n, DWORD v) {
+                if (!failOnceVal.empty() && lowerW(n) == lowerW(failOnceVal)) { failOnceVal.clear(); return false; }
+                dwords[normKey(k, n)] = v;
+                return true;
+            };
+            e.delValue = [this](const wchar_t* k, const wchar_t* n) {
+                strs.erase(normKey(k, n));
+                dwords.erase(normKey(k, n));
+                return true;
+            };
+            e.delTree = [this](const wchar_t* k) {
+                const std::wstring pfx = lowerW(k);
+                auto eraseMap = [&](auto& mp) {
+                    for (auto it = mp.begin(); it != mp.end();) {
+                        const std::wstring& fk = it->first;
+                        if (fk.rfind(pfx + L"|", 0) == 0 || fk.rfind(pfx + L"\\", 0) == 0) it = mp.erase(it);
+                        else ++it;
+                    }
+                };
+                eraseMap(strs);
+                eraseMap(dwords);
+                return true;
+            };
+            return e;
         }
     };
 
@@ -3774,6 +3838,1229 @@ static void testV3053BeaconReviewFixes() {
             assert(ufoaudio::decodeResourceWav(IDR_QUAKE_ALARM, wav));
             assert(wav.size() > 800000); // ~11.35s @ 44100 Hz 16-bit mono PCM (~1.0 MB)
             assert(std::memcmp(wav.data(), "RIFF", 4) == 0 && std::memcmp(wav.data() + 8, "WAVE", 4) == 0);
+        }
+    }
+
+    // 12p. Setup Place & Alerts lossless settings.ini persistence:
+    //   - Brand-new settings.ini without Find location writes located=0 so Meridian still runs first-run IP lookup
+    //   - Existing comments, custom keys, and saved places stay untouched when patching GPS / Earthquakes / Storms
+    //   - Full round-trip through BOTH inst::loadSetupPrefs AND app::parseSettingsText
+    //   - Locked/unreadable settings.ini returns false and NEVER clobbers the user's file
+    {
+        fs::path root = makeTempRoot(L"setup_prefs_ini");
+        fs::path sdir = root / L"roaming";
+        inst::RegOps ro;
+        ro.skipShell = true; ro.skipCloseCheck = true;
+        ro.settingsDirsOverride = {sdir.wstring()};
+
+        // Case 1: brand-new settings.ini with GPS off, no found location, storms on (2500 km), quakes off
+        inst::SetupPrefs p1;
+        p1.apply = true;
+        p1.setUseGps = true; p1.useGps = false;
+        p1.hasLocation = false;
+        p1.setQuakes = true; p1.quakeWatch = false; p1.quakeSound = true; p1.quakeRadiusKm = 500;
+        p1.setStorms = true; p1.stormWatch = true; p1.stormRadiusKm = 2500;
+        assert(inst::saveSetupPrefs(p1, &ro));
+        const std::string ini1 = readTextFile(sdir / L"settings.ini");
+        assert(ini1.find("located=0") != std::string::npos);
+        assert(ini1.find("use_gps=0") != std::string::npos);
+        assert(ini1.find("watch=1") != std::string::npos);
+        assert(ini1.find("radius_km=2500") != std::string::npos);
+        {
+            app::App parsed;
+            app::parseSettingsText(parsed, ini1, 1796000000.0);
+            assert(!parsed.located);
+            assert(!parsed.st.useGps);
+            assert(!parsed.st.quakeWatch);
+            assert(parsed.st.stormWatch);
+            assert(parsed.st.stormRadius == 2500);
+        }
+        inst::SetupPrefs loaded1;
+        assert(inst::loadSetupPrefs(loaded1, &ro));
+        assert(!loaded1.hasLocation && !loaded1.useGps && !loaded1.quakeWatch && loaded1.stormWatch && loaded1.stormRadiusKm == 2500);
+
+        // Case 2: existing settings.ini with user comments, theme, and saved places -> patch with GPS place + Quakes 1000 km
+        const std::string richIni =
+            "; user comment stays\n"
+            "[appearance]\n"
+            "theme=galaxy\n"
+            "24h=1\n\n"
+            "[places]\n"
+            "Tokyo=35.6762,139.6503|Asia/Tokyo\n";
+        writeTextFile(sdir / L"settings.ini", richIni);
+
+        inst::SetupPrefs p2;
+        p2.apply = true;
+        p2.setUseGps = true; p2.useGps = true;
+        p2.hasLocation = true;
+        p2.locName = "London"; p2.locCountry = "GB"; p2.locRegion = "England";
+        p2.locSource = "Windows location";
+        p2.locLat = 51.5074; p2.locLon = -0.1278; p2.locAccM = 18.0; p2.locFoundAt = 1796000000.0;
+        p2.setQuakes = true; p2.quakeWatch = true; p2.quakeSound = false; p2.quakeRadiusKm = 1000;
+        p2.setStorms = true; p2.stormWatch = true; p2.stormRadiusKm = 1500;
+        assert(inst::saveSetupPrefs(p2, &ro));
+        const std::string ini2 = readTextFile(sdir / L"settings.ini");
+        assert(ini2.find("; user comment stays") != std::string::npos);
+        assert(ini2.find("theme=galaxy") != std::string::npos);
+        assert(ini2.find("Tokyo=35.6762,139.6503|Asia/Tokyo") != std::string::npos);
+        {
+            app::App parsed;
+            app::parseSettingsText(parsed, ini2, 1796000000.0);
+            assert(parsed.located);
+            assert(parsed.st.useGps);
+            assert(parsed.home.name == "London");
+            assert(parsed.homeCountry == "GB");
+            assert(std::fabs(parsed.home.lat - 51.5074) < 0.001);
+            assert(std::fabs(parsed.home.lon - (-0.1278)) < 0.001);
+            assert(parsed.st.quakeWatch && !parsed.st.quakeSound);
+            assert(parsed.st.quakeRadiusKm == 1000);
+            assert(parsed.st.stormWatch && parsed.st.stormRadius == 1500);
+            assert(parsed.st.places.size() == 1 && parsed.st.places[0].name == "Tokyo");
+        }
+        inst::SetupPrefs loaded2;
+        assert(inst::loadSetupPrefs(loaded2, &ro));
+        assert(loaded2.hasLocation && loaded2.useGps && loaded2.locName == "London" && loaded2.locCountry == "GB");
+        assert(loaded2.quakeWatch && !loaded2.quakeSound && loaded2.quakeRadiusKm == 1000);
+        assert(loaded2.stormWatch && loaded2.stormRadiusKm == 1500);
+
+        // Case 3: locked settings.ini (exclusive lock) -> saveSetupPrefs returns false and preserves original bytes
+        HANDLE hLock = CreateFileW((sdir / L"settings.ini").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(hLock != INVALID_HANDLE_VALUE);
+        p2.locName = "ShouldNotWrite";
+        assert(!inst::saveSetupPrefs(p2, &ro));
+        CloseHandle(hLock);
+        assert(readTextFile(sdir / L"settings.ini") == ini2);
+
+        fs::remove_all(root);
+    }
+
+    // 12q. Preloaded weather cache atomic write helper round-trips with air cache parser
+    {
+        fs::path root = makeTempRoot(L"setup_cache_atomic");
+        fs::path ldir = root / L"local";
+        const double fetched = 1796000000.0;
+        weather::Data d;
+        d.hasAir = true; d.aqiScale = weather::AqiScale::Us; d.aqi = 32; d.pm25 = 7.4; d.pm10 = 12.0; d.airObsTime = fetched; d.fetched = fetched;
+        const std::string airPayload = weather::formatAirCache(51.5074, -0.1278, fetched, weather::formatAirJson(d));
+        assert(inst::writeAtomicCacheFile(ldir.wstring(), L"air.json", airPayload));
+        weather::Data out; std::string err;
+        assert(weather::parseAirCache(readTextFile(ldir / L"air.json"), 51.5074, -0.1278, fetched + 60.0, 3600.0, out, err));
+        assert(out.hasAir && out.aqi == 32 && std::fabs(out.pm25 - 7.4) < 0.2);
+        fs::remove_all(root);
+    }
+
+    // 12r. Away idle power action (Sleep default vs. Shut down): persists IdleAction, detects accurately, fails safely, cleans up on disable
+    {
+        fs::path root = makeTempRoot(L"away_idle_action");
+        fs::path dir = root / L"app";
+        auto pl = makePl12("AWAY_IDLE");
+        MockReg12 reg; auto ro = reg.ops();
+
+        // 1) Default Sleep (sleepShutdown=false): writes IdleAction=0 + SleepAfterMinutes=60
+        inst::Options opt;
+        opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false; opt.halloween = false;
+        opt.saver = true; opt.saverMinutes = 10; opt.sleep = true; opt.sleepMinutes = 60; opt.sleepShutdown = false;
+        inst::InstallResult r1 = inst::installEx(pl->pl, opt, nop, &ro);
+        assert(r1.installed && r1.saverApplied && r1.sleepApplied);
+        assert(reg.dwords[MockReg12::normKey(L"Software\\Meridian\\Saver", L"IdleAction")] == 0u);
+        assert(reg.dwords[MockReg12::normKey(L"Software\\Meridian\\Saver", L"SleepAfterMinutes")] == 60u);
+        inst::Existing ex1 = inst::detect(&ro);
+        assert(ex1.found && ex1.saver && ex1.sleep && ex1.sleepMinutes == 60 && !ex1.sleepShutdown);
+
+        // 2) Switch to Shut down (sleepShutdown=true): writes IdleAction=1 + SleepAfterMinutes=45
+        opt.sleepMinutes = 45; opt.sleepShutdown = true;
+        inst::InstallResult r2 = inst::installEx(pl->pl, opt, nop, &ro);
+        assert(r2.installed && r2.saverApplied && r2.sleepApplied);
+        assert(reg.dwords[MockReg12::normKey(L"Software\\Meridian\\Saver", L"IdleAction")] == 1u);
+        assert(reg.dwords[MockReg12::normKey(L"Software\\Meridian\\Saver", L"SleepAfterMinutes")] == 45u);
+        inst::Existing ex2 = inst::detect(&ro);
+        assert(ex2.found && ex2.saver && ex2.sleep && ex2.sleepMinutes == 45 && ex2.sleepShutdown);
+
+        // 3) Disable idle timer (sleep=false): deletes BOTH SleepAfterMinutes and IdleAction
+        opt.sleep = false;
+        inst::InstallResult r3 = inst::installEx(pl->pl, opt, nop, &ro);
+        assert(r3.installed && r3.saverApplied && !r3.sleepApplied);
+        assert(reg.dwords.find(MockReg12::normKey(L"Software\\Meridian\\Saver", L"SleepAfterMinutes")) == reg.dwords.end());
+        assert(reg.dwords.find(MockReg12::normKey(L"Software\\Meridian\\Saver", L"IdleAction")) == reg.dwords.end());
+        inst::Existing ex3 = inst::detect(&ro);
+        assert(ex3.found && ex3.saver && !ex3.sleep && !ex3.sleepShutdown);
+
+        // 4) If IdleAction write is rejected, SleepAfterMinutes must NOT be written (prevents unintended Sleep when Shut down requested!)
+        reg.failOnceVal = L"IdleAction";
+        opt.sleep = true; opt.sleepMinutes = 30; opt.sleepShutdown = true;
+        inst::InstallResult r4 = inst::installEx(pl->pl, opt, nop, &ro);
+        assert(r4.installed && r4.saverApplied && !r4.sleepApplied && !r4.actionWarnings.empty());
+        assert(reg.dwords.find(MockReg12::normKey(L"Software\\Meridian\\Saver", L"SleepAfterMinutes")) == reg.dwords.end());
+
+        fs::remove_all(root);
+    }
+
+    // 12s. Floating Liquid Glass live Timer/Stopwatch/Alarm widget visibility logic (0, 1, 2, 3 active combinations)
+    {
+        app::App a;
+        a.now = 1796000000.0;
+        // Idle default: nothing active -> widget completely hidden (0)
+        assert(!a.liveTimerActive() && !a.liveStopwatchActive() && !a.liveAlarmActive());
+        assert(a.liveTimerWidgetCount() == 0);
+
+        // Running countdown timer -> 1 item
+        a.timer.durationSec = 300.0; a.timer.running = true; a.timer.endAt = a.now + 180.0;
+        assert(a.liveTimerActive() && !a.liveStopwatchActive() && !a.liveAlarmActive());
+        assert(a.liveTimerWidgetCount() == 1);
+
+        // Paused mid-way countdown timer -> still 1 item
+        a.timer.running = false; a.timer.pausedRemaining = 120.0;
+        assert(a.liveTimerActive() && a.liveTimerWidgetCount() == 1);
+
+        // Add armed alarm -> 2 items
+        a.timer.alarmOn = true; a.timer.alarmAt = a.now + 3600.0;
+        assert(a.liveTimerActive() && !a.liveStopwatchActive() && a.liveAlarmActive());
+        assert(a.liveTimerWidgetCount() == 2);
+
+        // Add running stopwatch -> all 3 items
+        a.timer.swRunning = true; a.timer.swStart = a.now - 12.5;
+        assert(a.liveTimerActive() && a.liveStopwatchActive() && a.liveAlarmActive());
+        assert(a.liveTimerWidgetCount() == 3);
+
+        // Pause stopwatch with elapsed time -> still active (3)
+        a.timer.swRunning = false; a.timer.swElapsed = 12.5;
+        assert(a.liveStopwatchActive() && a.liveTimerWidgetCount() == 3);
+
+        // Reset timer back to full duration -> drops to 2 (stopwatch + alarm)
+        a.timer.pausedRemaining = a.timer.durationSec; a.timer.finished = false;
+        assert(!a.liveTimerActive() && a.liveTimerWidgetCount() == 2);
+
+        // Reset stopwatch & disarm alarm -> back to 0 (hidden)
+        a.timer.swElapsed = 0.0; a.timer.alarmOn = false; a.timer.ringing = false;
+        assert(a.liveTimerWidgetCount() == 0);
+
+        // Finished timer + ringing alarm -> 2 active pulsing items
+        a.timer.finished = true; a.timer.ringing = true;
+        assert(a.liveTimerActive() && !a.liveStopwatchActive() && a.liveAlarmActive());
+        assert(a.liveTimerWidgetCount() == 2);
+        static_assert(app::HIT_LIVE_OPEN != app::HIT_LIVE_TIMER && app::HIT_LIVE_OPEN != app::HIT_LIVE_STOPWATCH && app::HIT_LIVE_OPEN != app::HIT_LIVE_ALARM,
+                      "Dedicated clock-redirect button must have its own distinct hit ID");
+        assert(a.glassKeyForHit(app::HIT_LIVE_TIMER) == (uint64_t)app::HIT_LIVE_TIMER);
+        assert(a.glassKeyForHit(app::HIT_LIVE_OPEN) == (uint64_t)app::HIT_LIVE_OPEN);
+        static_assert(app::HIT_QUIET_WEATHER != app::HIT_LIVE_OPEN && app::HIT_QUIET_WEATHER != app::HIT_FCARD_WEATHER,
+                      "Quiet weather card must have its own distinct hit ID");
+        assert(a.glassKeyForHit(app::HIT_QUIET_WEATHER) == (uint64_t)app::HIT_QUIET_WEATHER);
+        static_assert(IDR_FONT_TOKYO == 115, "Neon Tokyo Japanese-inspired display font resource ID");
+
+        // Verify programmatic bottom-dock bloom (forceOpen) + SLIDE_DOCK_FACE physical glide from SKY -> TIMER -> retract
+        dockanim::Input din{};
+        din.W = 1600.f; din.H = 960.f; din.s = 1.f; din.expW = 860.f; din.expH = 58.f;
+        din.mouseX = 240.f; din.mouseY = 260.f; din.idleSec = 0.f; din.dt = 0.016f; din.forceOpen = true;
+        dockanim::State dst{0.f, 0.f};
+        dockanim::Frame df{};
+        for (int i = 0; i < 16; ++i) df = dockanim::step(din, dst);
+        assert(dst.t >= 0.90f && df.visible && df.contentA >= 0.90f);
+
+        // Glass slide seeds on SKY (x=420) and physically glides across toward TIMER (x=620)
+        a.glass.resetSlide(glassfx::SLIDE_DOCK_FACE);
+        a.glass.beginFrame(0.016f, false);
+        auto sp0 = a.glass.stepSlide(glassfx::SLIDE_DOCK_FACE, true, 420.f, 70.f, 1600.f, 960.f);
+        assert(std::fabs(sp0.x - 420.f) < 0.5f);
+        a.glass.beginFrame(0.016f, false);
+        auto spMid = a.glass.stepSlide(glassfx::SLIDE_DOCK_FACE, true, 620.f, 84.f, 1600.f, 960.f);
+        assert(spMid.x > 425.f && spMid.x < 615.f);
+        for (int i = 0; i < 40; ++i) {
+            a.glass.beginFrame(0.016f, false);
+            spMid = a.glass.stepSlide(glassfx::SLIDE_DOCK_FACE, true, 620.f, 84.f, 1600.f, 960.f);
+        }
+        assert(std::fabs(spMid.x - 620.f) < 1.f);
+
+        // Releasing forceOpen with pointer away smoothly retracts dock back to resting pill; blocked overrides forceOpen
+        din.forceOpen = false;
+        for (int i = 0; i < 60; ++i) df = dockanim::step(din, dst);
+        assert(dst.t <= 0.01f);
+        din.forceOpen = true; din.blocked = true;
+        df = dockanim::step(din, dst);
+        assert(dst.t == 0.f && !df.visible);
+
+        a.dockNav.active = true;
+        assert(a.dockBusy());
+        a.dockNav.active = false;
+    }
+
+    // 12t. 27 built-in themes (11 classics + 16 curated 3-stop palettes), WCAG contrast & 6 clock font styles persistence
+    {
+        static_assert(app::THEME_COUNT == 27, "Expected 11 classics + 16 curated palettes");
+        static_assert(app::THEME_AUTO == 0 && app::THEME_DAY == 1 && app::THEME_MIDNIGHT == 10, "Legacy theme IDs 0..10 must never move");
+        static_assert(app::CF_COUNT == 6, "Expected 6 minimalist clock fonts");
+
+        auto relLum = [](const gfx::Color& c) { return 0.2126f * c.r * c.r + 0.7152f * c.g * c.g + 0.0722f * c.b * c.b; };
+        auto contrast3 = [&](const gfx::Color& fg, const gfx::Palette& p) {
+            const float lf = relLum(fg);
+            float worst = 1e9f;
+            auto chk = [&](const gfx::Color& bg) {
+                const float lb = relLum(bg), hi = std::max(lf, lb), lo = std::min(lf, lb);
+                worst = std::min(worst, (hi + 0.05f) / (lo + 0.05f));
+            };
+            chk(p.bgTop);
+            if (p.bgMidMix > 0.01f) chk(gfx::lerp(gfx::lerp(p.bgTop, p.bgBottom, 0.5f), p.bgMid, p.bgMidMix));
+            chk(p.bgBottom);
+            return worst;
+        };
+
+        std::set<int> seenOrder;
+        for (int i = 0; i < app::THEME_COUNT; ++i) {
+            const int tid = app::THEME_ORDER[i];
+            assert(tid >= 0 && tid < app::THEME_COUNT);
+            assert(seenOrder.insert(tid).second);
+            assert(app::themeSlot(tid) == i);
+            const char* nm = app::App::builtinThemeName(tid);
+            assert(nm && std::strlen(nm) > 0);
+            if (i >= app::THEME_CLASSIC_COUNT) {
+                const gfx::Palette p = app::App::builtinThemePalette(tid);
+                assert(p.bgMidMix > 0.9f && p.skyOwn > 0.9f);
+                assert(contrast3(p.ink, p) >= 6.5f);
+                assert(contrast3(p.ink2, p) >= 4.0f);
+                // Under overcast gloom and fog haze, ink must remain WCAG AA readable (>= 4.5:1) across all 3 stops
+                const gfx::Palette stormy = gfx::moodPalette(p, 0.85f, 0.35f);
+                assert(contrast3(stormy.ink, stormy) >= 4.5f);
+            }
+        }
+        assert((int)seenOrder.size() == app::THEME_COUNT);
+
+        // Settings INI round-trip for curated theme + clock font style (plus safe clamping)
+        app::App a;
+        a.st.theme = app::THEME_AURORA_NIGHT;
+        a.st.clockFont = app::CF_OUTFIT;
+        const std::string saved = app::serializeSettingsText(a);
+        assert(saved.find("clock_font=1\n") != std::string::npos);
+        assert(saved.find(util::fmt("theme=%d\n", (int)app::THEME_AURORA_NIGHT)) != std::string::npos);
+
+        app::App b;
+        app::parseSettingsText(b, saved, 1796000000.0);
+        assert(b.st.theme == app::THEME_AURORA_NIGHT);
+        assert(b.st.clockFont == app::CF_OUTFIT);
+
+        app::App c;
+        app::parseSettingsText(c, "[view]\ntheme=999\nclock_font=99\n", 1796000000.0);
+        assert(c.st.theme == app::THEME_COUNT - 1);
+        assert(c.st.clockFont == app::CF_COUNT - 1);
+
+        app::App d;
+        app::parseSettingsText(d, "[view]\ntheme=-5\nclock_font=-3\n", 1796000000.0);
+        assert(d.st.theme == 0);
+        assert(d.st.clockFont == 0);
+    }
+
+    // Windowed-mode drag/resize bounds hardening: reject full-workarea rects from saving and heal oversized/negative-Y startup bounds
+    {
+        // 1920x1152 work area with a corrupted maximize/Aero-Snap saved rect (-10, -3, 1936, 1168)
+        assert(app::isFullWorkAreaRect(1936, 1168, 1920, 1152));
+        assert(app::isFullWorkAreaRect(1920, 1152, 1920, 1152));
+        assert(!app::isFullWorkAreaRect(1280, 720, 1920, 1152));
+        assert(!app::isFullWorkAreaRect(960, 1152, 1920, 1152)); // half-screen snap is still freely draggable
+
+        int x = -10, y = -3, w = 1936, h = 1168;
+        assert(app::sanitizeWindowBounds(x, y, w, h, 0, 0, 1920, 1152));
+        assert(w >= 640 && w <= 1360 && h >= 400 && h <= 820);
+        assert(x > 0 && y > 0 && x + w < 1920 && y + h < 1152);
+        assert(!app::isFullWorkAreaRect(w, h, 1920, 1152));
+
+        // Normal saved window stays untouched pixel-for-pixel
+        int nx = 180, ny = 95, nw = 1280, nh = 720;
+        assert(!app::sanitizeWindowBounds(nx, ny, nw, nh, 0, 0, 1920, 1152));
+        assert(nx == 180 && ny == 95 && nw == 1280 && nh == 720);
+
+        // Negative top Y on normal size is clamped down to workT so Windows 11 top Aero Snap never traps it
+        int tx = 200, ty = -4, tw = 1280, th = 720;
+        assert(app::sanitizeWindowBounds(tx, ty, tw, th, 0, 0, 1920, 1152));
+        assert(tx == 200 && ty == 0 && tw == 1280 && th == 720);
+
+        // Multi-monitor negative-X left screen remains intact
+        int mx = -1680, my = 110, mw = 1280, mh = 720;
+        assert(!app::sanitizeWindowBounds(mx, my, mw, mh, -1920, 0, 0, 1032));
+        assert(mx == -1680 && my == 110 && mw == 1280 && mh == 720);
+
+        // Compact saved window down to WM_GETMINMAXINFO minimum (560x360) stays untouched; below minimum clamps to 560x360
+        int cx = 120, cy = 90, cw = 600, ch = 380;
+        assert(!app::sanitizeWindowBounds(cx, cy, cw, ch, 0, 0, 1920, 1152));
+        assert(cx == 120 && cy == 90 && cw == 600 && ch == 380);
+        int ux = 120, uy = 90, uw = 300, uh = 200;
+        assert(app::sanitizeWindowBounds(ux, uy, uw, uh, 0, 0, 1920, 1152));
+        assert(ux == 120 && uy == 90 && uw == 560 && uh == 360);
+
+        // App::resizing defaults false
+        app::App rApp;
+        assert(!rApp.resizing);
+
+        // B16: Two adjacent 1920x1080 monitors: a 2540x800 spanning window stays intact; removing monitor 2 clamps to 1920
+        const std::vector<app::WorkRect> dual = {{0, 0, 1920, 1080}, {1920, 0, 3840, 1080}};
+        int sx = 100, sy = 80, sw = 2540, sh = 800;
+        assert(!app::isFullWorkAreaRect(2540, 1080, 1920, 1080));
+        assert(!app::sanitizeWindowBoundsForWorkAreas(sx, sy, sw, sh, dual));
+        assert(sx == 100 && sy == 80 && sw == 2540 && sh == 800);
+        const std::vector<app::WorkRect> single = {{0, 0, 1920, 1080}};
+        assert(app::sanitizeWindowBoundsForWorkAreas(sx, sy, sw, sh, single));
+        assert(sw == 1920 && sh == 800);
+    }
+
+    // 12t. B01: Atomic IdlePolicy prevents early shutdown on failed or interrupted timer change (Setup + App)
+    {
+        fs::path root = makeTempRoot(L"b01_idle_policy");
+        fs::path dir = root / L"app";
+        auto pl = makePl12("B01_POL");
+        MockReg12 reg; auto ro = reg.ops();
+        inst::Options opt;
+        opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false; opt.halloween = false;
+        opt.saver = true; opt.saverMinutes = 10; opt.sleep = true; opt.sleepMinutes = 20; opt.sleepShutdown = false;
+        assert(inst::installEx(pl->pl, opt, nop, &ro).sleepApplied);
+        auto senv = reg.saverEnv((dir / L"Meridian.exe").wstring());
+        {
+            saver::Away aw = saver::readAway(&senv);
+            assert(aw.sleepMinutes == 20 && aw.idleAction == saver::IdleAction::Sleep);
+        }
+
+        // Fail SleepAfterMinutes while changing (Sleep, 20m) -> (Shutdown, 120m): MUST roll back cleanly to (Sleep, 20m)!
+        reg.failOnceVal = L"SleepAfterMinutes";
+        opt.sleepMinutes = 120; opt.sleepShutdown = true;
+        inst::InstallResult rFail = inst::installEx(pl->pl, opt, nop, &ro);
+        assert(rFail.installed && !rFail.sleepApplied && !rFail.actionWarnings.empty());
+        {
+            inst::Existing ex = inst::detect(&ro);
+            assert(ex.sleep && ex.sleepMinutes == 20 && !ex.sleepShutdown);
+            saver::Away aw = saver::readAway(&senv);
+            assert(aw.sleepMinutes == 20 && aw.idleAction == saver::IdleAction::Sleep);
+        }
+
+        // Simulated interruption right after atomic IdlePolicy write (before legacy mirrors update): BOTH read complete NEW pair (Shutdown, 120m)!
+        reg.dwords[MockReg12::normKey(L"Software\\Meridian\\Saver", L"IdlePolicy")] = saver::encodeIdlePolicy(120, saver::IdleAction::Shutdown);
+        {
+            inst::Existing ex = inst::detect(&ro);
+            assert(ex.sleep && ex.sleepMinutes == 120 && ex.sleepShutdown);
+            saver::Away aw = saver::readAway(&senv);
+            assert(aw.sleepMinutes == 120 && aw.idleAction == saver::IdleAction::Shutdown);
+        }
+
+        // Corrupt IdlePolicy DWORD fails safe disarmed (never arms an unverified shutdown)
+        reg.dwords[MockReg12::normKey(L"Software\\Meridian\\Saver", L"IdlePolicy")] = 0xDEAD0001u;
+        {
+            inst::Existing ex = inst::detect(&ro);
+            assert(!ex.sleep && !ex.sleepShutdown);
+            saver::Away aw = saver::readAway(&senv);
+            assert(aw.sleepMinutes == 0 && aw.idleAction == saver::IdleAction::Sleep);
+        }
+
+        // App-side saver::setIdlePolicy rollback on partial failure keeps previous complete pair intact
+        assert(saver::setIdlePolicy(20, saver::IdleAction::Sleep, &senv));
+        reg.failOnceVal = L"SleepAfterMinutes";
+        assert(!saver::setIdlePolicy(120, saver::IdleAction::Shutdown, &senv));
+        {
+            saver::Away aw = saver::readAway(&senv);
+            assert(aw.sleepMinutes == 20 && aw.idleAction == saver::IdleAction::Sleep);
+        }
+        fs::remove_all(root);
+    }
+
+    // 12u. B02 + B10: App saver::setAway preserves unowned Meridian.scr & .scr.new, and backs up/restores same-name external Meridian.scr
+    {
+        fs::path root = makeTempRoot(L"b02_b10_saver");
+        fs::path sharedDir = root / L"shared";
+        fs::path cleanDir = root / L"clean";
+        fs::path extDir = root / L"other";
+        fs::create_directories(sharedDir); fs::create_directories(cleanDir); fs::create_directories(extDir);
+        writeTextFile(sharedDir / L"Meridian.exe", "MERIDIAN_APP_BINARY_V3053");
+        writeTextFile(sharedDir / L"Meridian.scr", "INDEPENDENT_THIRD_PARTY_SAVER");
+        writeTextFile(sharedDir / L"Meridian.scr.new", "USER_BACKUP_SCR_NEW");
+
+        MockReg12 reg;
+        auto envShared = reg.saverEnv((sharedDir / L"Meridian.exe").wstring());
+        std::wstring prob;
+        // Independent Meridian.scr must be refused and BOTH Meridian.scr & Meridian.scr.new preserved untouched!
+        assert(!saver::setAway(true, 10, &prob, &envShared));
+        assert(!prob.empty());
+        assert(readTextFile(sharedDir / L"Meridian.scr") == "INDEPENDENT_THIRD_PARTY_SAVER");
+        assert(readTextFile(sharedDir / L"Meridian.scr.new") == "USER_BACKUP_SCR_NEW");
+
+        // B10: External folder's Meridian.scr is backed up & restored by full path; pre-existing Meridian.scr.new survives!
+        writeTextFile(cleanDir / L"Meridian.exe", "MERIDIAN_CLEAN_BINARY_V3053");
+        writeTextFile(cleanDir / L"Meridian.scr.new", "KEEP_ME_SCR_NEW");
+        writeTextFile(extDir / L"Meridian.scr", "EXTERNAL_OTHER_FOLDER_SAVER");
+        const std::wstring extScr = (extDir / L"Meridian.scr").wstring();
+        reg.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"SCRNSAVE.EXE")] = {extScr, REG_SZ};
+        reg.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"ScreenSaveActive")] = {L"1", REG_SZ};
+        reg.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"ScreenSaveTimeOut")] = {L"900", REG_SZ};
+
+        auto envClean = reg.saverEnv((cleanDir / L"Meridian.exe").wstring());
+        prob.clear();
+        assert(saver::setAway(true, 10, &prob, &envClean));
+        assert(readTextFile(cleanDir / L"Meridian.scr") == "MERIDIAN_CLEAN_BINARY_V3053");
+        assert(readTextFile(cleanDir / L"Meridian.scr.new") == "KEEP_ME_SCR_NEW");
+        assert(fs::exists(cleanDir / L".meridian-saver-owner"));
+        assert(inst::pathsEqual(reg.getS(L"Control Panel\\Desktop", L"SCRNSAVE.EXE"), (cleanDir / L"Meridian.scr").wstring()));
+        assert(inst::pathsEqual(reg.getS(L"Software\\Meridian\\ScreenSaverBackup", L"Scr"), extScr));
+
+        assert(saver::setAway(false, 10, &prob, &envClean));
+        assert(inst::pathsEqual(reg.getS(L"Control Panel\\Desktop", L"SCRNSAVE.EXE"), extScr));
+        assert(reg.getS(L"Control Panel\\Desktop", L"ScreenSaveTimeOut") == L"900");
+        fs::remove_all(root);
+    }
+
+    // 12v. B03 + B09 + B11 + B12: Setup disabled providers, repeated INI sections, deferred auto-locate, and active saved-city forecast preservation
+    {
+        fs::path root = makeTempRoot(L"b03_b09_b11_b12");
+        fs::path roam = root / L"roaming";
+        fs::path loc = root / L"local";
+        fs::create_directories(roam); fs::create_directories(loc);
+        inst::RegOps ro;
+        ro.skipShell = true; ro.skipCloseCheck = true;
+        ro.settingsDirsOverride = {roam.wstring(), loc.wstring()};
+
+        // B09: Repeated [earthquakes] sections cannot silently undo an alert opt-out!
+        writeTextFile(roam / L"settings.ini",
+            "[earthquakes]\nwatch=1\nsound=1\nradius_km=1000\n\n"
+            "[view]\ntheme=0\n\n"
+            "[earthquakes]\nwatch=1\nsound=1\nradius_km=500\n");
+        inst::SetupPrefs pOptOut;
+        pOptOut.apply = true;
+        pOptOut.setQuakes = true; pOptOut.quakeWatch = false; pOptOut.quakeSound = false; pOptOut.quakeRadiusKm = 500;
+        assert(inst::saveSetupPrefs(pOptOut, &ro));
+        {
+            inst::SetupPrefs ld;
+            assert(inst::loadSetupPrefs(ld, &ro));
+            assert(!ld.quakeWatch && !ld.quakeSound);
+            app::App ap;
+            app::parseSettingsText(ap, readTextFile(roam / L"settings.ini"), 1796000000.0);
+            assert(!ap.st.quakeWatch && !ap.st.quakeSound);
+        }
+
+        // B11: Fresh skip-location preferences defer automatic first-launch IP lookup
+        fs::remove(roam / L"settings.ini");
+        inst::SetupPrefs pSkip;
+        pSkip.apply = true; pSkip.hasLocation = false; pSkip.deferLocation = true;
+        pSkip.setUseGps = true; pSkip.useGps = false;
+        assert(inst::saveSetupPrefs(pSkip, &ro));
+        {
+            app::App ap;
+            app::parseSettingsText(ap, readTextFile(roam / L"settings.ini"), 1796000000.0);
+            assert(!ap.located && ap.deferAutoLocate && !ap.shouldAutoLocateOnStart());
+            app::App portableFresh;
+            portableFresh.located = false;
+            assert(portableFresh.shouldAutoLocateOnStart());
+        }
+
+        // B03: All weather providers disabled -> ZERO fetch attempts!
+        writeTextFile(roam / L"settings.ini",
+            "[weather]\nopenmeteo=0\nmetno=0\nwttr=0\n7timer=0\nbrightsky=0\nnws=0\nweatherapi=0\nopenweather=0\n");
+        int fetchCalls = 0;
+        assert(!inst::prefetchWeatherForSetup(6.9271, 79.8612, &ro,
+            [&](int, double, double, const std::string&, std::string&, std::string&, std::string&, const std::string&) {
+                ++fetchCalls; return false;
+            }));
+        assert(fetchCalls == 0);
+
+        // B12: Active saved city (Tokyo) keeps its forecast.json untouched while Setup preloads home (Colombo) to forecast_home.json!
+        const std::string tokyoCache = "0 35.6762,139.6503\n{\"tokyo\":\"kept\"}\n";
+        writeTextFile(loc / L"forecast.json", tokyoCache);
+        writeTextFile(roam / L"settings.ini",
+            "[location]\nname=Colombo\nlat=6.9271\nlon=79.8612\nlocated=1\nshowing=Tokyo\nshowing_coords=35.6762,139.6503\n\n"
+            "[places]\nTokyo=35.6762,139.6503|Asia/Tokyo\n\n"
+            "[weather]\nopenmeteo=1\nmetno=0\nwttr=0\n");
+        const std::string sampleWx = readTextFile("tests/sample_weather.json");
+        std::vector<int> triedPids;
+        assert(inst::prefetchWeatherForSetup(6.9271, 79.8612, &ro,
+            [&](int pid, double, double, const std::string&, std::string& body, std::string&, std::string&, const std::string&) {
+                triedPids.push_back(pid);
+                body = sampleWx;
+                return true;
+            },
+            [](double, double, std::string&, std::string&, const std::string&, const std::string&) { return false; }));
+        assert(triedPids.size() == 1 && triedPids[0] == weather::PV_OPENMETEO);
+        assert(readTextFile(loc / L"forecast.json") == tokyoCache); // Tokyo offline cache preserved!
+        assert(fs::exists(loc / L"forecast_home.json"));
+        assert(readTextFile(loc / L"forecast_home.json").find("0 6.9271,79.8612\n") == 0);
+        fs::remove_all(root);
+    }
+
+    // 12w. B04 + B05 + B15: Moved-install retry across a second failure preserves prevDir & resumes runAtLogon/sleepShutdown; locked reg-undo kept in journal
+    {
+        fs::path root = makeTempRoot(L"b04_b05_b15");
+        fs::path oldDir = root / L"old";
+        fs::path newDir = root / L"new";
+        auto plOld = makePl12("OLD_B04");
+        auto plNew = makePl12("NEW_B04");
+        MockReg12 reg; auto ro = reg.ops();
+        inst::Options opt; opt.dir = oldDir.wstring(); opt.startMenu = false; opt.desktop = false; opt.runAtLogon = true; opt.gta = false; opt.halloween = false;
+        assert(inst::installEx(plOld->pl, opt, nop, &ro).installed);
+
+        // Simulate move to newDir interrupted after registration with runAtLogon=true, saver=true, sleep=true, sleepShutdown=true:
+        const std::string savedOldExe = readTextFile(oldDir / L"Meridian.exe");
+        const std::string savedOldReadme = readTextFile(oldDir / L"README.txt");
+        const std::string savedOldMan = readTextFile(oldDir / L".meridian-manifest");
+        const std::string savedOldOwner = readTextFile(oldDir / L".meridian-install-id");
+        opt.dir = newDir.wstring(); opt.runAtLogon = false;
+        assert(inst::installEx(plNew->pl, opt, nop, &ro).installed);
+        writeTextFile(oldDir / L"Meridian.exe", savedOldExe);
+        writeTextFile(oldDir / L"README.txt", savedOldReadme);
+        writeTextFile(oldDir / L".meridian-manifest", savedOldMan);
+        writeTextFile(oldDir / L".meridian-install-id", savedOldOwner);
+        reg.strs[MockReg12::normKey(L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"Meridian")] = {L"\"" + (oldDir / L"Meridian.exe").wstring() + L"\"", REG_SZ};
+        const std::wstring opW = reg.getS(L"Software\\Meridian", L"LastInstallOpId");
+        const std::string opId(opW.begin(), opW.end());
+        writeTextFile(newDir / L".meridian-tx.log",
+            "MERIDIAN_TX_V2\nSTAGE \nBACKUP \nSTATE COMMITTED\nOP " + opId + "\nPREVDIR " + oldDir.string() + "\nPOST 0 0 1 1 10 1 60 1\nEND 0\n");
+
+        // B04: Lock newDir's manifest so Retry #1 fails -> journal MUST survive with PREVDIR + POST!
+        HANDLE hMan = CreateFileW((newDir / L".meridian-manifest").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(hMan != INVALID_HANDLE_VALUE);
+        inst::InstallResult rBlocked = inst::installEx(plNew->pl, opt, nop, &ro);
+        assert(!rBlocked.error.empty() && !rBlocked.installed);
+        assert(fs::exists(newDir / L".meridian-tx.log"));
+        assert(readTextFile(newDir / L".meridian-tx.log").find("PREVDIR ") != std::string::npos);
+        CloseHandle(hMan);
+
+        // B05: detect() resumes pending runAtLogon=true AND sleepShutdown=true from COMMITTED journal!
+        inst::Existing ex = inst::detect(&ro);
+        assert(ex.found && ex.runAtLogon && ex.saver && ex.sleep && ex.sleepMinutes == 60 && ex.sleepShutdown);
+        inst::Options retryOpt;
+        retryOpt.dir = ex.dir; retryOpt.startMenu = ex.startMenu; retryOpt.desktop = ex.desktop; retryOpt.runAtLogon = ex.runAtLogon;
+        retryOpt.saver = ex.saver; retryOpt.saverMinutes = ex.saverMinutes; retryOpt.sleep = ex.sleep; retryOpt.sleepMinutes = ex.sleepMinutes; retryOpt.sleepShutdown = ex.sleepShutdown;
+        retryOpt.gta = false; retryOpt.halloween = false;
+        inst::InstallResult rOk = inst::installEx(plNew->pl, retryOpt, nop, &ro);
+        assert(rOk.installed && rOk.error.empty() && rOk.runAtLogonApplied && rOk.sleepApplied);
+        assert(inst::pathsEqual(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"Meridian"), L"\"" + (newDir / L"Meridian.exe").wstring() + L"\""));
+        assert(!fs::exists(oldDir / L"Meridian.exe"));
+        assert(!fs::exists(newDir / L".meridian-tx.log"));
+
+        // B15: Locked .meridian-reg-undo during COMMITTED recovery returns retriable error & keeps REGUNDO until unlocked!
+        writeTextFile(newDir / L".meridian-reg-undo", "MERIDIAN_REGUNDO_V1\nKEYS 0 0\nEND 0\n");
+        writeTextFile(newDir / L".meridian-tx.log",
+            "MERIDIAN_TX_V2\nSTAGE \nBACKUP \nSTATE COMMITTED\nOP " + opId + "\nREGUNDO .meridian-reg-undo\nEND 0\n");
+        HANDLE hUndo = CreateFileW((newDir / L".meridian-reg-undo").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(hUndo != INVALID_HANDLE_VALUE);
+        assert(!inst::recoverPendingTransaction(newDir.wstring(), &ro).empty());
+        assert(fs::exists(newDir / L".meridian-tx.log"));
+        assert(readTextFile(newDir / L".meridian-tx.log").find("REGUNDO .meridian-reg-undo") != std::string::npos);
+        CloseHandle(hUndo);
+        assert(inst::recoverPendingTransaction(newDir.wstring(), &ro).empty());
+        assert(!fs::exists(newDir / L".meridian-reg-undo"));
+        assert(!fs::exists(newDir / L".meridian-tx.log"));
+        fs::remove_all(root);
+    }
+
+    // 12x. B06 + B07 + B08: Uninstall retry preserves shared settings ownership; unreadable Uninstall key fails closed; 178-char full-payload repair succeeds
+    {
+        fs::path root = makeTempRoot(L"b06_b07_b08");
+        fs::path dir = root / L"app";
+        fs::path setDir = root / L"settings";
+        fs::create_directories(setDir);
+        writeTextFile(setDir / L"settings.ini", "[view]\ntheme=1\n");
+        auto pl = makePl12("B06_UN");
+        MockReg12 reg; auto ro = reg.ops();
+        ro.settingsDirsOverride = {setDir.wstring()};
+        inst::Options opt; opt.dir = dir.wstring(); opt.startMenu = false; opt.desktop = false; opt.gta = false; opt.halloween = false;
+        assert(inst::installEx(pl->pl, opt, nop, &ro).installed);
+        writeTextFile(dir / L"README.txt", "USER_EDITED_README_KEEP");
+
+        // B07: Unreadable Installed Apps key MUST fail closed and keep uninstall.exe intact!
+        reg.denyReadUninstallKey = true;
+        inst::UninstallResult rUnr = inst::uninstallEx(pl->pl, dir.wstring(), true, nop, false, &ro);
+        assert(!rUnr.error.empty() && !rUnr.regRemoved && fs::exists(dir / L"uninstall.exe") && fs::exists(dir / L"Meridian.exe"));
+        reg.denyReadUninstallKey = false;
+
+        // B06: Lock uninstall.exe on Pass 1 -> UNINSTALL_KEY removed, Pass 2 retry still owns shared settings and deletes settings.ini + APP_KEY!
+        HANDLE hUn = CreateFileW((dir / L"uninstall.exe").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        assert(hUn != INVALID_HANDLE_VALUE);
+        inst::UninstallResult u1 = inst::uninstallEx(pl->pl, dir.wstring(), true, nop, false, &ro);
+        assert(!u1.error.empty() && fs::exists(dir / L"uninstall.exe"));
+        assert(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"InstallLocation").empty());
+        CloseHandle(hUn);
+
+        inst::UninstallResult u2 = inst::uninstallEx(pl->pl, dir.wstring(), true, nop, false, &ro);
+        assert(u2.error.empty() && u2.filesRemoved && u2.settingsOwned && u2.settingsDeleted);
+        assert(!fs::exists(setDir / L"settings.ini"));
+        assert(reg.getS(L"Software\\Meridian", L"InstallDir").empty());
+        assert(readTextFile(dir / L"README.txt") == "USER_EDITED_README_KEEP");
+
+        // B08: 178-char destination with 56-char nested payload entry installs AND repairs immediately with identical options!
+        SynthPl12 longPl;
+        longPl.add("Meridian.exe", 0, "MERIDIAN_EXE_LONG");
+        longPl.add("README.txt", 0, "README_LONG");
+        longPl.add("themes/halloween/fonts/licenses/SpecialElite-license.txt", 2, "APACHE2_LICENSE_TEXT");
+        longPl.finalize();
+        std::wstring longDir = root.wstring() + L"\\";
+        while (longDir.size() + 18 < 178) longDir += L"meridian_long_dir\\";
+        if (longDir.size() < 178) longDir += std::wstring(178 - longDir.size(), L'x');
+        assert(longDir.size() == 178);
+        MockReg12 regL; auto roL = regL.ops();
+        inst::Options optL; optL.dir = longDir; optL.startMenu = false; optL.desktop = false; optL.gta = false; optL.halloween = true;
+        inst::InstallResult rl1 = inst::installEx(longPl.pl, optL, nop, &roL);
+        assert(rl1.installed && rl1.error.empty());
+        inst::InstallResult rl2 = inst::installEx(longPl.pl, optL, nop, &roL);
+        assert(rl2.installed && rl2.error.empty());
+        // Even if the user edits the deepest 56-char file, repair still succeeds and keeps their edit untouched (no >255 sidecar crash)
+        writeTextFile(fs::path(longDir) / L"themes" / L"halloween" / L"fonts" / L"licenses" / L"SpecialElite-license.txt", "USER_CUSTOM_LICENSE");
+        inst::InstallResult rl3 = inst::installEx(longPl.pl, optL, nop, &roL);
+        assert(rl3.installed && rl3.error.empty());
+        assert(readTextFile(fs::path(longDir) / L"themes" / L"halloween" / L"fonts" / L"licenses" / L"SpecialElite-license.txt") == "USER_CUSTOM_LICENSE");
+        fs::remove_all(root);
+    }
+
+    // 12f. Windowed drag/resize capture ownership & input-first message pump regression guard
+    {
+        const std::string mainSrc = readTextFile(fs::path(L"src/main.cpp"));
+        assert(!mainSrc.empty());
+        auto countSubstr = [](const std::string& hay, const std::string& needle) {
+            size_t count = 0, pos = 0;
+            while ((pos = hay.find(needle, pos)) != std::string::npos) { ++count; pos += needle.size(); }
+            return count;
+        };
+        // Every SetCapture/ReleaseCapture call in src/main.cpp MUST go through acquireOwnCapture/releaseOwnCapture
+        // so Windows' native modal move/resize capture can never be stolen mid-drag (e.g. Aero unsnap or border resize).
+        assert(countSubstr(mainSrc, "SetCapture(") == 1);
+        assert(countSubstr(mainSrc, "ReleaseCapture(") == 1);
+        assert(mainSrc.find("void acquireOwnCapture(") != std::string::npos);
+        assert(mainSrc.find("void releaseOwnCapture(") != std::string::npos);
+        assert(mainSrc.find("if (!G.ownCapture) return;") != std::string::npos);
+        assert(mainSrc.find("if (G.inSizeMove) a.stopAboutScrollModes(); else stopAboutScroll(hwnd);") != std::string::npos);
+        assert(mainSrc.find("if (nw > 0 && nh > 0 && (nw != G.gfx.width() || nh != G.gfx.height()))") != std::string::npos);
+        assert(mainSrc.find("MWMO_INPUTAVAILABLE") != std::string::npos);
+
+        // 12g. Visibility-aware keep-awake (Win+D / Virtual Desktop / covered window release) & SPI_SETSCREENSAVEACTIVE
+        assert(mainSrc.find("bool isWindowHiddenFromDesktop(HWND hwnd)") != std::string::npos);
+        assert(mainSrc.find("DWMWA_CLOAKED") != std::string::npos);
+        assert(mainSrc.find("DWMWA_EXTENDED_FRAME_BOUNDS") != std::string::npos);
+        assert(mainSrc.find("SHELLDLL_DefView") != std::string::npos);
+        assert(mainSrc.find("case WM_SHOWWINDOW:") != std::string::npos);
+        const size_t showPos = mainSrc.find("ShowWindow(G.hwnd, nShow);");
+        const size_t awakeAfterShow = mainSrc.find("applyKeepAwake(true);", showPos);
+        assert(showPos != std::string::npos && awakeAfterShow != std::string::npos && awakeAfterShow > showPos);
+
+        const std::string saverSrc = readTextFile(fs::path(L"src/saver.cpp"));
+        const std::string installSrc = readTextFile(fs::path(L"setup/install.cpp"));
+        assert(countSubstr(saverSrc, "SPI_SETSCREENSAVEACTIVE") >= 2);
+        assert(countSubstr(installSrc, "SPI_SETSCREENSAVEACTIVE") >= 2);
+        assert(countSubstr(installSrc, "SPI_SETSCREENSAVETIMEOUT") >= 2);
+
+        // 12h. Settings > Away > "Keep screen awake while away" persistence, UI, & saver release order
+        {
+            app::App aDef;
+            assert(aDef.st.saverKeepAwake == true);
+            app::parseSettingsText(aDef, "[view]\nkeep_awake=1\n", 1700000000.0);
+            assert(aDef.st.saverKeepAwake == true);                         // missing key defaults to true for seamless upgrades
+            app::parseSettingsText(aDef, "[view]\nsaver_keep_awake=0\n", 1700000000.0);
+            assert(aDef.st.saverKeepAwake == false);
+            const std::string savedOff = app::serializeSettingsText(aDef);
+            assert(savedOff.find("saver_keep_awake=0\n") != std::string::npos);
+            app::App aReload;
+            app::parseSettingsText(aReload, savedOff, 1700000000.0);
+            assert(aReload.st.saverKeepAwake == false);
+            aReload.st.saverKeepAwake = true;
+            const std::string savedOn = app::serializeSettingsText(aReload);
+            assert(savedOn.find("saver_keep_awake=1\n") != std::string::npos);
+            assert(app::isKnownSettingsKey("view", "saver_keep_awake"));
+
+            // Saver mode must call saver::begin BEFORE applyKeepAwake(true) and release ES_CONTINUOUS BEFORE saver::finish().
+            const size_t beginPos = mainSrc.find("saver::begin(hInst, G.hwnd);");
+            const size_t awakeAfterBegin = mainSrc.find("applyKeepAwake(true);", beginPos);
+            assert(beginPos != std::string::npos && awakeAfterBegin != std::string::npos && awakeAfterBegin > beginPos);
+            const size_t quitPos = mainSrc.find("void saverQuit(");
+            const size_t quitRelease = mainSrc.find("SetThreadExecutionState(ES_CONTINUOUS);", quitPos);
+            const size_t quitFinish = mainSrc.find("saver::finish();", quitPos);
+            assert(quitPos != std::string::npos && quitRelease != std::string::npos && quitFinish != std::string::npos && quitRelease < quitFinish);
+            assert(mainSrc.find("hold = G.app.st.saverKeepAwake && activeSaver;") != std::string::npos);
+
+            const std::string settingsSrc = readTextFile(fs::path(L"src/scene_settings.cpp"));
+            assert(settingsSrc.find("Let Windows sleep timers override") != std::string::npos);
+            assert(settingsSrc.find("!a.st.saverKeepAwake") != std::string::npos);
+            assert(!saver::hasIdleTimer());                                 // unit test never called saver::begin()
+        }
+
+        // 12i. Minimal Liquid Glass pager buttons: two side-by-side < / > circular buttons without dot clutter,
+        //      stable glass keys, dual-ring caustic ripple on press (1.24f), and finite idle settle.
+        {
+            app::App aNav{};
+            assert(aNav.glassKeyForHit(app::HIT_PANEL_PREV) == (uint64_t)app::HIT_PANEL_PREV);
+            assert(aNav.glassKeyForHit(app::HIT_PANEL_NEXT) == (uint64_t)app::HIT_PANEL_NEXT);
+            assert(aNav.glassKeyForHit(app::HIT_WGT_PREV) == (uint64_t)app::HIT_WGT_PREV);
+            assert(aNav.glassKeyForHit(app::HIT_WGT_NEXT) == (uint64_t)app::HIT_WGT_NEXT);
+
+            glassfx::Engine ge;
+            ge.beginFrame(0.016f, false);
+            ge.onPress((uint64_t)app::HIT_PANEL_NEXT, 1065.f, 468.f, 1044.f, 446.f, 44.f, 44.f, 1.24f, true);
+            ge.pose((uint64_t)app::HIT_PANEL_NEXT, 1048.f, 450.f, 36.f, 36.f, 18.f, 1.f, true, false);
+            ge.endFrame();
+            ge.onRelease();
+            bool sawDualRing = false;
+            std::vector<glassfx::RippleDraw> rips;
+            for (int f = 0; f < 40; ++f) {
+                ge.beginFrame(0.016f, false);
+                const auto p = ge.pose((uint64_t)app::HIT_PANEL_NEXT, 1048.f, 450.f, 36.f, 36.f, 18.f, 1.f, false, false);
+                if (p.hasRipple) {
+                    ge.collectRipples((uint64_t)app::HIT_PANEL_NEXT, p.x, p.y, p.w, p.h, 1.f, rips);
+                    for (const auto& rd : rips) if (rd.secondaryAlpha > 0.01f) sawDualRing = true;
+                }
+                ge.endFrame();
+            }
+            assert(sawDualRing);
+            for (int f = 0; f < 60; ++f) {
+                ge.beginFrame(0.016f, false);
+                ge.endFrame();
+            }
+            assert(!ge.busy());
+
+            const std::string panelSrc = readTextFile(fs::path(L"src/scene_panel.cpp"));
+            assert(panelSrc.find("HIT_PANEL_PREV") != std::string::npos && panelSrc.find("HIT_PANEL_NEXT") != std::string::npos);
+            assert(panelSrc.find("HIT_WGT_PREV") != std::string::npos && panelSrc.find("HIT_WGT_NEXT") != std::string::npos);
+            assert(panelSrc.find("drawGlassEffects(c, gkey, gp, false, false);") != std::string::npos);
+            assert(panelSrc.find("rp->want = id") == std::string::npos);   // old dot cluster removed
+            const std::string settingsSrc = readTextFile(fs::path(L"src/scene_settings.cpp"));
+            assert(settingsSrc.find("\"Page buttons\"") != std::string::npos);
+            assert(mainSrc.find("isGlassNav ? 1.24f : 1.0f") != std::string::npos);
+        }
+
+        // 12j. Seasonal New Year Real Dot-Matrix theme pack: Dec 1 - Jan 7 cross-year window,
+        //      dedicated tab only (global == false), Kind::DotMatrix layer, zero warnings,
+        //      offscreen WIC render across countdown / Jan 1 celebration / expanded map, and Setup group 3.
+        {
+            const bool comOk = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+            themes::setRoots({fs::path(L"themes")});
+            themes::rescan(nullptr);
+            themes::Pack* ny = themes::find("newyear");
+            assert(ny != nullptr && ny->ok && ny->warnings.empty());
+            assert(ny->yearly && !ny->global);
+            assert(ny->startsStr == "12-01" && ny->expiresStr == "01-08");
+            assert(ny->faces.size() == 1 && ny->faces[0].id == "countdown" && ny->faces[0].name == "New Year");
+            assert(ny->faces[0].scene.fps == 60);
+            assert(ny->faces[0].scene.layers.size() == 1 && ny->faces[0].scene.layers[0].kind == themes::Kind::DotMatrix);
+
+            auto utcSec = [](int y, int m, int d, int hh, int mm, int ss) -> double {
+                return astro::daysFromCivil(y, m, d) * 86400.0 + hh * 3600.0 + mm * 60.0 + ss;
+            };
+            // Seasonal window: LIVE Dec 1 00:00 .. Jan 7 23:59:59 every year; HIDDEN Nov 30, Jul 4, Jan 8 00:00
+            assert(!ny->live(utcSec(2026, 7, 4, 12, 0, 0), 0));
+            assert(!ny->live(utcSec(2026, 11, 30, 23, 59, 59), 0));
+            assert( ny->live(utcSec(2026, 12, 1, 0, 0, 0), 0));
+            assert( ny->live(utcSec(2026, 12, 8, 9, 48, 22), 0));
+            assert( ny->live(utcSec(2026, 12, 31, 23, 59, 59), 0));
+            assert( ny->live(utcSec(2027, 1, 1, 0, 0, 5), 0));
+            assert( ny->live(utcSec(2027, 1, 7, 23, 59, 59), 0));
+            assert(!ny->live(utcSec(2027, 1, 8, 0, 0, 0), 0));
+            // Next year repeats automatically
+            assert( ny->live(utcSec(2027, 12, 1, 0, 0, 0), 0));
+            assert( ny->live(utcSec(2028, 1, 7, 23, 59, 59), 0));
+            assert(!ny->live(utcSec(2028, 1, 8, 0, 0, 0), 0));
+
+            // Offscreen WIC render smoke check across Countdown (UTC), Expanded Map, and Jan 1 Celebration
+            gfx::Gfx gg;
+            assert(gg.init() && gg.createOffscreenTarget(640, 360));
+            app::App aDm{};
+            aDm.st.face = app::FACE_PACK;
+            aDm.st.facePack = "newyear/countdown";
+            aDm.tzOff = 19800;
+            aDm.dt = 0.016;
+            aDm.now = utcSec(2026, 12, 8, 9, 48, 22);
+            aDm.update(gg);
+            aDm.render(gg, 640, 360);
+            assert(aDm.actions.size() >= 2); // top UTC/LOCAL pill + bottom-right Global Map card
+            // Step live ASCII sharks ocean simulation across interactive pointer + canvas splash frames (landscape + portrait)
+            aDm.mouseInside = true; aDm.mouseX = 240.f; aDm.mouseY = 120.f;
+            aDm.canvasClickX = 240.f; aDm.canvasClickY = 120.f; ++aDm.canvasClickSeq;
+            for (int fr = 0; fr < 5; ++fr) {
+                aDm.now += 0.016;
+                aDm.render(gg, 640, 360);
+            }
+            assert(gg.createOffscreenTarget(360, 640));
+            aDm.now += 0.016;
+            aDm.render(gg, 360, 640);
+            assert(gg.createOffscreenTarget(640, 360));
+            aDm.mouseInside = false;
+            aDm.packState["newyear/map"] = {1.0, aDm.now};
+            // Render expanded HD timezone map across all 11 country landmark dot-matrix artworks (0..10) in both UTC (selected country) & LOCAL (system) modes
+            for (int ci = 0; ci < 11; ++ci) {
+                aDm.packState["newyear/country"] = {(double)ci, aDm.now};
+                aDm.packState["newyear/local"] = {(ci & 1) ? 1.0 : 0.0, aDm.now};
+                aDm.render(gg, 640, 360);
+                assert(aDm.actions.size() >= 14); // collapse + tz pill + 11 country pins + prev/next/auto/next-card
+            }
+            // Also verify 2-row responsive square/portrait expanded map layout (860x1040)
+            assert(gg.createOffscreenTarget(860, 1040));
+            aDm.packState["newyear/country"] = {6.0, aDm.now}; // Dubai
+            aDm.packState["newyear/local"] = {0.0, aDm.now};   // UTC -> selected country time
+            aDm.render(gg, 860, 1040);
+            assert(aDm.actions.size() >= 14);
+            assert(gg.createOffscreenTarget(640, 360));
+            // Escape collapses Expanded Global Map cleanly via packKey(VK_ESCAPE)
+            assert(aDm.packKey(0x1B));
+            assert(aDm.packState["newyear/map"].first < 0.5);
+            aDm.now = utcSec(2027, 1, 1, 0, 0, 5);
+            aDm.render(gg, 640, 360);
+
+            // 12m. Built-in year-round ASCII tab (FACE_ASCII), Settings > ASCII (tab 11), live weather & 10 preview modes,
+            //      narrow/portrait resize safety, and [ascii] settings.ini round-trip.
+            {
+                app::App aAsc{};
+                aAsc.st.face = app::FACE_ASCII;
+                aAsc.st.asciiAnim = 4; // Sonnet transition
+                aAsc.st.asciiFont = 3; // Vector SDF
+                aAsc.st.asciiMood = 2;
+                aAsc.st.asciiHover = true;
+                aAsc.st.asciiSharks = true;
+                aAsc.st.asciiDebloat = true;
+                aAsc.st.asciiWorldFace = 1; // Analog pixel dial
+                aAsc.st.asciiWorldCity = 4;
+                aAsc.st.asciiWxPreview = 0;
+                aAsc.st.h24 = true;
+                aAsc.st.useF = false;
+                aAsc.setNow(utcSec(2026, 12, 14, 10, 30, 0), 19800, 0.016);
+                // INI round-trip for [ascii] section + FACE_ASCII
+                const std::string iniText = app::serializeSettingsText(aAsc);
+                assert(iniText.find("[ascii]") != std::string::npos);
+                assert(iniText.find("debloat=1") != std::string::npos);
+                assert(iniText.find("world_face=1") != std::string::npos);
+                app::App aRt{};
+                assert(!aRt.st.asciiDebloat); // off by default
+                app::parseSettingsText(aRt, iniText, aAsc.now);
+                assert(aRt.unknownIni.empty());
+                assert(aRt.st.face == app::FACE_ASCII);
+                assert(aRt.st.asciiAnim == 4 && aRt.st.asciiFont == 3 && aRt.st.asciiMood == 2);
+                assert(aRt.st.asciiHover && aRt.st.asciiSharks && aRt.st.asciiDebloat && aRt.st.asciiWorldFace == 1 && aRt.st.asciiWorldCity == 4 && aRt.st.asciiWxPreview == 0);
+                // Reset debloat off for bottom-tile tests below
+                aAsc.st.asciiDebloat = false;
+                aAsc.st.asciiWorldFace = 0;
+
+                // Live weather + AQI integration (all 16 WMO/preview conditions) across wide, narrow, and portrait
+                aAsc.wx.valid = true;
+                aAsc.wx.source = "Open-Meteo";
+                aAsc.wx.hasAir = true;
+                aAsc.wx.aqi = 28.0;
+                aAsc.wx.aqiScale = weather::AqiScale::Us;
+                aAsc.wx.airObsTime = aAsc.now - 120.0;
+                aAsc.wx.cur.code = 73; // snowfall
+                aAsc.wx.cur.temp = -3.0;
+                aAsc.wx.cur.feels = -7.0;
+                aAsc.wx.cur.wind = 18.0;
+                aAsc.wx.cur.hasWind = true;
+                aAsc.wx.cur.humidity = 84;
+                aAsc.wx.cur.isDay = true;
+                aAsc.update(gg);
+                assert(gg.createOffscreenTarget(640, 360));
+                aAsc.mouseInside = true; aAsc.mouseX = 320.f; aAsc.mouseY = 180.f;
+                aAsc.mouseTrail.push_back({300.f, 180.f});
+                aAsc.mouseTrail.push_back({320.f, 180.f});
+                aAsc.render(gg, 640, 360);
+                // Strictly 4 actions in LIVE mode: 12H, 24H, World Clock <, World Clock > (ZERO weather cycling arrows!)
+                assert(aAsc.actions.size() == 4);
+                // Exercise all 11 landmark countries at tzOff=+05:30 (index 5 Sri Lanka hides duplicate clock; all others show compact pixel clock)
+                for (int ci = 0; ci < 11; ++ci) {
+                    aAsc.st.asciiWorldCity = ci;
+                    aAsc.now += 0.032;
+                    aAsc.render(gg, 640, 360);
+                    assert(aAsc.actions.size() == 4);
+                }
+                // Exercise UK local timezone (tzOff=0) where index 9 UK hides duplicate clock and index 5 Sri Lanka shows pixel clock
+                aAsc.tzOff = 0;
+                aAsc.st.asciiWorldCity = 9;
+                aAsc.render(gg, 640, 360);
+                aAsc.st.asciiWorldCity = 5;
+                aAsc.render(gg, 640, 360);
+                aAsc.tzOff = 19800;
+                aAsc.st.asciiWorldCity = 6; // Dubai
+                for (int pm = 0; pm <= 16; ++pm) {
+                    aAsc.st.asciiWxPreview = pm;
+                    aAsc.now += 0.032;
+                    aAsc.render(gg, 640, 360);
+                }
+                // Narrow stacked layout (repro of user resize screenshot) and portrait (both split & full-artwork modes)
+                assert(gg.createOffscreenTarget(500, 600));
+                aAsc.st.asciiWxPreview = 0; // Live snowfall (code 73)
+                aAsc.st.asciiWorldCity = 6; // Dubai artwork + pixel clock
+                aAsc.now += 0.032;
+                aAsc.render(gg, 500, 600);
+                aAsc.st.asciiWorldCity = 5; // Sri Lanka full-frame artwork (same tz)
+                aAsc.now += 0.032;
+                aAsc.render(gg, 500, 600);
+                assert(gg.createOffscreenTarget(360, 640));
+                aAsc.wx.cur.code = 96; // Thunderstorm with hail -> Hail diorama
+                aAsc.st.asciiWorldCity = 9; // UK artwork + pixel clock
+                aAsc.now += 0.032;
+                aAsc.render(gg, 360, 640);
+                // Exercise both World Clock faces (Digital HH:MM and Analog pixel dial) + Debloat mode
+                for (int wf = 0; wf <= 1; ++wf) {
+                    aAsc.st.asciiWorldFace = wf;
+                    aAsc.now += 0.16;
+                    aAsc.render(gg, 640, 360);
+                    assert(aAsc.actions.size() == 4);
+                }
+                aAsc.st.asciiDebloat = true;
+                aAsc.now += 0.16;
+                aAsc.render(gg, 640, 360);
+                assert(aAsc.actions.size() == 2); // Only 12H and 24H remain when bottom 3 tiles are hidden!
+                aAsc.st.asciiDebloat = false;
+                aAsc.st.asciiWorldFace = 0;
+                // Settings > ASCII (tab 11) render check
+                assert(gg.createOffscreenTarget(640, 360));
+                aAsc.showSettings = true;
+                aAsc.settingsTab = 11;
+                aAsc.render(gg, 640, 360);
+                assert(aAsc.actions.size() >= 33);
+            }
+            // 12k. Multi-storm display on Quiet, Sky, Settings, and Today (2+ active storms show every name, never "+1 MORE")
+            {
+                app::App aSt{};
+                aSt.st.geo = {6.9271, 79.8612, "Colombo", ""};
+                aSt.st.stormWatch = true;
+                aSt.st.stormRadius = 1500;
+                aSt.setNow(utcSec(2026, 12, 8, 10, 24, 0), 19800, 0.016);
+                aSt.stormData.valid = true;
+                aSt.stormData.source = "GDACS";
+                aSt.stormData.fetched = aSt.now;
+                aSt.stormData.list = {
+                    {"Six", "Cyclone", 3.42, 79.86, 130.0, aSt.now, "Orange", 0.0, 0.0},
+                    {"Ditwah", "Tropical storm", 10.3, 84.1, 95.0, aSt.now, "Orange", 0.0, 0.0},
+                    {"Montha", "Tropical storm", 11.4, 73.2, 75.0, aSt.now, "Green", 0.0, 0.0},
+                };
+                aSt.stormsChanged();
+                assert(aSt.stormNear.size() == 3);
+                const auto ql = storms::quietLines(aSt.stormNear);
+                assert(ql.size() == 3);
+                assert(ql[0].find("Cyclone Six") != std::string::npos);
+                assert(ql[1].find("Tropical storm Ditwah") != std::string::npos);
+                assert(ql[2].find("Tropical storm Montha") != std::string::npos);
+                assert(storms::headerLine(aSt.stormNear, true).find("Ditwah") != std::string::npos);
+                assert(storms::settingsNote(aSt.stormNear, "GDACS").find("Montha") != std::string::npos);
+
+                // Smoke-render Quiet (landscape + portrait), Sky, and Settings with 2 & 3 active storms
+                aSt.update(gg);
+                aSt.st.face = app::FACE_QUIET;
+                aSt.render(gg, 640, 360);
+                aSt.st.face = app::FACE_SKY;
+                aSt.render(gg, 640, 360);
+                aSt.stormNear.resize(2);
+                aSt.st.face = app::FACE_QUIET;
+                aSt.render(gg, 640, 360);
+                assert(gg.createOffscreenTarget(360, 640));
+                aSt.render(gg, 360, 640);
+            }
+            // 12l. Switchable Focus tab (Studio vs Incense Focus): settings persistence, custom duration parser & render checks
+            {
+                int sec = 0;
+                assert(app::incenseParseCustomDuration(L"0:45", sec) && sec == 45);
+                assert(app::incenseParseCustomDuration(L"12:30", sec) && sec == 750);
+                assert(app::incenseParseCustomDuration(L"40", sec) && sec == 2400);
+                assert(app::incenseParseCustomDuration(L"1:15:00", sec) && sec == 4500);
+                assert(app::incenseParseCustomDuration(L"0:05", sec) && sec == 5);
+                assert(app::incenseParseCustomDuration(L"12:00:00", sec) && sec == 43200);
+                assert(!app::incenseParseCustomDuration(L"", sec));
+                assert(!app::incenseParseCustomDuration(L"0", sec));
+                assert(!app::incenseParseCustomDuration(L"0:04", sec));
+                assert(!app::incenseParseCustomDuration(L"13:00:00", sec));
+                assert(!app::incenseParseCustomDuration(L"5:60", sec));
+                assert(!app::incenseParseCustomDuration(L"abc", sec));
+                assert(!app::incenseParseCustomDuration(L"1:2:3:4", sec));
+
+                app::App aF{};
+                aF.setNow(utcSec(2026, 12, 15, 11, 6, 0), 0, 0.016);
+                assert(aF.st.focusStyle == 0);
+                aF.st.focusStyle = 1;
+                aF.focusSetDuration(900.0);
+                const std::string iniInc = app::serializeSettingsText(aF);
+                assert(iniInc.find("style=incense") != std::string::npos);
+
+                app::App aF2{};
+                aF2.setNow(aF.now, 0, 0.016);
+                app::parseSettingsText(aF2, iniInc, aF.now);
+                assert(aF2.st.focusStyle == 1);
+                assert(aF2.unknownIni.empty());
+                assert(std::fabs(aF2.focus.durationSec - 900.0) < 0.5);
+
+                // Unknown focus style falls back safely to Studio (0)
+                app::App aF3{};
+                app::parseSettingsText(aF3, "[focus]\nstyle=unknown\n", aF.now);
+                assert(aF3.st.focusStyle == 0);
+                assert(aF3.unknownIni.empty());
+
+                // Render Settings > Focus (tab 12) + Incense Focus (Setup, Burning, Extinguished) + Studio Focus
+                assert(gg.createOffscreenTarget(640, 360));
+                aF2.incenseShotMode = true;
+                aF2.showSettings = true;
+                aF2.settingsTab = 12;
+                aF2.update(gg);
+                aF2.render(gg, 640, 360);
+                assert(aF2.actions.size() >= 18); // sidebar + done + 2 style cards + Open Focus Tab
+                aF2.showSettings = false;
+                aF2.st.face = app::FACE_FOCUS;
+                aF2.render(gg, 640, 360); // Setup
+                aF2.focusStartPause();
+                aF2.setNow(aF2.now + 180.0, 0, 0.016);
+                aF2.render(gg, 640, 360); // Burning
+                aF2.incensePeek = true;
+                aF2.render(gg, 640, 360); // Peek
+                aF2.incensePeek = false;
+                aF2.focus.running = false;
+                aF2.focus.finished = true;
+                aF2.render(gg, 640, 360); // Extinguished
+                aF2.st.focusStyle = 0;
+                aF2.focusReset();
+                aF2.render(gg, 640, 360); // Studio Focus unchanged
+            }
+            // 12m. World Tab (1:50m cartography, J2 propagator, parsers, INI round-trip, Settings > WORLD & offscreen render)
+            {
+                // Live JSON parser verification (CelesTrak GP, Crew, NOAA OVATION, Global USGS)
+                world::OrbitElem parsedIss{};
+                const std::string celJson = "[{\"OBJECT_NAME\":\"ISS (ZARYA)\",\"EPOCH\":\"2026-12-20T05:30:00.000\",\"MEAN_MOTION\":15.4992,\"ECCENTRICITY\":0.00069,\"INCLINATION\":51.6318,\"RA_OF_ASC_NODE\":101.57,\"ARG_OF_PERICENTER\":146.31,\"MEAN_ANOMALY\":213.83,\"MEAN_MOTION_DOT\":0.000034}]";
+                assert(world::parseCelestrakJson(celJson, parsedIss));
+                assert(parsedIss.live && std::fabs(parsedIss.incDeg - 51.6318) < 0.01);
+
+                const double tDec20 = astro::daysFromCivil(2026, 12, 20) * 86400.0 + 5.0 * 3600.0 + 36.0 * 60.0 + 14.0;
+                const world::SatPos issPos = world::propagateOrbit(parsedIss, tDec20);
+                assert(issPos.valid && issPos.latDeg >= -53.0 && issPos.latDeg <= 53.0 && issPos.lonDeg >= -180.0 && issPos.lonDeg <= 180.0);
+                assert(issPos.altKm >= 340.0 && issPos.altKm <= 470.0);
+                const world::PassInfo nextPass = world::nextSatellitePass(parsedIss, tDec20, 51.5, 0.0);
+                assert(nextPass.found && nextPass.startUnix >= tDec20);
+
+                int crewN = 0, issExp = 0;
+                assert(world::parseCrewJson("{\"number\":10,\"iss_expedition\":75}", crewN, issExp));
+                assert(crewN == 10 && issExp == 75);
+
+                std::string ovJson = "{\"coordinates\":[";
+                for (int i = 0; i < 64; ++i) {
+                    if (i > 0) ovJson += ",";
+                    ovJson += "[" + std::to_string((i * 5) % 360) + "," + std::to_string(66 + (i % 6)) + "," + std::to_string(30 + (i % 50)) + "]";
+                }
+                ovJson += "]}";
+                std::vector<uint8_t> ovGrid;
+                assert(world::parseOvationJson(ovJson, ovGrid));
+                assert(ovGrid.size() == (size_t)(world::LiveData::kOvW * world::LiveData::kOvH));
+
+                std::vector<world::GlobalQuake> gQuakes;
+                const std::string qJson = "{\"features\":[{\"id\":\"us1\",\"properties\":{\"mag\":4.6,\"place\":\"Sumatra, Indonesia\",\"time\":1797740000000},\"geometry\":{\"coordinates\":[97.5,2.4,35.0]}}]}";
+                assert(world::parseGlobalQuakesJson(qJson, gQuakes));
+                assert(gQuakes.size() == 1 && std::fabs(gQuakes[0].mag - 4.6) < 0.01);
+
+                // Offline astronomy & curated catalogs
+                double sLat = 0, sLon = 0, mLat = 0, mLon = 0;
+                world::subsolarPoint(tDec20, sLat, sLon);
+                world::sublunarPoint(tDec20, mLat, mLon);
+                assert(sLat < -20.0 && sLat > -25.0); // December solstice southern declination
+                assert(!world::sunriseRegionLabel(sLat, sLon).empty());
+                assert(!world::solsticeNote(tDec20, 0, 51.5).empty());
+                const auto moonInfo = astro::moonInfo(tDec20, astro::Geo{});
+                assert(!world::tideStrengthNote(moonInfo).empty());
+                const auto hPin = world::onThisDayPin(tDec20, 0);
+                assert(hPin.title && *hPin.title);
+                size_t dn = 0, cn = 0, mn = 0;
+                assert(world::dawnCatalog(dn) && dn >= 25);
+                assert(world::cityLightsCatalog(cn) && cn >= 100);
+                assert(world::migrationCatalog(mn) && mn >= 6);
+
+                // [world] INI round-trip + unified storms/earthquakes switch lockstep (zero unknownIni, quakes off by default)
+                app::App aW{};
+                assert(!aW.st.quakeWatch && !aW.st.worldQuakes);
+                assert(aW.st.stormWatch && aW.st.worldStorms);
+                aW.setNow(tDec20, 0, 0.016);
+                aW.st.face = app::FACE_WORLD;
+                aW.st.stormWatch = false;
+                aW.st.quakeWatch = true;
+                aW.st.worldSatNoaa20 = true;
+                aW.st.worldSatTerra = true;
+                aW.st.worldIssChime = true;
+                aW.st.worldMigrations = true;
+                aW.st.worldBreathing = true;
+                aW.st.worldEarthImg = true;
+                aW.st.worldAurora = false;
+                const std::string iniW = app::serializeSettingsText(aW);
+                assert(iniW.find("[world]") != std::string::npos);
+                assert(iniW.find("sat_noaa20=1") != std::string::npos);
+                assert(iniW.find("breathing=1") != std::string::npos);
+                assert(iniW.find("aurora=0") != std::string::npos);
+                assert(iniW.find("storms=0") != std::string::npos);
+                assert(iniW.find("quakes=1") != std::string::npos);
+
+                app::App aW2{};
+                aW2.setNow(tDec20, 0, 0.016);
+                app::parseSettingsText(aW2, iniW, tDec20);
+                assert(aW2.st.face == app::FACE_WORLD);
+                assert(!aW2.st.stormWatch && !aW2.st.worldStorms);
+                assert(aW2.st.quakeWatch && aW2.st.worldQuakes);
+                assert(aW2.st.worldSatNoaa20 && aW2.st.worldSatTerra && aW2.st.worldIssChime);
+                assert(aW2.st.worldMigrations && aW2.st.worldBreathing && aW2.st.worldEarthImg && !aW2.st.worldAurora);
+                assert(aW2.unknownIni.empty());
+
+                // Legacy mismatched INI ([earthquakes] watch=0 with old [world] quakes=1) stays OFF — zero seismic fetch when alert is off!
+                app::App aOff{};
+                app::parseSettingsText(aOff, "[storms]\nwatch=0\n[earthquakes]\nwatch=0\n[world]\nstorms=1\nquakes=1\n", tDec20);
+                assert(!aOff.st.stormWatch && !aOff.st.worldStorms);
+                assert(!aOff.st.quakeWatch && !aOff.st.worldQuakes);
+                assert(aOff.unknownIni.empty());
+
+                // Offscreen render of Settings > WORLD (tab 13) + FACE_WORLD (all layers active via shared quakeData)
+                assert(gg.createOffscreenTarget(640, 360));
+                aW2.quakeData.valid = true;
+                aW2.quakeData.source = "USGS";
+                aW2.quakeData.fetched = tDec20;
+                aW2.quakeData.list = {{"us_test1", 5.2, "100 km E of Sendai", tDec20 - 300.0, 38.2, 142.3, 35.0, false, "", 0.0, 0.0}};
+                aW2.worldData.ovationGrid = ovGrid;
+                aW2.st.worldAurora = true;
+                aW2.showSettings = true;
+                aW2.settingsTab = 13;
+                aW2.update(gg);
+                aW2.render(gg, 640, 360);
+                assert(aW2.actions.size() >= 35); // 15 tabs + Done + 5 sat chips + 15 toggles + Open World Tab
+                aW2.showSettings = false;
+                aW2.st.face = app::FACE_WORLD;
+                aW2.render(gg, 640, 360);
+                aW2.st.worldBreathing = false;
+                aW2.st.worldMigrations = false;
+                aW2.render(gg, 640, 360);
+                // Exercise all responsive World layouts: 16:10 fullscreen, half-screen windowed, compact 4:3, portrait, and ultrawide wrap
+                assert(gg.createOffscreenTarget(640, 400));
+                aW2.render(gg, 640, 400);
+                assert(gg.createOffscreenTarget(600, 640));
+                aW2.render(gg, 600, 640);
+                assert(gg.createOffscreenTarget(640, 480));
+                aW2.render(gg, 640, 480);
+                assert(gg.createOffscreenTarget(360, 640));
+                aW2.render(gg, 360, 640);
+                assert(gg.createOffscreenTarget(860, 360));
+                aW2.render(gg, 860, 360);
+                assert(gg.createOffscreenTarget(640, 360));
+
+                // Verify embedded MP3 audio asset decodes cleanly in memory via Windows Media Foundation
+                std::vector<uint8_t> mp3Wav;
+                assert(ufoaudio::decodeResourceWav(IDR_AUDIOTEST_SONG, mp3Wav));
+                assert(mp3Wav.size() > 44100u * 4u * 10u); // > 10s of decoded 16-bit stereo PCM
+            }
+            app::dotmatrixRelease(gg);
+            app::asciiRelease(gg);
+            app::incenseRelease(gg);
+            app::incenseShutdown();
+            app::worldRelease(gg);
+            gg.shutdown();
+            if (comOk) CoUninitialize();
+
+            // Setup group 3 (New Year) & group 4 (Christmas) pack install/upgrade/opt-out verification (offline MockReg12 — never touches real HKCU)
+            const fs::path nyRoot = makeTempRoot(L"ny_setup_g3");
+            const fs::path nyDir = nyRoot / L"install";
+            SynthPl12 spNy;
+            spNy.add("Meridian.exe", 0, "FAKE_EXE_NY");
+            spNy.add("themes/newyear/theme.json", 3, "{\"id\":\"newyear\"}");
+            spNy.add("themes/christmas/theme.json", 4, "{\"id\":\"christmas\"}");
+            spNy.finalize();
+            MockReg12 regNy; auto roNy = regNy.ops();
+            inst::Options oNy;
+            oNy.dir = nyDir.wstring(); oNy.startMenu = false; oNy.desktop = false;
+            oNy.gta = false; oNy.halloween = false; oNy.newyear = true; oNy.christmas = true;
+            auto r1 = inst::installEx(spNy.pl, oNy, nop, &roNy);
+            assert(r1.error.empty() && fs::exists(nyDir / L"themes" / L"newyear" / L"theme.json") && fs::exists(nyDir / L"themes" / L"christmas" / L"theme.json"));
+            inst::Existing exNy = inst::detect(&roNy);
+            assert(exNy.found && exNy.newyear && exNy.christmas && !exNy.gta && !exNy.halloween);
+            // Explicit opt-out persists PackNewYear=0 and PackChristmas=0 so subsequent detect() keeps both false
+            oNy.newyear = false; oNy.christmas = false;
+            auto r2 = inst::installEx(spNy.pl, oNy, nop, &roNy);
+            assert(r2.error.empty() && !fs::exists(nyDir / L"themes" / L"newyear" / L"theme.json") && !fs::exists(nyDir / L"themes" / L"christmas" / L"theme.json"));
+            inst::Existing exOptOut = inst::detect(&roNy);
+            assert(exOptOut.found && !exOptOut.newyear && !exOptOut.christmas);
+            // Upgrade from older pre-New-Year/pre-Christmas install (no group 3/4 in manifest and no Pack* keys) defaults both true!
+            regNy.dwords.erase(MockReg12::normKey(L"Software\\Meridian", L"PackNewYear"));
+            regNy.dwords.erase(MockReg12::normKey(L"Software\\Meridian", L"PackChristmas"));
+            inst::Existing exLegacyUp = inst::detect(&roNy);
+            assert(exLegacyUp.found && exLegacyUp.newyear && exLegacyUp.christmas);
+            std::error_code ecNy; fs::remove_all(nyRoot, ecNy);
         }
     }
 }

@@ -59,7 +59,7 @@ struct TextCase { Num when; std::vector<Tpl> texts; };
 struct Choice { std::vector<TextCase> cases; };
 
 // ---------------------------------------------------------------- layers
-enum class Kind { Gradient, Rect, Circle, Image, Glow, Stars, Skyline, Streaks, Text, Shapes, Banner, Confetti, Shade, Line, Button, Map, Traffic };
+enum class Kind { Gradient, Rect, Circle, Image, Glow, Stars, Skyline, Streaks, Text, Shapes, Banner, Confetti, Shade, Line, Button, Map, Traffic, DotMatrix };
 
 // One drawn thing. Not every setting is used by every kind; themes/README.txt lists which kind reads which.
 // Positions and sizes are fractions of the window: x, w, rx, x2 of the width; y, h, ry, y2, r, size, cap, thick of the height.

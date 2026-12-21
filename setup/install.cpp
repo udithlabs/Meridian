@@ -1,12 +1,17 @@
 #include "install.h"
 #include "pathcheck.h"
+#include "../src/weather.h"
+#include "../src/saver.h"
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <knownfolders.h>
 #include <ktmw32.h>
 #include <tlhelp32.h>
 #include <atomic>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <cwchar>
 #include <cstdio>
 #include <set>
@@ -22,8 +27,8 @@ static const wchar_t* DESKTOP_KEY   = L"Control Panel\\Desktop";
 static const wchar_t* BACKUP_KEY    = L"Software\\Meridian\\ScreenSaverBackup";
 static const wchar_t* APP_KEY       = L"Software\\Meridian";
 static const wchar_t* SAVER_KEY     = L"Software\\Meridian\\Saver";      // SleepAfterMinutes lives here; Meridian reads it when it runs as the screen saver
-static const char* APP_VERSION      = "3.0.5.3";
-static const wchar_t* APP_CODENAME  = L"Beacon";
+static const char* APP_VERSION      = "3.0.5.4";
+static const wchar_t* APP_CODENAME  = L"Atlas";
 
 // ------------------------------------------------------------------ small helpers
 static std::string narrow(const std::wstring& w) {
@@ -259,14 +264,30 @@ static bool regSet(const wchar_t* key, const wchar_t* name, const std::wstring& 
     RegCloseKey(k);
     return r == ERROR_SUCCESS;
 }
-static bool regGetDword(const wchar_t* key, const wchar_t* name, DWORD& out, const RegOps* ops = nullptr) {
-    if (ops && ops->getDword) return ops->getDword(key, name, out);
-    HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return false;
+static RegReadStatus regGetDwordStatus(const wchar_t* key, const wchar_t* name, DWORD& out, const RegOps* ops = nullptr) {
+    out = 0;
+    if (ops && ops->getDwordStatus) return ops->getDwordStatus(key, name, out);
+    if (ops && ops->getDword) {
+        SetLastError(ERROR_SUCCESS);
+        if (ops->getDword(key, name, out)) return RegReadStatus::Ok;
+        const DWORD le = GetLastError();
+        if (le != ERROR_SUCCESS && le != ERROR_FILE_NOT_FOUND && le != ERROR_PATH_NOT_FOUND) return RegReadStatus::Error;
+        return RegReadStatus::Missing;
+    }
+    HKEY k = nullptr;
+    const LONG openR = RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_QUERY_VALUE, &k);
+    if (openR == ERROR_FILE_NOT_FOUND || openR == ERROR_PATH_NOT_FOUND) return RegReadStatus::Missing;
+    if (openR != ERROR_SUCCESS) return RegReadStatus::Error;
     DWORD v = 0, sz = 4, type = 0;
-    LONG r = RegQueryValueExW(k, name, nullptr, &type, (LPBYTE)&v, &sz);
+    const LONG r = RegQueryValueExW(k, name, nullptr, &type, (LPBYTE)&v, &sz);
     RegCloseKey(k);
-    if (r != ERROR_SUCCESS || type != REG_DWORD) return false;
-    out = v; return true;
+    if (r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND) return RegReadStatus::Missing;
+    if (r != ERROR_SUCCESS || type != REG_DWORD) return RegReadStatus::Error;
+    out = v;
+    return RegReadStatus::Ok;
+}
+static bool regGetDword(const wchar_t* key, const wchar_t* name, DWORD& out, const RegOps* ops = nullptr) {
+    return regGetDwordStatus(key, name, out, ops) == RegReadStatus::Ok;
 }
 static bool regSetDword(const wchar_t* key, const wchar_t* name, DWORD v, const RegOps* ops = nullptr) {
     if (ops && ops->setDword) return ops->setDword(key, name, v);
@@ -279,7 +300,9 @@ static bool regDelValue(const wchar_t* key, const wchar_t* name, const RegOps* o
     if (ops && ops->delValue) {
         ops->delValue(key, name);
         std::wstring chk;
-        return regGetStatus(key, name, chk, nullptr, ops) == RegReadStatus::Missing;
+        DWORD dchk = 0;
+        return regGetStatus(key, name, chk, nullptr, ops) == RegReadStatus::Missing &&
+               regGetDwordStatus(key, name, dchk, ops) == RegReadStatus::Missing;
     }
     HKEY k;
     LONG openR = RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_SET_VALUE, &k);
@@ -288,6 +311,77 @@ static bool regDelValue(const wchar_t* key, const wchar_t* name, const RegOps* o
     LONG r = RegDeleteValueW(k, name);
     RegCloseKey(k);
     return r == ERROR_SUCCESS || r == ERROR_FILE_NOT_FOUND;
+}
+
+// B01: Atomic idle power action + timeout persistence using single-DWORD `IdlePolicy` (with legacy mirror sync & rollback).
+static bool readSetupIdlePolicy(bool& sleepOut, int& minutesOut, bool& shutOut, const RegOps* ops = nullptr) {
+    sleepOut = false;
+    minutesOut = 60;
+    shutOut = false;
+    DWORD pol = 0;
+    const RegReadStatus pSt = regGetDwordStatus(SAVER_KEY, L"IdlePolicy", pol, ops);
+    if (pSt == RegReadStatus::Error) return false;
+    if (pSt == RegReadStatus::Ok) {
+        int m = 0;
+        saver::IdleAction act = saver::IdleAction::Sleep;
+        if (!saver::decodeIdlePolicy(pol, m, act)) return false;
+        if (m > 0) {
+            sleepOut = true;
+            minutesOut = m;
+            shutOut = (act == saver::IdleAction::Shutdown);
+        }
+        return true;
+    }
+    // Legacy fallback ONLY when IdlePolicy is missing: verify both values; disarm fail-safe on error or corrupt value.
+    DWORD sl = 0, actMode = 0;
+    const RegReadStatus mSt = regGetDwordStatus(SAVER_KEY, L"SleepAfterMinutes", sl, ops);
+    const RegReadStatus aSt = regGetDwordStatus(SAVER_KEY, L"IdleAction", actMode, ops);
+    if (mSt == RegReadStatus::Error || aSt == RegReadStatus::Error) return false;
+    if (mSt == RegReadStatus::Missing || sl == 0) return true;
+    if (aSt == RegReadStatus::Ok && actMode != 0u && actMode != 1u) return false;
+    sleepOut = true;
+    minutesOut = std::max(kSleepMin, std::min(kSleepMax, (int)sl));
+    shutOut = (aSt == RegReadStatus::Ok && actMode == 1u);
+    return true;
+}
+
+static bool writeSetupIdlePolicy(bool enable, int minutes, bool shutdown, const RegOps* ops = nullptr) {
+    DWORD prevPol = 0, prevMin = 0, prevAct = 0;
+    const RegReadStatus pSt = regGetDwordStatus(SAVER_KEY, L"IdlePolicy", prevPol, ops);
+    const RegReadStatus mSt = regGetDwordStatus(SAVER_KEY, L"SleepAfterMinutes", prevMin, ops);
+    const RegReadStatus aSt = regGetDwordStatus(SAVER_KEY, L"IdleAction", prevAct, ops);
+
+    if (!enable) {
+        // Disarm IdlePolicy atomically first so an interrupted or rejected legacy deletion can never leave an early shutdown armed.
+        const bool hadAny = (pSt != RegReadStatus::Missing) || (mSt != RegReadStatus::Missing) || (aSt != RegReadStatus::Missing);
+        if (hadAny && !regSetDword(SAVER_KEY, L"IdlePolicy", saver::encodeIdlePolicy(0, saver::IdleAction::Sleep), ops)) {
+            return false;
+        }
+        const bool dMin = regDelValue(SAVER_KEY, L"SleepAfterMinutes", ops);
+        const bool dAct = regDelValue(SAVER_KEY, L"IdleAction", ops);
+        if (!dMin || !dAct) return false; // IdlePolicy stays disarmed on disk!
+        return regDelValue(SAVER_KEY, L"IdlePolicy", ops);
+    }
+
+    const int clamped = std::max(kSleepMin, std::min(kSleepMax, minutes));
+    const saver::IdleAction act = shutdown ? saver::IdleAction::Shutdown : saver::IdleAction::Sleep;
+    const DWORD nextPol = saver::encodeIdlePolicy(clamped, act);
+    if (!regSetDword(SAVER_KEY, L"IdlePolicy", nextPol, ops)) return false;
+
+    const bool okMin = regSetDword(SAVER_KEY, L"SleepAfterMinutes", (DWORD)clamped, ops);
+    const bool okAct = okMin && regSetDword(SAVER_KEY, L"IdleAction", shutdown ? 1u : 0u, ops);
+    if (okMin && okAct) return true;
+
+    // Roll back to complete prior pair (or safely disarm IdlePolicy if restoration fails).
+    bool polRestored = false;
+    if (pSt == RegReadStatus::Ok) polRestored = regSetDword(SAVER_KEY, L"IdlePolicy", prevPol, ops);
+    else if (pSt == RegReadStatus::Missing) polRestored = regDelValue(SAVER_KEY, L"IdlePolicy", ops);
+    if (!polRestored) (void)regSetDword(SAVER_KEY, L"IdlePolicy", saver::encodeIdlePolicy(0, saver::IdleAction::Sleep), ops);
+    if (mSt == RegReadStatus::Ok) (void)regSetDword(SAVER_KEY, L"SleepAfterMinutes", prevMin, ops);
+    else if (mSt == RegReadStatus::Missing) (void)regDelValue(SAVER_KEY, L"SleepAfterMinutes", ops);
+    if (aSt == RegReadStatus::Ok) (void)regSetDword(SAVER_KEY, L"IdleAction", prevAct, ops);
+    else if (aSt == RegReadStatus::Missing) (void)regDelValue(SAVER_KEY, L"IdleAction", ops);
+    return false;
 }
 static bool regKeyStillHasKnownValues(const wchar_t* key, const RegOps* ops) {
     if (ops && ops->keyExists) return ops->keyExists(key);
@@ -298,9 +392,12 @@ static bool regKeyStillHasKnownValues(const wchar_t* key, const RegOps* ops) {
                regGetStatus(key, L"DisplayName", tmp, nullptr, ops) != RegReadStatus::Missing;
     }
     if (_wcsicmp(key, APP_KEY) == 0) {
+        DWORD dtmp = 0;
         return regGetStatus(key, L"InstallDir", tmp, nullptr, ops) != RegReadStatus::Missing ||
                regGetStatus(key, L"LastInstallOpId", tmp, nullptr, ops) != RegReadStatus::Missing ||
-               regGetStatus(key, L"DisplayCodename", tmp, nullptr, ops) != RegReadStatus::Missing;
+               regGetStatus(key, L"DisplayCodename", tmp, nullptr, ops) != RegReadStatus::Missing ||
+               regGetDwordStatus(key, L"PackNewYear", dtmp, ops) != RegReadStatus::Missing ||
+               regGetDwordStatus(key, L"PackChristmas", dtmp, ops) != RegReadStatus::Missing;
     }
     return false;
 }
@@ -659,6 +756,8 @@ static FileOwnership classifyFileOwnership(const std::wstring& dir, const std::w
 namespace {
 
 static const wchar_t* REGUNDO_FILE = L".meridian-reg-undo";
+static const wchar_t* UNINST_STATE_FILE = L".meridian-uninstall-state";
+static const wchar_t* SAVER_OWNER_FILE = L".meridian-saver-owner";
 
 struct TxEntry {
     std::wstring rel;
@@ -669,7 +768,7 @@ struct TxPostInfo {
     bool hasPrevDir = false;
     std::wstring prevDir;
     bool hasPost = false;
-    bool startMenu = false, desktop = false, runAtLogon = false, saver = false, sleep = false;
+    bool startMenu = false, desktop = false, runAtLogon = false, saver = false, sleep = false, sleepShutdown = false;
     int saverMin = 10, sleepMin = 60;
 };
 
@@ -804,10 +903,11 @@ static bool writeTxRecord(const std::wstring& dir, const TxRecord& rec) {
         body += "PREVDIR " + narrow(rec.post.prevDir) + "\n";
     }
     if (rec.post.hasPost) {
-        char pbuf[96];
-        std::snprintf(pbuf, sizeof pbuf, "POST %d %d %d %d %d %d %d\n",
+        char pbuf[112];
+        std::snprintf(pbuf, sizeof pbuf, "POST %d %d %d %d %d %d %d %d\n",
                       rec.post.startMenu ? 1 : 0, rec.post.desktop ? 1 : 0, rec.post.runAtLogon ? 1 : 0,
-                      rec.post.saver ? 1 : 0, rec.post.saverMin, rec.post.sleep ? 1 : 0, rec.post.sleepMin);
+                      rec.post.saver ? 1 : 0, rec.post.saverMin, rec.post.sleep ? 1 : 0, rec.post.sleepMin,
+                      rec.post.sleepShutdown ? 1 : 0);
         body += pbuf;
     }
     for (const auto& e : rec.entries) {
@@ -848,7 +948,7 @@ static bool hexDecodeBytes(const std::string& s, std::vector<BYTE>& out) {
 static bool writeRegUndoSnapshot(const std::wstring& dir, const RegOps* ops) {
     struct Spec { int keyId; const wchar_t* name; bool isDword; };
     static const Spec kSpecs[] = {
-        {0, L"InstallDir", false}, {0, L"DisplayCodename", false}, {0, L"LastInstallOpId", false},
+        {0, L"InstallDir", false}, {0, L"DisplayCodename", false}, {0, L"PackNewYear", true}, {0, L"PackChristmas", true}, {0, L"LastInstallOpId", false},
         {1, L"DisplayName", false}, {1, L"DisplayVersion", false}, {1, L"Publisher", false},
         {1, L"DisplayIcon", false}, {1, L"InstallLocation", false}, {1, L"UninstallString", false},
         {1, L"QuietUninstallString", false}, {1, L"Comments", false},
@@ -1162,11 +1262,13 @@ static bool readTxRecord(const std::wstring& dir, TxRecord& out) {
             continue;
         }
         if (counted && !seenFile && !out.post.hasPost && line.rfind("POST ", 0) == 0) {
-            int sm = 0, dk = 0, rn = 0, sv = 0, svm = 10, sl = 0, slm = 60;
-            if (std::sscanf(line.c_str() + 5, "%d %d %d %d %d %d %d", &sm, &dk, &rn, &sv, &svm, &sl, &slm) != 7) return false;
+            int sm = 0, dk = 0, rn = 0, sv = 0, svm = 10, sl = 0, slm = 60, ssd = 0;
+            const int n = std::sscanf(line.c_str() + 5, "%d %d %d %d %d %d %d %d", &sm, &dk, &rn, &sv, &svm, &sl, &slm, &ssd);
+            if (n != 7 && n != 8) return false;
             out.post.hasPost = true;
             out.post.startMenu = sm != 0; out.post.desktop = dk != 0; out.post.runAtLogon = rn != 0;
             out.post.saver = sv != 0; out.post.saverMin = svm; out.post.sleep = sl != 0; out.post.sleepMin = slm;
+            out.post.sleepShutdown = (n == 8 && ssd != 0);
             continue;
         }
         if (counted && line == "END " + std::to_string(out.entries.size())) return pos == text.size();
@@ -1393,19 +1495,25 @@ static std::wstring commitStagedFilesImpl(const std::wstring& dirIn, const std::
 }
 
 // Finalizes a transaction AFTER Windows registration has durably committed `rec.opId`.
-// Checks COMMITTED marker write, backup/stage/regundo cleanup, AND (when `deleteJournalNow`) journal removal.
+// Checks COMMITTED marker write, regundo/backup/stage cleanup, AND (when `deleteJournalNow`) journal removal (B15).
 static std::wstring finalizeDeferredTx(const std::wstring& dir, TxRecord& rec, bool deleteJournalNow = true) {
-    if (!rec.regUndoName.empty()) {
-        (void)deleteFile(dir + L"\\" + rec.regUndoName);
-        rec.regUndoName.clear();
-    }
     rec.state = L"COMMITTED";
     const bool marked = writeTxRecord(dir, rec);
     if (!marked) {
         return L"Meridian was installed and registered in " + dir +
                L", but its transaction journal (.meridian-tx.log) is locked and could not be finalized. Close any program inspecting it and run Update to clear temporary backup files.";
     }
+    if (!rec.regUndoName.empty()) {
+        if (!deleteFile(dir + L"\\" + rec.regUndoName)) {
+            (void)writeTxRecord(dir, rec); // Keep regUndoName durably recorded in COMMITTED journal (B15).
+            return L"Meridian was installed and registered in " + dir +
+                   L", but temporary registration recovery file (" + rec.regUndoName +
+                   L") is locked. Close any program inspecting it and run Update to clear it.";
+        }
+        rec.regUndoName.clear();
+    }
     if (!cleanupOwnedTxFolders(dir, rec, true, true)) {
+        (void)writeTxRecord(dir, rec);
         return L"Meridian was installed and registered in " + dir +
                L", but temporary backup files in " + rec.bakName + L" are locked. Close any program inspecting them and run Update to clear them.";
     }
@@ -1413,7 +1521,7 @@ static std::wstring finalizeDeferredTx(const std::wstring& dir, TxRecord& rec, b
     rec.stageName.clear();
     rec.entries.clear();
     if (!deleteJournalNow) {
-        // Keep PREVDIR/POST durably in the journal while Phase 3 & Phase 4 run (R04).
+        // Keep PREVDIR/POST durably in the journal while Phase 3 & Phase 4 run (R04/B04).
         (void)writeTxRecord(dir, rec);
         return L"";
     }
@@ -1429,7 +1537,10 @@ static std::wstring rollbackDeferredTx(const std::wstring& dir, TxRecord& rec, c
         if (!restoreRegUndoSnapshot(dir, rec.regUndoName, ops)) {
             return leadMsg + L" Previous Windows registration values could not be restored yet; restore registry access and run Setup again to finish recovery.";
         }
-        (void)deleteFile(dir + L"\\" + rec.regUndoName);
+        if (!deleteFile(dir + L"\\" + rec.regUndoName)) {
+            return leadMsg + L" Previous Windows registration values were restored, but temporary recovery file (" + rec.regUndoName +
+                   L") is locked. Close any program inspecting it and run Setup again to finish recovery.";
+        }
         rec.regUndoName.clear();
     }
     std::vector<std::wstring> unresolved;
@@ -1442,18 +1553,78 @@ static std::wstring rollbackDeferredTx(const std::wstring& dir, TxRecord& rec, c
 
 } // namespace
 
+static bool hasSaverOwnerHeader(const std::wstring& path) {
+    const DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return false;
+    std::vector<uint8_t> raw;
+    if (!readWhole(path, raw) || raw.size() < 18) return false;
+    return std::memcmp(raw.data(), "MERIDIAN_SAVER_V1\n", 18) == 0;
+}
+
+// Recognizes a Meridian.scr generated inside a Setup-installed folder by the app's own Settings > Away toggle (via .meridian-saver-owner).
+static bool isAppOwnedSaver(const std::wstring& dir, uint32_t* sizeOut = nullptr, uint32_t* crcOut = nullptr) {
+    if (!safeChildPath(dir, L"Meridian.scr") || !safeChildPath(dir, SAVER_OWNER_FILE)) return false;
+    const std::wstring markPath = dir + L"\\" + SAVER_OWNER_FILE;
+    const DWORD attr = GetFileAttributesW(markPath.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return false;
+    std::vector<uint8_t> raw;
+    if (!readWhole(markPath, raw)) return false;
+    const std::string txt(raw.begin(), raw.end());
+    unsigned long fsz = 0, fcrc = 0;
+    if (std::sscanf(txt.c_str(), "MERIDIAN_SAVER_V1\n%lu %lx", &fsz, &fcrc) != 2) return false;
+    uint32_t scrSz = 0, scrCrc = 0;
+    if (hashRegularFileStatus(dir + L"\\Meridian.scr", scrSz, scrCrc) != HashStatus::Ok) return false;
+    if ((unsigned long)scrSz != fsz || (unsigned long)scrCrc != fcrc) return false;
+    if (sizeOut) *sizeOut = scrSz;
+    if (crcOut) *crcOut = scrCrc;
+    return true;
+}
+
+struct UninstallState {
+    bool valid = false;
+    bool ownedShared = false;
+    bool deleteSettings = false;
+};
+
+static bool readUninstallState(const std::wstring& dir, UninstallState& out) {
+    out = UninstallState{};
+    if (!safeChildPath(dir, UNINST_STATE_FILE)) return false;
+    const std::wstring p = dir + L"\\" + UNINST_STATE_FILE;
+    const DWORD attr = GetFileAttributesW(p.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return false;
+    std::vector<uint8_t> raw;
+    if (!readWhole(p, raw)) return false;
+    const std::string s(raw.begin(), raw.end());
+    int own = -1, del = -1;
+    if (std::sscanf(s.c_str(), "MERIDIAN_UNINSTALL_V1\nOWNED_SHARED %d\nDELETE_SETTINGS %d", &own, &del) != 2) return false;
+    if ((own != 0 && own != 1) || (del != 0 && del != 1)) return false;
+    out.valid = true;
+    out.ownedShared = (own == 1);
+    out.deleteSettings = (del == 1);
+    return true;
+}
+
+static bool writeUninstallState(const std::wstring& dir, bool ownedShared, bool deleteSettings) {
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "MERIDIAN_UNINSTALL_V1\nOWNED_SHARED %d\nDELETE_SETTINGS %d\n",
+                  ownedShared ? 1 : 0, deleteSettings ? 1 : 0);
+    return writeAtomicControlFile(dir, UNINST_STATE_FILE, std::string(buf));
+}
+
 void cleanupOwnedTxAt(const std::wstring& dirIn) {
     const std::wstring dir = trimSlash(dirIn);
     if (dir.empty() || !dirExists(dir)) return;
     if (!safeChildPath(dir, TX_LOG_NAME)) return;
     TxRecord rec;
     if (readTxRecord(dir, rec)) {
-        if (!rec.regUndoName.empty()) deleteFile(dir + L"\\" + rec.regUndoName);
-        if (cleanupOwnedTxFolders(dir, rec, true, true)) {
+        bool undoOk = true;
+        if (!rec.regUndoName.empty()) undoOk = deleteFile(dir + L"\\" + rec.regUndoName);
+        if (undoOk && cleanupOwnedTxFolders(dir, rec, true, true)) {
             deleteFile(dir + L"\\" + TX_LOG_NAME);
         }
     }
     if (safeChildPath(dir, REGUNDO_FILE)) deleteFile(dir + L"\\" + REGUNDO_FILE);
+    if (safeChildPath(dir, UNINST_STATE_FILE)) deleteFile(dir + L"\\" + UNINST_STATE_FILE);
     if (safeChildPath(dir, L".meridian-tx.log.tmp")) {
         const std::wstring legTmp = dir + L"\\.meridian-tx.log.tmp";
         const DWORD attr = GetFileAttributesW(legTmp.c_str());
@@ -1464,8 +1635,18 @@ void cleanupOwnedTxAt(const std::wstring& dirIn) {
     }
 }
 
+static bool prevMoveStillNeedsCleanup(const std::wstring& prevDir, const RegOps* ops) {
+    if (prevDir.empty()) return false;
+    if (dirExists(prevDir)) return true;
+    std::wstring curRun, curScr;
+    regGet(RUN_KEY, L"Meridian", curRun, nullptr, ops);
+    regGet(DESKTOP_KEY, L"SCRNSAVE.EXE", curScr, nullptr, ops);
+    return sameFilePath(unquotePath(curRun), prevDir + L"\\Meridian.exe") ||
+           sameFilePath(curScr, prevDir + L"\\Meridian.scr");
+}
+
 static std::wstring recoverPendingTransactionImpl(const std::wstring& dirIn, const RegOps* ops, bool deferSelfUninstall,
-                                                  TxPostInfo* postOut = nullptr) {
+                                                  TxPostInfo* postOut = nullptr, bool keepPendingPostJournal = false) {
     if (postOut) *postOut = TxPostInfo{};
     const std::wstring dir = trimSlash(dirIn);
     if (dir.empty() || !dirExists(dir)) return L"";
@@ -1506,17 +1687,29 @@ static std::wstring recoverPendingTransactionImpl(const std::wstring& dirIn, con
         }
     }
     if (rec.state == L"COMMITTED" || committedInReg) {
+        // B15: Check deletion result on regUndoName; if locked, preserve it in COMMITTED journal and return retriable error!
         if (!rec.regUndoName.empty()) {
-            (void)deleteFile(dir + L"\\" + rec.regUndoName);
+            if (!deleteFile(dir + L"\\" + rec.regUndoName)) {
+                rec.state = L"COMMITTED";
+                (void)writeTxRecord(dir, rec);
+                return L"Cannot remove temporary registration recovery file (" + rec.regUndoName + L") in " + dir +
+                       L". Close any program inspecting it and retry.";
+            }
             rec.regUndoName.clear();
         }
-        if (!cleanupOwnedTxFolders(dir, rec, true, true))
+        if (!cleanupOwnedTxFolders(dir, rec, true, true)) {
+            rec.state = L"COMMITTED";
+            (void)writeTxRecord(dir, rec);
             return L"Cannot remove completed temporary backup files in " + dir + L". Close any program inspecting them and retry.";
+        }
         if (postOut && (rec.post.hasPrevDir || rec.post.hasPost)) {
             *postOut = rec.post;
         }
-        // R04: If standalone recovery runs without installEx and a pending move folder still exists, preserve PREVDIR/POST in COMMITTED journal!
-        if (!postOut && rec.post.hasPrevDir && !rec.post.prevDir.empty() && dirExists(rec.post.prevDir)) {
+        // B04 + R04: Keep PREVDIR/POST durably in the COMMITTED journal when:
+        //  (a) installEx is running preflight checks (keepPendingPostJournal == true) so a manifest/path failure never drops PREVDIR/POST, OR
+        //  (b) standalone recovery runs while the old moved folder or its integrations still need finishing!
+        const bool prevPending = rec.post.hasPrevDir && prevMoveStillNeedsCleanup(rec.post.prevDir, ops);
+        if ((keepPendingPostJournal && (rec.post.hasPrevDir || rec.post.hasPost)) || (!keepPendingPostJournal && prevPending)) {
             rec.state = L"COMMITTED";
             rec.bakName.clear();
             rec.stageName.clear();
@@ -1789,6 +1982,11 @@ static bool setScreenSaver(const std::wstring& dir, int minutes, const RegOps* o
         if (savingPrior && restored) regDelTree(BACKUP_KEY, ops);
         return false;
     }
+    if (!ops || !ops->skipShell) {
+        const UINT sec = (UINT)(std::max(kAwayMin, std::min(kAwayMax, minutes)) * 60);
+        SystemParametersInfoW(SPI_SETSCREENSAVEACTIVE, TRUE, nullptr, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+        SystemParametersInfoW(SPI_SETSCREENSAVETIMEOUT, sec, nullptr, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+    }
     refreshScreenSaver(ops);
     return true;
 }
@@ -1812,6 +2010,14 @@ static bool restoreScreenSaver(const std::wstring& dir, const RegOps* ops = null
         ok &= regSet(DESKTOP_KEY, L"ScreenSaveActive", L"0", REG_SZ, ops);
     }
     if (ok) {
+        if (!ops || !ops->skipShell) {
+            const BOOL restoreAct = (saved == L"1" && !scr.empty() && act != L"0") ? TRUE : FALSE;
+            SystemParametersInfoW(SPI_SETSCREENSAVEACTIVE, (UINT)restoreAct, nullptr, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+            if (saved == L"1" && !wait.empty()) {
+                const int wSec = _wtoi(wait.c_str());
+                if (wSec > 0) SystemParametersInfoW(SPI_SETSCREENSAVETIMEOUT, (UINT)wSec, nullptr, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+            }
+        }
         refreshScreenSaver(ops);
         regDelTree(BACKUP_KEY, ops);
     }
@@ -1839,23 +2045,67 @@ Existing detect(const RegOps* ops) {
         regGet(DESKTOP_KEY, L"ScreenSaveTimeOut", wait, nullptr, ops);
         int m = _wtoi(wait.c_str()) / 60;
         x.saverMinutes = std::max(kAwayMin, std::min(kAwayMax, m ? m : 10));
-        DWORD sl = 0;
-        if (regGetDword(SAVER_KEY, L"SleepAfterMinutes", sl, ops) && sl > 0) { x.sleep = true; x.sleepMinutes = std::max(kSleepMin, std::min(kSleepMax, (int)sl)); }
+        bool slOn = false, slShut = false;
+        int slMin = 60;
+        if (readSetupIdlePolicy(slOn, slMin, slShut, ops) && slOn) {
+            x.sleep = true;
+            x.sleepMinutes = slMin;
+            x.sleepShutdown = slShut;
+        }
     }
     if (!ops || !ops->skipShell) {
         std::wstring sm = linkPath(false), dk = linkPath(true);
         x.startMenu = !sm.empty() && fileExists(sm);
         x.desktop = !dk.empty() && fileExists(dk);
     }
+    // B05: If an interrupted move/update already committed files + registration before Phase 3 integrations ran,
+    // resume the recorded POST choices (runAtLogon, saver, sleep, sleepShutdown, shortcuts) as Setup's defaults!
+    if (pendingTx) {
+        TxRecord txRec;
+        if (readTxRecord(dir, txRec) && txRec.post.hasPost) {
+            std::wstring regOp;
+            const bool regMatches = !txRec.opId.empty() &&
+                                    regGetStatus(APP_KEY, L"LastInstallOpId", regOp, nullptr, ops) == RegReadStatus::Ok &&
+                                    regOp == txRec.opId;
+            if (txRec.state == L"COMMITTED" || (txRec.state == L"COMMITTING" && regMatches)) {
+                x.startMenu = txRec.post.startMenu;
+                x.desktop = txRec.post.desktop;
+                x.runAtLogon = txRec.post.runAtLogon;
+                x.saver = txRec.post.saver;
+                x.saverMinutes = std::max(kAwayMin, std::min(kAwayMax, txRec.post.saverMin));
+                x.sleep = txRec.post.sleep;
+                x.sleepMinutes = std::max(kSleepMin, std::min(kSleepMax, txRec.post.sleepMin));
+                x.sleepShutdown = txRec.post.sleepShutdown;
+            }
+        }
+    }
     std::vector<ManifestEntry> manifest;
     if (readInstallManifest(dir, manifest) == ManifestStatus::Ok) {
         for (const auto& m : manifest) {
             if (m.group == 1) x.gta = true;
             if (m.group == 2) x.halloween = true;
+            if (m.group == 3) x.newyear = true;
+            if (m.group == 4) x.christmas = true;
         }
     } else {
         x.gta = dirExists(dir + L"\\themes\\gta6");
         x.halloween = dirExists(dir + L"\\themes\\halloween");
+        x.newyear = dirExists(dir + L"\\themes\\newyear");
+        x.christmas = dirExists(dir + L"\\themes\\christmas");
+    }
+    // Upgrades from versions released before New Year existed have neither group 3 nor a recorded PackNewYear choice:
+    // default newyear = true on upgrade unless the user explicitly opted out (PackNewYear == 0).
+    if (!x.newyear) {
+        DWORD nyPref = 1;
+        const RegReadStatus nySt = regGetDwordStatus(APP_KEY, L"PackNewYear", nyPref, ops);
+        if (nySt == RegReadStatus::Missing || (nySt == RegReadStatus::Ok && nyPref != 0)) x.newyear = true;
+    }
+    // Upgrades from versions released before Christmas was bundled have neither group 4 nor a recorded PackChristmas choice:
+    // default christmas = true on upgrade unless the user explicitly opted out (PackChristmas == 0).
+    if (!x.christmas) {
+        DWORD xmPref = 1;
+        const RegReadStatus xmSt = regGetDwordStatus(APP_KEY, L"PackChristmas", xmPref, ops);
+        if (xmSt == RegReadStatus::Missing || (xmSt == RegReadStatus::Ok && xmPref != 0)) x.christmas = true;
     }
     return x;
 }
@@ -1891,7 +2141,7 @@ UninstLaunchAction resolveUninstallerLaunch(const std::wstring& selfExePath, boo
 // ------------------------------------------------------------------ install helpers
 struct CoGuard { bool on; CoGuard() { on = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)); } ~CoGuard() { if (on) CoUninitialize(); } };
 
-static bool included(const PayloadEntry& e, const Options& o) { return e.group == 0 || (e.group == 1 && o.gta) || (e.group == 2 && o.halloween); }
+static bool included(const PayloadEntry& e, const Options& o) { return e.group == 0 || (e.group == 1 && o.gta) || (e.group == 2 && o.halloween) || (e.group == 3 && o.newyear) || (e.group == 4 && o.christmas); }
 
 static const PayloadEntry* findPayloadEntry(const Payload& pl, const std::wstring& rel) {
     for (const auto& e : pl.e) {
@@ -1962,9 +2212,11 @@ static std::wstring retireOldInstall(const Payload& pl, const std::wstring& oldD
         return L"Could not read the install manifest (.meridian-manifest) in " + oldDir + L". Close any program using it and try again.";
     }
     const bool hasManifest = (ms == ManifestStatus::Ok);
-    if (hasManifest && manifestVer == 1 && !findManifestEntry(manifest, L"Meridian.scr")) {
+    if (hasManifest && !findManifestEntry(manifest, L"Meridian.scr")) {
         uint32_t sSz = 0, sCrc = 0;
-        if (isV1OwnedSaver(oldDir, ops, &sSz, &sCrc)) manifest.push_back({0, sSz, sCrc, L"Meridian.scr"});
+        if ((manifestVer == 1 && isV1OwnedSaver(oldDir, ops, &sSz, &sCrc)) || isAppOwnedSaver(oldDir, &sSz, &sCrc)) {
+            manifest.push_back({0, sSz, sCrc, L"Meridian.scr"});
+        }
     }
 
     struct Target { std::wstring rel; int group; const PayloadEntry* pe; };
@@ -2070,6 +2322,9 @@ static std::wstring retireOldInstall(const Payload& pl, const std::wstring& oldD
                 } else if (hasAnyReceiptArtifact(oldDir) && !deleteFile(oldDir + L"\\" + OWNER_FILE)) {
                     leftBehindOut.push_back(OWNER_FILE);
                 } else {
+                    if (safeChildPath(oldDir, SAVER_OWNER_FILE) && hasSaverOwnerHeader(oldDir + L"\\" + SAVER_OWNER_FILE)) {
+                        (void)deleteFile(oldDir + L"\\" + SAVER_OWNER_FILE);
+                    }
                     cleanupOwnedTxAt(oldDir);
                 }
             }
@@ -2196,7 +2451,7 @@ private:
 };
 
 static bool writeRegistrationEntries(const std::wstring& dir, DWORD estSizeKb, const std::wstring& opId, const RegOps* ops,
-                                     TxRecord* activeTx = nullptr) {
+                                     TxRecord* activeTx = nullptr, int packNewYear = -1, int packChristmas = -1) {
     const std::wstring exe = dir + L"\\Meridian.exe";
     const bool useHook = ops && (ops->setStr || ops->setDword);
     auto prepareDurableUndo = [&]() -> bool {
@@ -2225,6 +2480,8 @@ static bool writeRegistrationEntries(const std::wstring& dir, DWORD estSizeKb, c
     // H2: Always write `LastInstallOpId` VERY LAST (after ALL UNINSTALL_KEY + APP_KEY values) so partial failure never stamps commit!
     return setS(APP_KEY, L"InstallDir", dir) &&
            setS(APP_KEY, L"DisplayCodename", APP_CODENAME) &&
+           (packNewYear < 0 || setD(APP_KEY, L"PackNewYear", (DWORD)(packNewYear ? 1 : 0))) &&
+           (packChristmas < 0 || setD(APP_KEY, L"PackChristmas", (DWORD)(packChristmas ? 1 : 0))) &&
            setS(UNINSTALL_KEY, L"DisplayName", L"Meridian") &&
            setS(UNINSTALL_KEY, L"DisplayVersion", widen(APP_VERSION)) &&
            setS(UNINSTALL_KEY, L"Publisher", L"Meridian") &&
@@ -2321,29 +2578,21 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
     if (!makeDirs(dir)) { res.error = L"I could not create " + dir + L". Choose a folder inside your own user folder, or run setup as administrator."; return res; }
     const DirectoryMatch match = prev.found ? compareDirectories(dir, prev.dir) : DirectoryMatch::different;
     if (match == DirectoryMatch::unknown) { res.error = L"Cannot verify the identity of the old and new install folders. Check access and retry."; return res; }
-    for (const wchar_t* ctrl : {OWNER_FILE, MANIFEST_FILE, TX_LOG_NAME, REGUNDO_FILE, L".meridian-tx.log.tmp", L".meridian-manifest.tmp"}) {
+    for (const wchar_t* ctrl : {OWNER_FILE, MANIFEST_FILE, TX_LOG_NAME, REGUNDO_FILE, UNINST_STATE_FILE, SAVER_OWNER_FILE, L".meridian-tx.log.tmp", L".meridian-manifest.tmp"}) {
         if (!safeChildPath(dir, ctrl)) { res.error = L"Setup cannot safely access internal control file " + std::wstring(ctrl) + L". Check the selected folder for links or access restrictions."; return res; }
     }
     bool movedDir = prev.found && match == DirectoryMatch::different;
     std::wstring effectivePrevDir = movedDir ? prev.dir : L"";
     TxPostInfo recoveredPost;
+    bool hadDurableRecoveredMove = false;
     {
-        std::wstring recErr = recoverPendingTransactionImpl(dir, ops, false, &recoveredPost);
+        // B04: Keep any COMMITTED journal with PREVDIR/POST durably on disk across preflight checks so a second failure never loses prevDir!
+        std::wstring recErr = recoverPendingTransactionImpl(dir, ops, false, &recoveredPost, /*keepPendingPostJournal=*/true);
         if (!recErr.empty()) { res.error = recErr; return res; }
         // R04: If an interrupted move had already committed registration in `dir`, resume retiring `recoveredPost.prevDir` and clearing its integrations!
         if (!movedDir && recoveredPost.hasPrevDir && !recoveredPost.prevDir.empty() &&
             compareDirectories(dir, recoveredPost.prevDir) == DirectoryMatch::different) {
-            bool prevNeedsFinish = dirExists(recoveredPost.prevDir);
-            if (!prevNeedsFinish) {
-                std::wstring curRun, curScr;
-                regGet(RUN_KEY, L"Meridian", curRun, nullptr, ops);
-                regGet(DESKTOP_KEY, L"SCRNSAVE.EXE", curScr, nullptr, ops);
-                if (sameFilePath(unquotePath(curRun), recoveredPost.prevDir + L"\\Meridian.exe") ||
-                    sameFilePath(curScr, recoveredPost.prevDir + L"\\Meridian.scr")) {
-                    prevNeedsFinish = true;
-                }
-            }
-            if (prevNeedsFinish) {
+            if (prevMoveStillNeedsCleanup(recoveredPost.prevDir, ops)) {
                 if (!closeMeridianInDir(recoveredPost.prevDir, ops)) {
                     res.stillRunning = true;
                     res.error = L"Meridian is still running from the previous folder. Close it and try again.";
@@ -2351,6 +2600,7 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
                 }
                 movedDir = true;
                 effectivePrevDir = recoveredPost.prevDir;
+                hadDurableRecoveredMove = true;
             }
         }
         if (movedDir) {
@@ -2369,21 +2619,23 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
             return res;
         }
         hasPrevManifest = (pms == ManifestStatus::Ok);
-        // R05: Recognize a Meridian.scr generated by 3.0.5/3.0.5.1 (V1 manifest omitted Meridian.scr) BEFORE replacing Meridian.exe!
-        if (hasPrevManifest && prevManifestVer == 1 && !findManifestEntry(prevManifest, L"Meridian.scr")) {
+        // R05 + B02: Recognize a Meridian.scr generated by 3.0.5/3.0.5.1 (V1 manifest) OR by the app's Settings > Away (.meridian-saver-owner)!
+        if (hasPrevManifest && !findManifestEntry(prevManifest, L"Meridian.scr")) {
             uint32_t sSz = 0, sCrc = 0;
-            if (isV1OwnedSaver(dir, ops, &sSz, &sCrc)) prevManifest.push_back({0, sSz, sCrc, L"Meridian.scr"});
+            if ((prevManifestVer == 1 && isV1OwnedSaver(dir, ops, &sSz, &sCrc)) || isAppOwnedSaver(dir, &sSz, &sCrc)) {
+                prevManifest.push_back({0, sSz, sCrc, L"Meridian.scr"});
+            }
         }
     }
-    // R06: Preflight ONLY the actual paths this operation generates using our compact 13-char `.m-s-`/`m-b-` folder names!
+    // R06 + B08: Preflight ONLY the paths this operation actually generates (using compact 13-char `.m-s-`/`.m-b-` names).
+    // Never add a blanket `.meridian-new` budget to unmodified files on repair; sidecars are length-checked per modified file below!
+    constexpr size_t kTxDirOverhead = 1 + 13 + 1; // "\.m-s-xxxxxxxx\"
     {
         size_t maxGenPath = dir.size() + 1 + 36; // control files + temp suffixes
-        constexpr size_t kTxDirOverhead = 1 + 13 + 1; // "\.m-s-xxxxxxxx\"
         for (const auto& entry : pl.e) {
             if (!included(entry, o)) continue;
             const size_t relLen = winPath(entry.path).size();
-            const size_t sidecarExtra = updatingHere ? wcslen(SIDECAR_SUFFIX) : 0;
-            maxGenPath = std::max(maxGenPath, dir.size() + kTxDirOverhead + relLen + sidecarExtra);
+            maxGenPath = std::max(maxGenPath, dir.size() + kTxDirOverhead + relLen);
         }
         for (const auto& m : prevManifest) {
             maxGenPath = std::max(maxGenPath, dir.size() + kTxDirOverhead + m.rel.size());
@@ -2434,7 +2686,7 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
     }
     if (!updatingHere) {
         std::vector<std::wstring> reserved = {OWNER_FILE, MANIFEST_FILE, L".meridian-manifest.tmp",
-            TX_LOG_NAME, REGUNDO_FILE, L".meridian-tx.log.tmp", L"Meridian.scr", L"uninstall.exe",
+            TX_LOG_NAME, REGUNDO_FILE, UNINST_STATE_FILE, SAVER_OWNER_FILE, L".meridian-tx.log.tmp", L"Meridian.scr", L"uninstall.exe",
             L"Meridian.exe.old", L"Meridian.scr.old", L"uninstall.exe.old",
             L"Meridian.exe.new", L"Meridian.scr.new", L"uninstall.exe.new"};
         for (const auto& entry : pl.e) if (included(entry, o)) reserved.push_back(winPath(entry.path));
@@ -2486,7 +2738,8 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
                 const bool sameBytes = diskSz == (uint32_t)buf.size() && diskCrc == newCrc;
                 const std::wstring sidecarRel = rel + SIDECAR_SUFFIX;
                 bool wroteSidecar = false;
-                if (!sameBytes && safeChildPath(dir, sidecarRel)) {
+                const bool sidecarFits = (dir.size() + kTxDirOverhead + sidecarRel.size() <= 255);
+                if (!sameBytes && sidecarFits && safeChildPath(dir, sidecarRel)) {
                     const FileOwnership scOwn = classifyFileOwnership(dir, sidecarRel, (int)e.group, nullptr, prevManifest, hasPrevManifest);
                     if (scOwn == FileOwnership::Missing || scOwn == FileOwnership::Owned) {
                         std::wstring err = writeNewFile(stageDir + L"\\" + sidecarRel, buf.data(), buf.size());
@@ -2573,7 +2826,7 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
         if (hasPrevManifest) {
             for (const auto& m : prevManifest) {
                 if (hasManifestRel(activeManifest, m.rel)) continue;
-                const bool uncheckedPack = (m.group == 1 && !o.gta) || (m.group == 2 && !o.halloween);
+                const bool uncheckedPack = (m.group == 1 && !o.gta) || (m.group == 2 && !o.halloween) || (m.group == 3 && !o.newyear) || (m.group == 4 && !o.christmas);
                 const bool disabledSaver = !o.saver && pathsEqual(m.rel, L"Meridian.scr");
                 const bool obsoleteSidecar = endsWithI(m.rel, SIDECAR_SUFFIX);
                 const bool versionRetired = !findPayloadEntry(pl, m.rel) && !pathsEqual(m.rel, L"Meridian.scr");
@@ -2585,7 +2838,7 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
             // H4: Legacy pre-manifest upgrade — verify ownership on disk BEFORE Phase 2 overwrites Meridian.exe,
             // recording ONLY actually owned/blocked legacy files with their verified on-disk size+CRC into stagedManifest!
             for (const auto& e : pl.e) {
-                if ((e.group == 1 && !o.gta) || (e.group == 2 && !o.halloween)) {
+                if ((e.group == 1 && !o.gta) || (e.group == 2 && !o.halloween) || (e.group == 3 && !o.newyear) || (e.group == 4 && !o.christmas)) {
                     const std::wstring rel = winPath(e.path);
                     uint32_t dSz = 0, dCrc = 0;
                     const FileOwnership own = classifyFileOwnership(dir, rel, (int)e.group, &e, prevManifest, false, false, nullptr, &dSz, &dCrc);
@@ -2642,29 +2895,40 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
     txPost.hasPost = true;
     txPost.startMenu = o.startMenu; txPost.desktop = o.desktop; txPost.runAtLogon = o.runAtLogon;
     txPost.saver = o.saver; txPost.saverMin = o.saverMinutes; txPost.sleep = o.sleep; txPost.sleepMin = o.sleepMinutes;
+    txPost.sleepShutdown = o.sleepShutdown;
+
+    auto restoreDurableRecoveredMove = [&]() {
+        if (!hadDurableRecoveredMove) return;
+        TxRecord keep;
+        keep.state = L"COMMITTED";
+        keep.post = recoveredPost;
+        (void)writeTxRecord(dir, keep);
+    };
 
     TxRecord activeTx;
     {
         std::wstring err = commitStagedFilesImpl(dir, stageDir, relFiles, /*finalizeNow=*/false, opId, ops, &activeTx,
                                                  &txPost, hadAppDirBefore, prevSameDir);
         deleteTree(stageDir);
-        if (!err.empty()) { res.error = err; return res; }
+        if (!err.empty()) { restoreDurableRecoveredMove(); res.error = err; return res; }
     }
     if (ops && ops->afterFilesSwappedHook) ops->afterFilesSwappedHook(dir);
 
     pr(0.77, L"Telling Windows about Meridian");
     const DWORD estSizeKb = (DWORD)((total + (double)extraBytes) / 1024.0) + 1;
-    if (!writeRegistrationEntries(dir, estSizeKb, opId, ops, &activeTx)) {
+    if (!writeRegistrationEntries(dir, estSizeKb, opId, ops, &activeTx, o.newyear ? 1 : 0, o.christmas ? 1 : 0)) {
         const std::wstring lead = movedDir
             ? (L"Could not update Windows registration for the new folder (" + dir + L"). Your previous installation in " + effectivePrevDir + L" was kept untouched.")
             : (L"Windows denied writing the app registration entries for " + dir + L".");
         res.error = rollbackDeferredTx(dir, activeTx, lead, ops);
+        restoreDurableRecoveredMove();
         return res;
     }
     res.installed = true;
+    if (safeChildPath(dir, UNINST_STATE_FILE)) (void)deleteFile(dir + L"\\" + UNINST_STATE_FILE);
     if (ops && ops->afterRegistrationHook) ops->afterRegistrationHook(dir);
 
-    // F01 + R04: Clean backups/regundo now, but keep PREVDIR durably in the COMMITTED journal until Phase 3 & Phase 4 complete!
+    // F01 + R04 + B15: Clean backups/regundo now, but keep PREVDIR durably in the COMMITTED journal until Phase 3 & Phase 4 complete!
     const std::wstring finWarn = finalizeDeferredTx(dir, activeTx, /*deleteJournalNow=*/!movedDir);
     if (!finWarn.empty()) res.actionWarnings.push_back(finWarn);
 
@@ -2678,14 +2942,16 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
             if (setScreenSaver(dir, o.saverMinutes, ops, movedDir ? effectivePrevDir : L"")) {
                 res.saverApplied = true;
                 if (o.sleep) {
-                    if (regSetDword(SAVER_KEY, L"SleepAfterMinutes", (DWORD)std::max(kSleepMin, std::min(kSleepMax, o.sleepMinutes)), ops)) {
+                    if (writeSetupIdlePolicy(true, o.sleepMinutes, o.sleepShutdown, ops)) {
                         res.sleepApplied = true;
                     } else {
-                        res.actionWarnings.push_back(L"Windows rejected saving the sleep timer setting.");
+                        res.actionWarnings.push_back(o.sleepShutdown
+                            ? L"Windows rejected saving the idle shut-down timer setting."
+                            : L"Windows rejected saving the sleep timer setting.");
                     }
                 } else {
-                    if (!regDelValue(SAVER_KEY, L"SleepAfterMinutes", ops)) {
-                        res.actionWarnings.push_back(L"Windows rejected clearing the previous sleep timer setting.");
+                    if (!writeSetupIdlePolicy(false, 0, false, ops)) {
+                        res.actionWarnings.push_back(L"Windows rejected clearing the previous sleep or shut-down timer setting.");
                     }
                 }
             } else {
@@ -2702,8 +2968,8 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
         if (!restoreScreenSaver(dir, ops) || (movedDir && !restoreScreenSaver(effectivePrevDir, ops))) {
             res.actionWarnings.push_back(L"Windows rejected restoring your earlier screen saver setting.");
         }
-        if (!regDelValue(SAVER_KEY, L"SleepAfterMinutes", ops)) {
-            res.actionWarnings.push_back(L"Windows rejected clearing the sleep timer setting.");
+        if (!writeSetupIdlePolicy(false, 0, false, ops)) {
+            res.actionWarnings.push_back(L"Windows rejected clearing the sleep or shut-down timer setting.");
         }
     }
 
@@ -2743,6 +3009,13 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
             if (!regDelValue(RUN_KEY, L"Meridian", ops)) {
                 res.actionWarnings.push_back(L"Could not clear the Start with Windows registration.");
             }
+        }
+    }
+    if (o.prefs.apply) {
+        if (saveSetupPrefs(o.prefs, ops)) {
+            res.prefsApplied = true;
+        } else {
+            res.actionWarnings.push_back(L"Could not save your location and alert preferences to settings.ini.");
         }
     }
 
@@ -2824,10 +3097,12 @@ void finishDeferredUninstall(const std::wstring& dirIn) {
     if (dir.empty()) return;
     std::wstring p = dir + L"\\uninstall.exe";
     for (int t = 0; t < 20 && fileExists(p); ++t) { if (deleteFile(p)) break; Sleep(150); }
-    // R02: Remove empty manifest and owner receipt ONLY AFTER uninstall.exe is gone!
+    // R02 + B06: Remove empty manifest, uninstall receipt, and owner receipt ONLY AFTER uninstall.exe is gone!
     if (!fileExists(p)) {
         if (hasAnyManifestArtifact(dir)) (void)deleteFile(dir + L"\\" + MANIFEST_FILE);
         if (hasAnyReceiptArtifact(dir)) (void)deleteFile(dir + L"\\" + OWNER_FILE);
+        if (safeChildPath(dir, UNINST_STATE_FILE)) (void)deleteFile(dir + L"\\" + UNINST_STATE_FILE);
+        if (safeChildPath(dir, SAVER_OWNER_FILE) && hasSaverOwnerHeader(dir + L"\\" + SAVER_OWNER_FILE)) (void)deleteFile(dir + L"\\" + SAVER_OWNER_FILE);
         cleanupOwnedTxAt(dir);
     }
     RemoveDirectoryW((dir + L"\\themes").c_str());
@@ -2847,14 +3122,55 @@ UninstallResult uninstallEx(const Payload& pl, const std::wstring& dirIn, bool d
     const bool hadPendingTx = hasPendingTransaction(dir);
     const std::wstring recovery = recoverPendingTransactionImpl(dir, ops, deferSelfUninstall);
     if (!recovery.empty()) { ures.error = recovery; return ures; }
-    auto ownsRegistration = [&](const wchar_t* key, const wchar_t* name) {
-        std::wstring registered;
-        return regGet(key, name, registered, nullptr, ops) && !registered.empty() &&
-               compareDirectories(trimSlash(registered), dir) == DirectoryMatch::same;
+
+    // B07: Distinguish missing, different owner, and unreadable/ambiguous registration!
+    // Never skip Installed Apps cleanup or delete uninstall.exe when ownership cannot be established.
+    std::wstring uLoc, uCmd, aDir;
+    const RegReadStatus uLocSt = regGetStatus(UNINSTALL_KEY, L"InstallLocation", uLoc, nullptr, ops);
+    const RegReadStatus uCmdSt = regGetStatus(UNINSTALL_KEY, L"UninstallString", uCmd, nullptr, ops);
+    const RegReadStatus aDirSt = regGetStatus(APP_KEY, L"InstallDir", aDir, nullptr, ops);
+    if (uLocSt == RegReadStatus::Error || uCmdSt == RegReadStatus::Error || aDirSt == RegReadStatus::Error) {
+        ures.regRemoved = false;
+        ures.error = L"Cannot verify Windows registration for " + dir +
+                     L". Keep uninstall.exe in place, restore registry access, and try uninstalling again.";
+        return ures;
+    }
+    auto matchRegDir = [&](RegReadStatus st, const std::wstring& val, bool& sameOut, bool& otherOut) -> bool {
+        sameOut = false; otherOut = false;
+        if (st != RegReadStatus::Ok || val.empty()) return true;
+        const std::wstring trimmed = trimSlash(val);
+        const DirectoryMatch dm = compareDirectories(trimmed, dir);
+        if (dm == DirectoryMatch::same) { sameOut = true; return true; }
+        if (dm == DirectoryMatch::different) { otherOut = true; return true; }
+        // DirectoryMatch::unknown: if the registered folder does not exist on disk it cannot be `dir`;
+        // if it DOES exist and identity could not be verified, fail closed!
+        if (!dirExists(trimmed)) { otherOut = true; return true; }
+        return false;
     };
-    const bool ownsUninst = ownsRegistration(UNINSTALL_KEY, L"InstallLocation");
-    const bool ownsApp = ownsRegistration(APP_KEY, L"InstallDir");
-    const bool ownsShared = ownsUninst && ownsApp;
+    bool ownsUninst = false, uninstOther = false;
+    bool ownsApp = false, appOther = false;
+    if (!matchRegDir(uLocSt, uLoc, ownsUninst, uninstOther) ||
+        !matchRegDir(aDirSt, aDir, ownsApp, appOther)) {
+        ures.regRemoved = false;
+        ures.error = L"Cannot verify which folder Windows has registered for Meridian. Keep uninstall.exe in place, check folder access, and try uninstalling again.";
+        return ures;
+    }
+    if (!ownsUninst && !uninstOther && uCmdSt == RegReadStatus::Ok && !uCmd.empty()) {
+        std::wstring cmdExe = unquotePath(uCmd);
+        const size_t sp = cmdExe.find(L" /");
+        if (sp != std::wstring::npos) cmdExe = unquotePath(cmdExe.substr(0, sp));
+        if (sameFilePath(cmdExe, dir + L"\\uninstall.exe")) ownsUninst = true;
+    }
+
+    // B06: Restore durable shared-settings ownership across retries when Pass 1 already removed UNINSTALL_KEY
+    // before hitting a lock on uninstall.exe — provided no other installation has claimed shared state!
+    UninstallState prevUninstState;
+    (void)readUninstallState(dir, prevUninstState);
+    bool ownsShared = ownsUninst && ownsApp;
+    if (!ownsShared && prevUninstState.valid && prevUninstState.ownedShared &&
+        !uninstOther && !appOther && (ownsApp || aDirSt == RegReadStatus::Missing)) {
+        ownsShared = true;
+    }
     ures.settingsOwned = ownsShared;
     std::vector<ManifestEntry> manifest;
     int manifestVer = 0;
@@ -2864,9 +3180,11 @@ UninstallResult uninstallEx(const Payload& pl, const std::wstring& dirIn, bool d
         return ures;
     }
     const bool hasManifest = (ms == ManifestStatus::Ok);
-    if (hasManifest && manifestVer == 1 && !findManifestEntry(manifest, L"Meridian.scr")) {
+    if (hasManifest && !findManifestEntry(manifest, L"Meridian.scr")) {
         uint32_t sSz = 0, sCrc = 0;
-        if (isV1OwnedSaver(dir, ops, &sSz, &sCrc)) manifest.push_back({0, sSz, sCrc, L"Meridian.scr"});
+        if ((manifestVer == 1 && isV1OwnedSaver(dir, ops, &sSz, &sCrc)) || isAppOwnedSaver(dir, &sSz, &sCrc)) {
+            manifest.push_back({0, sSz, sCrc, L"Meridian.scr"});
+        }
     }
     const bool hasLocalOwner = ownsUninst || ownsApp || hasInstallReceipt(dir) || hasManifest;
     if (!hasLocalOwner) {
@@ -3010,7 +3328,18 @@ UninstallResult uninstallEx(const Payload& pl, const std::wstring& dirIn, bool d
         return ures;
     }
 
-    // R08: Remove Installed Apps registration BEFORE deleting uninstall.exe so a denied key deletion NEVER leaves Windows pointing at a missing executable!
+    // B06: Record verified shared-settings ownership and requested settings deletion durably BEFORE removing UNINSTALL_KEY,
+    // so if uninstall.exe is locked and retried later, the retry still completes settings deletion and APP_KEY cleanup!
+    if (ownsShared || ownsUninst) {
+        if (!writeUninstallState(dir, ownsShared, deleteSettings)) {
+            ures.regRemoved = false;
+            ures.error = L"Could not update uninstall state in " + dir + L". Close any program using it and try again.";
+            pr(1.0, L"Done");
+            return ures;
+        }
+    }
+
+    // R08 + B07: Remove Installed Apps registration BEFORE deleting uninstall.exe so a denied key deletion NEVER leaves Windows pointing at a missing executable!
     if (ownsUninst && !regDelTree(UNINSTALL_KEY, ops)) {
         ures.regRemoved = false;
         ures.error = L"Meridian's program files were removed, but Windows refused to remove the Installed Apps entry. Keep uninstall.exe and try again once registry permissions allow.";
@@ -3039,6 +3368,8 @@ UninstallResult uninstallEx(const Payload& pl, const std::wstring& dirIn, bool d
             pr(1.0, L"Done");
             return ures;
         }
+        if (safeChildPath(dir, UNINST_STATE_FILE)) (void)deleteFile(dir + L"\\" + UNINST_STATE_FILE);
+        if (safeChildPath(dir, SAVER_OWNER_FILE) && hasSaverOwnerHeader(dir + L"\\" + SAVER_OWNER_FILE)) (void)deleteFile(dir + L"\\" + SAVER_OWNER_FILE);
         cleanupOwnedTxAt(dir);
     }
     std::sort(dirs.begin(), dirs.end(), [](const std::wstring& a, const std::wstring& b) { return a.size() > b.size(); });
@@ -3132,6 +3463,8 @@ UninstallResult uninstallEx(const Payload& pl, const std::wstring& dirIn, bool d
             ok &= regDelTree(SAVER_KEY, ops);
             ok &= regDelValue(APP_KEY, L"InstallDir", ops);
             ok &= regDelValue(APP_KEY, L"DisplayCodename", ops);
+            ok &= regDelValue(APP_KEY, L"PackNewYear", ops);
+            ok &= regDelValue(APP_KEY, L"PackChristmas", ops);
             ok &= regDelValue(APP_KEY, L"LastInstallOpId", ops);
             if (!ok) {
                 ures.regRemoved = false;
@@ -3152,6 +3485,478 @@ std::wstring uninstall(const Payload& pl, const std::wstring& dir, bool deleteSe
     UninstallResult r = uninstallEx(pl, dir, deleteSettings, pr, deferSelfUninstall, ops);
     if (stillRunning) *stillRunning = r.stillRunning;
     return !r.error.empty() ? r.error : r.warning;
+}
+
+// ------------------------------------------------------------------ lossless settings.ini preferences & atomic cache write
+namespace {
+
+std::string iniCleanVal(const std::string& s) {
+    std::string o;
+    o.reserve(s.size());
+    for (char ch : s) if (ch != '\r' && ch != '\n' && ch != '\0') o.push_back(ch);
+    return o;
+}
+
+std::string iniTrim(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+    return s.substr(a, b - a);
+}
+
+std::string iniLower(std::string s) {
+    for (char& ch : s) if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+    return s;
+}
+
+bool iniParseSectionHeader(const std::string& line, std::string& secOut) {
+    std::string t = iniTrim(line);
+    if (t.size() >= 3 && (unsigned char)t[0] == 0xEF && (unsigned char)t[1] == 0xBB && (unsigned char)t[2] == 0xBF) {
+        t = iniTrim(t.substr(3));
+    }
+    if (t.size() < 3 || t.front() != '[' || t.back() != ']') return false;
+    secOut = iniLower(iniTrim(t.substr(1, t.size() - 2)));
+    return !secOut.empty();
+}
+
+bool iniParseKeyVal(const std::string& line, std::string& keyOut, std::string& valOut) {
+    std::string t = iniTrim(line);
+    if (t.empty() || t[0] == ';' || t[0] == '#' || t[0] == '[') return false;
+    const size_t eq = t.find('=');
+    if (eq == std::string::npos || eq == 0) return false;
+    keyOut = iniLower(iniTrim(t.substr(0, eq)));
+    valOut = iniTrim(t.substr(eq + 1));
+    return !keyOut.empty();
+}
+
+bool iniParseBool(const std::string& v, bool def) {
+    const std::string l = iniLower(iniTrim(v));
+    if (l == "1" || l == "true" || l == "yes" || l == "on") return true;
+    if (l == "0" || l == "false" || l == "no" || l == "off") return false;
+    return def;
+}
+
+bool iniParseDouble(const std::string& v, double& out) {
+    const std::string t = iniTrim(v);
+    if (t.empty()) return false;
+    char* ep = nullptr;
+    const double d = std::strtod(t.c_str(), &ep);
+    if (!ep || ep == t.c_str() || !std::isfinite(d)) return false;
+    out = d;
+    return true;
+}
+
+std::wstring prefsSettingsDir(const RegOps* ops) {
+    if (ops && !ops->settingsDirsOverride.empty() && !ops->settingsDirsOverride[0].empty()) {
+        return trimSlash(ops->settingsDirsOverride[0]);
+    }
+    return trimSlash(settingsFolder(false));
+}
+
+} // namespace
+
+std::string patchIniText(const std::string& existing, const std::vector<IniPatch>& patches) {
+    std::vector<std::string> lines;
+    {
+        size_t pos = 0;
+        while (pos < existing.size()) {
+            size_t end = existing.find('\n', pos);
+            if (end == std::string::npos) end = existing.size();
+            std::string ln = existing.substr(pos, end - pos);
+            if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+            lines.push_back(std::move(ln));
+            pos = (end < existing.size()) ? (end + 1) : existing.size();
+        }
+    }
+
+    for (const auto& p : patches) {
+        const std::string wantSec = iniLower(iniTrim(p.section));
+        const std::string wantKey = iniLower(iniTrim(p.key));
+        if (wantSec.empty() || wantKey.empty()) continue;
+        const std::string newLine = wantKey + "=" + iniCleanVal(p.value);
+
+        // B09: Scan ALL repeated occurrences of `[wantSec]` across the entire file so later duplicate sections can NEVER undo a patch!
+        std::string curSec;
+        size_t lastSecStart = std::string::npos;
+        size_t lastSecLastContent = std::string::npos;
+        size_t lastSecEnd = lines.size();
+        bool inTargetSec = false;
+        std::vector<size_t> matchIdxs;
+
+        for (size_t i = 0; i < lines.size(); ++i) {
+            std::string hdr;
+            if (iniParseSectionHeader(lines[i], hdr)) {
+                if (inTargetSec) {
+                    lastSecEnd = i;
+                    inTargetSec = false;
+                }
+                curSec = hdr;
+                if (curSec == wantSec) {
+                    lastSecStart = i;
+                    lastSecLastContent = i;
+                    lastSecEnd = lines.size();
+                    inTargetSec = true;
+                }
+                continue;
+            }
+            if (inTargetSec) {
+                if (!iniTrim(lines[i]).empty()) lastSecLastContent = i;
+                std::string k, v;
+                if (iniParseKeyVal(lines[i], k, v) && k == wantKey) {
+                    matchIdxs.push_back(i);
+                }
+            }
+        }
+
+        if (!matchIdxs.empty()) {
+            // Update the effective LAST occurrence and remove all earlier duplicates across every matching section.
+            lines[matchIdxs.back()] = newLine;
+            for (size_t j = matchIdxs.size() - 1; j > 0; --j) {
+                lines.erase(lines.begin() + (ptrdiff_t)matchIdxs[j - 1]);
+            }
+        } else if (lastSecStart != std::string::npos) {
+            const size_t ins = std::min(lastSecEnd, lastSecLastContent + 1);
+            lines.insert(lines.begin() + (ptrdiff_t)ins, newLine);
+        } else {
+            if (!lines.empty() && !iniTrim(lines.back()).empty()) lines.push_back("");
+            lines.push_back("[" + wantSec + "]");
+            lines.push_back(newLine);
+        }
+    }
+
+    std::string out;
+    for (const auto& ln : lines) { out += ln; out.push_back('\n'); }
+    return out;
+}
+
+static void parseSetupPrefsText(const std::string& text, SetupPrefs& out) {
+    out = SetupPrefs{};
+    std::string curSec;
+    bool sawLocatedKey = false, locatedVal = true;
+    bool hasLat = false, hasLon = false;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        std::string ln = text.substr(pos, end - pos);
+        if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+        pos = (end < text.size()) ? (end + 1) : text.size();
+
+        std::string hdr;
+        if (iniParseSectionHeader(ln, hdr)) { curSec = hdr; continue; }
+        std::string k, v;
+        if (!iniParseKeyVal(ln, k, v)) continue;
+
+        if (curSec == "location") {
+            double num = 0.0;
+            if (k == "use_gps") out.useGps = iniParseBool(v, out.useGps);
+            else if (k == "located") { sawLocatedKey = true; locatedVal = iniParseBool(v, true); }
+            else if (k == "defer_auto_locate") out.deferLocation = iniParseBool(v, out.deferLocation);
+            else if (k == "name") out.locName = iniCleanVal(v);
+            else if (k == "country") out.locCountry = iniCleanVal(v);
+            else if (k == "region") out.locRegion = iniCleanVal(v);
+            else if (k == "source") out.locSource = iniCleanVal(v);
+            else if (k == "lat" && iniParseDouble(v, num) && std::fabs(num) <= 89.0) { out.locLat = num; hasLat = true; }
+            else if (k == "lon" && iniParseDouble(v, num) && std::fabs(num) <= 180.0) { out.locLon = num; hasLon = true; }
+            else if (k == "accuracy_m" && iniParseDouble(v, num)) out.locAccM = num;
+            else if (k == "found_at" && iniParseDouble(v, num)) out.locFoundAt = num;
+        } else if (curSec == "earthquakes") {
+            double num = 0.0;
+            if (k == "watch") out.quakeWatch = iniParseBool(v, out.quakeWatch);
+            else if (k == "sound") out.quakeSound = iniParseBool(v, out.quakeSound);
+            else if (k == "radius_km" && iniParseDouble(v, num)) {
+                out.quakeRadiusKm = (int)std::max(100.0, std::min(5000.0, std::lround(num) * 1.0));
+            }
+        } else if (curSec == "storms") {
+            double num = 0.0;
+            if (k == "watch") out.stormWatch = iniParseBool(v, out.stormWatch);
+            else if (k == "radius_km" && iniParseDouble(v, num)) {
+                out.stormRadiusKm = (int)std::max(100.0, std::min(6000.0, std::lround(num) * 1.0));
+            }
+        }
+    }
+    const bool locPresent = hasLat && hasLon && (sawLocatedKey ? locatedVal : !out.locName.empty());
+    out.hasLocation = locPresent;
+    out.locationUpdated = false;
+    out.apply = false;
+}
+
+bool loadSetupPrefs(SetupPrefs& out, const RegOps* ops) {
+    out = SetupPrefs{};
+    const std::wstring sdir = prefsSettingsDir(ops);
+    if (sdir.empty() || !dirExists(sdir) || !safeChildPath(sdir, L"settings.ini")) return false;
+    const std::wstring path = sdir + L"\\settings.ini";
+    const DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return false;
+    std::vector<uint8_t> raw;
+    if (!readWhole(path, raw)) return false;
+
+    const std::string text(raw.begin(), raw.end());
+    parseSetupPrefsText(text, out);
+    return true;
+}
+
+bool saveSetupPrefs(const SetupPrefs& prefs, const RegOps* ops) {
+    if (!prefs.apply) return true;
+    const std::wstring sdir = prefsSettingsDir(ops);
+    if (sdir.empty()) return false;
+    if (!makeDirs(sdir) || !safeChildPath(sdir, L"settings.ini")) return false;
+    const std::wstring path = sdir + L"\\settings.ini";
+
+    bool fileExistsBefore = false;
+    std::string existing;
+    const DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES) {
+        if (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+        std::vector<uint8_t> raw;
+        if (!readWhole(path, raw)) return false; // Never clobber an unreadable/locked settings.ini!
+        existing.assign(raw.begin(), raw.end());
+        fileExistsBefore = true;
+    } else {
+        const DWORD err = GetLastError();
+        if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return false;
+    }
+
+    std::vector<IniPatch> patches;
+    if (!fileExistsBefore) {
+        patches.push_back({"meridian", "settings_version", "1"});
+        patches.push_back({"meridian", "written_by", APP_VERSION});
+    }
+
+    const bool validLoc = prefs.hasLocation &&
+                          std::isfinite(prefs.locLat) && std::isfinite(prefs.locLon) &&
+                          std::fabs(prefs.locLat) <= 89.0 && std::fabs(prefs.locLon) <= 180.0;
+    if (validLoc) {
+        char buf[64];
+        patches.push_back({"location", "name", prefs.locName});
+        std::snprintf(buf, sizeof buf, "%.4f", prefs.locLat);
+        patches.push_back({"location", "lat", buf});
+        std::snprintf(buf, sizeof buf, "%.4f", prefs.locLon);
+        patches.push_back({"location", "lon", buf});
+        patches.push_back({"location", "located", "1"});
+        patches.push_back({"location", "defer_auto_locate", "0"});
+        patches.push_back({"location", "source", prefs.locSource});
+        std::snprintf(buf, sizeof buf, "%.0f", std::isfinite(prefs.locAccM) ? prefs.locAccM : -1.0);
+        patches.push_back({"location", "accuracy_m", buf});
+        std::snprintf(buf, sizeof buf, "%.0f", std::isfinite(prefs.locFoundAt) ? prefs.locFoundAt : 0.0);
+        patches.push_back({"location", "found_at", buf});
+        patches.push_back({"location", "country", prefs.locCountry});
+        patches.push_back({"location", "region", prefs.locRegion});
+        if (prefs.setUseGps) patches.push_back({"location", "use_gps", prefs.useGps ? "1" : "0"});
+    } else {
+        if (!fileExistsBefore) {
+            // B11: Preserve located=0 (home not yet confirmed) AND persist defer_auto_locate=1 so skipping location in Setup
+            // genuinely defers first-launch IP geolocation until the user presses Find my location in Settings > Place!
+            patches.push_back({"location", "located", "0"});
+            patches.push_back({"location", "defer_auto_locate", "1"});
+        } else if (prefs.deferLocation) {
+            patches.push_back({"location", "defer_auto_locate", "1"});
+        }
+        if (prefs.setUseGps) patches.push_back({"location", "use_gps", prefs.useGps ? "1" : "0"});
+    }
+
+    const int qr = std::max(100, std::min(5000, prefs.quakeRadiusKm));
+    if (prefs.setQuakes) {
+        patches.push_back({"earthquakes", "watch", prefs.quakeWatch ? "1" : "0"});
+        patches.push_back({"earthquakes", "sound", prefs.quakeSound ? "1" : "0"});
+        patches.push_back({"earthquakes", "radius_km", std::to_string(qr)});
+    }
+    const int sr = std::max(100, std::min(6000, prefs.stormRadiusKm));
+    if (prefs.setStorms) {
+        patches.push_back({"storms", "watch", prefs.stormWatch ? "1" : "0"});
+        patches.push_back({"storms", "radius_km", std::to_string(sr)});
+    }
+
+    if (patches.empty()) return true;
+    const std::string updated = patchIniText(existing, patches);
+
+    // B09: Verify the written preferences through the production reader before committing to disk!
+    SetupPrefs verify;
+    parseSetupPrefsText(updated, verify);
+    if (prefs.setQuakes && (verify.quakeWatch != prefs.quakeWatch || verify.quakeSound != prefs.quakeSound || verify.quakeRadiusKm != qr)) return false;
+    if (prefs.setStorms && (verify.stormWatch != prefs.stormWatch || verify.stormRadiusKm != sr)) return false;
+    if (prefs.setUseGps && verify.useGps != prefs.useGps) return false;
+    if (validLoc && !verify.hasLocation) return false;
+
+    return writeAtomicControlFile(sdir, L"settings.ini", updated);
+}
+
+bool loadSetupWeatherConfig(SetupWeatherConfig& out, const RegOps* ops) {
+    out = SetupWeatherConfig{};
+    const std::wstring sdir = prefsSettingsDir(ops);
+    if (sdir.empty() || !dirExists(sdir) || !safeChildPath(sdir, L"settings.ini")) return false;
+    const std::wstring path = sdir + L"\\settings.ini";
+    const DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return false;
+    std::vector<uint8_t> raw;
+    if (!readWhole(path, raw)) return false;
+
+    struct SavedPlace { std::string name; double lat = 0.0, lon = 0.0; };
+    std::vector<SavedPlace> places;
+    std::string showing, showingCoords;
+    const std::string text(raw.begin(), raw.end());
+    std::string curSec;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        std::string ln = text.substr(pos, end - pos);
+        if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+        pos = (end < text.size()) ? (end + 1) : text.size();
+
+        std::string hdr;
+        if (iniParseSectionHeader(ln, hdr)) { curSec = hdr; continue; }
+        std::string t = iniTrim(ln);
+        if (t.empty() || t[0] == ';' || t[0] == '#' || t[0] == '[') continue;
+        const size_t eq = t.find('=');
+        if (eq == std::string::npos || eq == 0) continue;
+        const std::string rawKey = iniTrim(t.substr(0, eq));
+        const std::string k = iniLower(rawKey);
+        const std::string v = iniTrim(t.substr(eq + 1));
+
+        if (curSec == "weather") {
+            if (k == "contact") out.contact = iniCleanVal(v);
+            else if (k == "weatherapi_key") out.weatherApiKey = iniCleanVal(v);
+            else if (k == "openweather_key") out.openWeatherKey = iniCleanVal(v);
+            else {
+                for (int pid = 0; pid < weather::PV_COUNT && pid < 8; ++pid) {
+                    if (k == weather::providerId(pid)) {
+                        out.provEnabled[pid] = iniParseBool(v, out.provEnabled[pid]);
+                        break;
+                    }
+                }
+            }
+        } else if (curSec == "location") {
+            if (k == "showing") showing = iniCleanVal(v);
+            else if (k == "showing_coords") showingCoords = iniCleanVal(v);
+        } else if (curSec == "places") {
+            if (places.size() < 200) {
+                const size_t bar = v.find('|');
+                const std::string coords = (bar == std::string::npos) ? v : v.substr(0, bar);
+                double la = 0.0, lo = 0.0;
+                if (std::sscanf(coords.c_str(), "%lf , %lf", &la, &lo) == 2 && std::fabs(la) <= 89.0 && std::fabs(lo) <= 180.0) {
+                    places.push_back({rawKey, la, lo});
+                }
+            }
+        }
+    }
+
+    // Mirror src/settings_io.h active-place resolution so Setup knows if the app will reopen on a saved city (B12).
+    double sla = 0.0, slo = 0.0;
+    const bool hasCoords = !showingCoords.empty() && std::sscanf(showingCoords.c_str(), "%lf , %lf", &sla, &slo) == 2;
+    int placeIdx = -1;
+    if (hasCoords) {
+        for (size_t i = 0; i < places.size(); ++i)
+            if ((showing.empty() || places[i].name == showing) &&
+                std::fabs(places[i].lat - sla) < 0.001 && std::fabs(places[i].lon - slo) < 0.001) { placeIdx = (int)i; break; }
+        if (placeIdx < 0)
+            for (size_t i = 0; i < places.size(); ++i)
+                if (std::fabs(places[i].lat - sla) < 0.001 && std::fabs(places[i].lon - slo) < 0.001) { placeIdx = (int)i; break; }
+    }
+    if (placeIdx < 0 && !showing.empty()) {
+        for (size_t i = 0; i < places.size(); ++i)
+            if (places[i].name == showing) { placeIdx = (int)i; break; }
+    }
+    if (placeIdx >= 0) {
+        out.activeIsSavedPlace = true;
+        out.activePlaceLat = places[(size_t)placeIdx].lat;
+        out.activePlaceLon = places[(size_t)placeIdx].lon;
+    }
+    return true;
+}
+
+static int setupLocalUtcOffsetSec() {
+    DYNAMIC_TIME_ZONE_INFORMATION tz{};
+    const DWORD mode = GetDynamicTimeZoneInformation(&tz);
+    if (mode == TIME_ZONE_ID_INVALID) return 0;
+    LONG biasMin = tz.Bias;
+    if (mode == TIME_ZONE_ID_DAYLIGHT) biasMin += tz.DaylightBias;
+    else if (mode == TIME_ZONE_ID_STANDARD) biasMin += tz.StandardBias;
+    return (int)(-biasMin * 60);
+}
+
+bool prefetchWeatherForSetup(double lat, double lon, const RegOps* ops,
+                             const SetupWeatherFetchFn& fetchFn,
+                             const SetupAirFetchFn& airFn) {
+    if (!std::isfinite(lat) || !std::isfinite(lon) || std::fabs(lat) > 89.0 || std::fabs(lon) > 180.0) return false;
+    std::wstring localDir;
+    if (ops && ops->settingsDirsOverride.size() >= 2 && !ops->settingsDirsOverride[1].empty()) {
+        localDir = trimSlash(ops->settingsDirsOverride[1]);
+    } else if (ops && !ops->settingsDirsOverride.empty() && !ops->settingsDirsOverride[0].empty()) {
+        localDir = trimSlash(ops->settingsDirsOverride[0]);
+    } else {
+        localDir = trimSlash(settingsFolder(true));
+    }
+    if (localDir.empty()) return false;
+
+    // B03: Respect the exact user-enabled provider list, contact, and API keys from settings.ini!
+    SetupWeatherConfig cfg;
+    (void)loadSetupWeatherConfig(cfg, ops);
+
+    // B12: If the app will reopen on a DIFFERENT active saved city (e.g., Tokyo), never clobber forecast.json/air.json!
+    // Store home's preloaded cache in forecast_home.json/air_home.json so both Tokyo and Home stay available offline.
+    const bool keepActiveCityCache = cfg.activeIsSavedPlace &&
+                                     (std::fabs(cfg.activePlaceLat - lat) > 0.01 || std::fabs(cfg.activePlaceLon - lon) > 0.01);
+    const wchar_t* const wxLeaf = keepActiveCityCache ? L"forecast_home.json" : L"forecast.json";
+    const wchar_t* const airLeaf = keepActiveCityCache ? L"air_home.json" : L"air.json";
+
+    const double nowT = (double)std::time(nullptr);
+    const int tzOff = setupLocalUtcOffsetSec();
+    for (int pid = 0; pid < weather::PV_COUNT && pid < 8; ++pid) {
+        if (!cfg.provEnabled[pid]) continue;
+        if (weather::cancelled()) return false;
+        std::string apiKey;
+        if (pid == weather::PV_WEATHERAPI) apiKey = cfg.weatherApiKey;
+        else if (pid == weather::PV_OPENWEATHER) apiKey = cfg.openWeatherKey;
+        if (weather::providerNeedsKey(pid) && apiKey.empty()) continue;
+
+        std::string body, airBody, err;
+        const bool fetched = fetchFn
+            ? fetchFn(pid, lat, lon, cfg.contact, body, airBody, err, apiKey)
+            : weather::fetchProvider(pid, lat, lon, cfg.contact, body, airBody, err, apiKey);
+        if (!fetched) continue;
+
+        weather::Data d;
+        d.fetched = nowT;
+        d.utcOffset = tzOff;
+        d.hasUtcOffset = true;
+        if (!weather::parseProvider(pid, body, lat, lon, d, err)) continue;
+        d.fetched = (double)std::time(nullptr);
+
+        char hdr[64];
+        std::snprintf(hdr, sizeof hdr, "%d %.4f,%.4f\n", pid, lat, lon);
+        const bool savedWx = writeAtomicCacheFile(localDir, wxLeaf, std::string(hdr) + body);
+        if (savedWx && !keepActiveCityCache) {
+            if (safeChildPath(localDir, L"forecast_home.json")) (void)deleteFile(localDir + L"\\forecast_home.json");
+            if (safeChildPath(localDir, L"air_home.json")) (void)deleteFile(localDir + L"\\air_home.json");
+        }
+        if (!d.hasAir && !airBody.empty()) {
+            std::string aerr;
+            if (weather::parseAir(airBody, d, aerr, lat, lon, d.fetched) && weather::airFresh(d, d.fetched)) {
+                (void)writeAtomicCacheFile(localDir, airLeaf,
+                    weather::formatAirCache(lat, lon, d.fetched, weather::formatAirJson(d)));
+            }
+        }
+        if (!d.hasAir && !weather::cancelled()) {
+            std::string abody, aerr;
+            const bool gotAir = airFn
+                ? airFn(lat, lon, abody, aerr, cfg.weatherApiKey, cfg.openWeatherKey)
+                : weather::fetchAir(lat, lon, abody, aerr, cfg.weatherApiKey, cfg.openWeatherKey);
+            if (gotAir && weather::parseAir(abody, d, aerr, lat, lon, d.fetched) && weather::airFresh(d, d.fetched)) {
+                (void)writeAtomicCacheFile(localDir, airLeaf,
+                    weather::formatAirCache(lat, lon, d.fetched, weather::formatAirJson(d)));
+            }
+        }
+        return savedWx;
+    }
+    return false;
+}
+
+bool writeAtomicCacheFile(const std::wstring& dirIn, const wchar_t* leafName, const std::string& body) {
+    const std::wstring dir = trimSlash(dirIn);
+    if (dir.empty() || !leafName || !*leafName) return false;
+    if (!makeDirs(dir)) return false;
+    return writeAtomicControlFile(dir, leafName, body);
 }
 
 } // namespace inst

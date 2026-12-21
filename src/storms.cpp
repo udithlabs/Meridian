@@ -277,6 +277,57 @@ std::string where(const Storm& s) {
 }
 std::string winds(const Storm& s) { return s.windKmh > 0 ? fmt("winds %.0f km/h", std::round(s.windKmh / 5.0) * 5.0) : std::string(); }
 
+std::string summary(const Storm& s) {
+    std::string line = title(s) + "  \xC2\xB7  " + where(s);
+    const std::string w = winds(s);
+    if (!w.empty()) line += "  \xC2\xB7  " + w;
+    return line;
+}
+
+std::vector<std::string> quietLines(const std::vector<Storm>& near) {
+    std::vector<std::string> out;
+    if (near.empty()) return out;
+    if (near.size() <= 3) {
+        out.reserve(near.size());
+        for (const auto& s : near) out.push_back(summary(s));
+        return out;
+    }
+    out.reserve(3);
+    out.push_back(summary(near[0]));
+    out.push_back(summary(near[1]));
+    std::string rest;
+    for (size_t i = 2; i < near.size(); ++i) {
+        if (!rest.empty()) rest += "  \xC2\xB7  ";
+        rest += title(near[i]) + " (" + where(near[i]) + ")";
+    }
+    out.push_back(rest);
+    return out;
+}
+
+std::string headerLine(const std::vector<Storm>& near, bool compact) {
+    if (near.empty()) return {};
+    if (near.size() == 1) return title(near[0]) + "  \xC2\xB7  " + where(near[0]);
+    std::string out;
+    for (size_t i = 0; i < near.size(); ++i) {
+        if (i > 0) out += "  \xC2\xB7  ";
+        out += compact ? title(near[i]) : (title(near[i]) + " (" + where(near[i]) + ")");
+    }
+    return out;
+}
+
+std::string settingsNote(const std::vector<Storm>& near, const std::string& source) {
+    if (near.empty()) return {};
+    std::string note;
+    for (size_t i = 0; i < near.size(); ++i) {
+        if (i > 0) note += "; ";
+        note += title(near[i]) + ", " + where(near[i]);
+        const std::string w = winds(near[i]);
+        if (!w.empty()) note += ", " + w;
+    }
+    note += source.empty() ? "." : (". Source: " + source + ".");
+    return note;
+}
+
 // ---------------------------------------------------------------- download
 #ifdef _WIN32
 namespace {

@@ -140,9 +140,193 @@ const Palette PAL_EMBER = [] {
     return p;
 }();
 
+// ---------------------------------------------------------------- curated color palettes (7 light & glass + 9 dark & vivid, 3-stop smooth vertical gradients)
+const Palette PAL_SERENE_MIST = [] {
+    Palette p;
+    p.bgTop = rgb(0xC6DFFF); p.bgMid = rgb(0xDED3FF); p.bgBottom = rgb(0xDCF8EA); p.bgMidMix = 1.f;
+    p.ink = rgb(0x26203B); p.ink2 = rgb(0x4E466A); p.ink3 = rgb(0x746D90);
+    p.line = {38 / 255.f, 32 / 255.f, 59 / 255.f, 0.14f};
+    p.accent = rgb(0x6D5CE7); p.accent2 = rgb(0x2574C8);
+    p.panel = {1.f, 1.f, 1.f, 0.24f};
+    p.plate = rgb(0xDCE3F6); p.starVis = 0; p.dark = false;
+    p.skyZen = rgb(0x5B86D6); p.skyHor = rgb(0xD8D0FF); p.skyNZen = rgb(0x10132C); p.skyNHor = rgb(0x3A386E); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_MINT_BREEZE = [] {
+    Palette p;
+    p.bgTop = rgb(0xEBFFF4); p.bgMid = rgb(0xC4F4DB); p.bgBottom = rgb(0x8FE6C5); p.bgMidMix = 1.f;
+    p.ink = rgb(0x073A2E); p.ink2 = rgb(0x1E5E4F); p.ink3 = rgb(0x3D7F6E);
+    p.line = {7 / 255.f, 58 / 255.f, 46 / 255.f, 0.15f};
+    p.accent = rgb(0x0A8967); p.accent2 = rgb(0x16789E);
+    p.panel = {1.f, 1.f, 1.f, 0.24f};
+    p.plate = rgb(0xCEF5E2); p.starVis = 0; p.dark = false;
+    p.skyZen = rgb(0x1B997C); p.skyHor = rgb(0xC8F7E3); p.skyNZen = rgb(0x05211D); p.skyNHor = rgb(0x115249); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_ARCTIC_BLOOM = [] {
+    Palette p;
+    p.bgTop = rgb(0xE6FBFF); p.bgMid = rgb(0xBAEFFF); p.bgBottom = rgb(0xD5C2FF); p.bgMidMix = 1.f;
+    p.ink = rgb(0x0E1B42); p.ink2 = rgb(0x304274); p.ink3 = rgb(0x556799);
+    p.line = {14 / 255.f, 27 / 255.f, 66 / 255.f, 0.15f};
+    p.accent = rgb(0x2861FF); p.accent2 = rgb(0x7A4FF2);
+    p.panel = {1.f, 1.f, 1.f, 0.24f};
+    p.plate = rgb(0xD0ECFF); p.starVis = 0; p.dark = false;
+    p.skyZen = rgb(0x2F7BE5); p.skyHor = rgb(0xD5C6FF); p.skyNZen = rgb(0x071236); p.skyNHor = rgb(0x2B387A); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_AURORA_BLEND = [] {
+    Palette p;
+    p.bgTop = rgb(0xFFE8EE); p.bgMid = rgb(0xEBD8FF); p.bgBottom = rgb(0xC4D3FF); p.bgMidMix = 1.f;
+    p.ink = rgb(0x182545); p.ink2 = rgb(0x435078); p.ink3 = rgb(0x6A759D);
+    p.line = {24 / 255.f, 37 / 255.f, 69 / 255.f, 0.14f};
+    p.accent = rgb(0xD15B88); p.accent2 = rgb(0x4A6AC2);
+    p.panel = {1.f, 1.f, 1.f, 0.26f};
+    p.plate = rgb(0xEBE0FA); p.starVis = 0; p.dark = false;
+    p.skyZen = rgb(0x6B7FD4); p.skyHor = rgb(0xFFDCE6); p.skyNZen = rgb(0x141536); p.skyNHor = rgb(0x4F3D78); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_MATCHA_LATTE = [] {
+    Palette p;
+    p.bgTop = rgb(0xF7F3E3); p.bgMid = rgb(0xE4EBC6); p.bgBottom = rgb(0xC7DB9F); p.bgMidMix = 1.f;
+    p.ink = rgb(0x1E3924); p.ink2 = rgb(0x3D5E41); p.ink3 = rgb(0x5E7E5F);
+    p.line = {30 / 255.f, 57 / 255.f, 36 / 255.f, 0.15f};
+    p.accent = rgb(0x4D7C3C); p.accent2 = rgb(0x8F7238);
+    p.panel = {1.f, 1.f, 1.f, 0.24f};
+    p.plate = rgb(0xE8ECD0); p.starVis = 0; p.dark = false;
+    p.skyZen = rgb(0x5A8750); p.skyHor = rgb(0xEDF0D2); p.skyNZen = rgb(0x0F2115); p.skyNHor = rgb(0x2A4B31); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_ROSE_GOLD = [] {
+    Palette p;
+    p.bgTop = rgb(0xFFF3EC); p.bgMid = rgb(0xF7D8D0); p.bgBottom = rgb(0xE8B9B3); p.bgMidMix = 1.f;
+    p.ink = rgb(0x3B1820); p.ink2 = rgb(0x6B3842); p.ink3 = rgb(0x8F5A64);
+    p.line = {59 / 255.f, 24 / 255.f, 32 / 255.f, 0.15f};
+    p.accent = rgb(0xB24E5B); p.accent2 = rgb(0xC27B58);
+    p.panel = {1.f, 1.f, 1.f, 0.25f};
+    p.plate = rgb(0xF5DED8); p.starVis = 0; p.dark = false;
+    p.skyZen = rgb(0xA8606E); p.skyHor = rgb(0xFFE5DB); p.skyNZen = rgb(0x230D14); p.skyNHor = rgb(0x5E2E3A); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_IVORY_TAUPE = [] {
+    Palette p;
+    p.bgTop = rgb(0xFAF6EC); p.bgMid = rgb(0xEFE6D8); p.bgBottom = rgb(0xDFD1BE); p.bgMidMix = 1.f;
+    p.ink = rgb(0x2B2824); p.ink2 = rgb(0x59524A); p.ink3 = rgb(0x80766B);
+    p.line = {43 / 255.f, 40 / 255.f, 36 / 255.f, 0.14f};
+    p.accent = rgb(0x9C6B3F); p.accent2 = rgb(0x5E6C7A);
+    p.panel = {43 / 255.f, 40 / 255.f, 36 / 255.f, 0.05f};
+    p.plate = rgb(0xEFE8DC); p.starVis = 0; p.dark = false;
+    p.skyZen = rgb(0x7A7369); p.skyHor = rgb(0xF3ECE0); p.skyNZen = rgb(0x191714); p.skyNHor = rgb(0x3C3730); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_AURORA_NIGHT = [] {
+    Palette p;
+    p.bgTop = rgb(0x0A0F30); p.bgMid = rgb(0x1E1B5E); p.bgBottom = rgb(0x11495E); p.bgMidMix = 1.f;
+    p.ink = rgb(0xEDFFF8); p.ink2 = rgb(0xA3D8CC); p.ink3 = rgb(0x689FA2);
+    p.line = {168 / 255.f, 245 / 255.f, 224 / 255.f, 0.18f};
+    p.accent = rgb(0x4FF0B4); p.accent2 = rgb(0x5CC8FF);
+    p.panel = {79 / 255.f, 240 / 255.f, 180 / 255.f, 0.06f};
+    p.plate = rgb(0x132248); p.starVis = 0.85f; p.dark = true; p.nightness = 0.80f;
+    p.skyZen = rgb(0x090F32); p.skyHor = rgb(0x1E7E8C); p.skyNZen = rgb(0x070B26); p.skyNHor = rgb(0x135568); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_PEACOCK = [] {
+    Palette p;
+    p.bgTop = rgb(0x082E24); p.bgMid = rgb(0x0D5957); p.bgBottom = rgb(0x1C2166); p.bgMidMix = 1.f;
+    p.ink = rgb(0xEEFCFA); p.ink2 = rgb(0xA7D9D8); p.ink3 = rgb(0x6DA3B2);
+    p.line = {175 / 255.f, 242 / 255.f, 238 / 255.f, 0.18f};
+    p.accent = rgb(0x32D8C8); p.accent2 = rgb(0x82A8FF);
+    p.panel = {1.f, 1.f, 1.f, 0.065f};
+    p.plate = rgb(0x0F3A44); p.starVis = 0.60f; p.dark = true; p.nightness = 0.65f;
+    p.skyZen = rgb(0x09352D); p.skyHor = rgb(0x1E6CA0); p.skyNZen = rgb(0x06201D); p.skyNHor = rgb(0x172A68); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_FOREST_GLOW = [] {
+    Palette p;
+    p.bgTop = rgb(0x092215); p.bgMid = rgb(0x1B3E26); p.bgBottom = rgb(0x3E4B26); p.bgMidMix = 1.f;
+    p.ink = rgb(0xF3F5E4); p.ink2 = rgb(0xC6CEAD); p.ink3 = rgb(0x8B9976);
+    p.line = {238 / 255.f, 241 / 255.f, 214 / 255.f, 0.18f};
+    p.accent = rgb(0xE4B055); p.accent2 = rgb(0x82C47C);
+    p.panel = {217 / 255.f, 166 / 255.f, 82 / 255.f, 0.07f};
+    p.plate = rgb(0x173120); p.starVis = 0.55f; p.dark = true; p.nightness = 0.70f;
+    p.skyZen = rgb(0x0B2B1B); p.skyHor = rgb(0x6E6C34); p.skyNZen = rgb(0x071C12); p.skyNHor = rgb(0x2F3F22); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_ABYSS = [] {
+    Palette p;
+    p.bgTop = rgb(0x020617); p.bgMid = rgb(0x062152); p.bgBottom = rgb(0x0B4B85); p.bgMidMix = 1.f;
+    p.ink = rgb(0xECF8FF); p.ink2 = rgb(0x99C8E8); p.ink3 = rgb(0x5B8DB8);
+    p.line = {155 / 255.f, 215 / 255.f, 255 / 255.f, 0.18f};
+    p.accent = rgb(0x22D3EE); p.accent2 = rgb(0x60A5FA);
+    p.panel = {0.f, 212 / 255.f, 1.f, 0.06f};
+    p.plate = rgb(0x06193B); p.starVis = 0.90f; p.dark = true; p.nightness = 0.85f;
+    p.skyZen = rgb(0x020820); p.skyHor = rgb(0x0E6BB0); p.skyNZen = rgb(0x020617); p.skyNHor = rgb(0x0A3B74); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_MIDNIGHT_BLOOM = [] {
+    Palette p;
+    p.bgTop = rgb(0x0A0A1F); p.bgMid = rgb(0x2A1652); p.bgBottom = rgb(0x6D1F58); p.bgMidMix = 1.f;
+    p.ink = rgb(0xFFF0F8); p.ink2 = rgb(0xDFB6D6); p.ink3 = rgb(0xA675A3);
+    p.line = {255 / 255.f, 210 / 255.f, 236 / 255.f, 0.18f};
+    p.accent = rgb(0xF062A4); p.accent2 = rgb(0xC084FC);
+    p.panel = {1.f, 194 / 255.f, 224 / 255.f, 0.065f};
+    p.plate = rgb(0x21123E); p.starVis = 0.75f; p.dark = true;
+    p.twilight = 0.70f; p.twiTop = rgb(0x1A0B3B); p.twiBottom = rgb(0x942466);
+    p.skyZen = rgb(0x0F0A32); p.skyHor = rgb(0xA8367A); p.skyNZen = rgb(0x090720); p.skyNHor = rgb(0x5B1C54); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_AFTERGLOW = [] {
+    Palette p;
+    p.bgTop = rgb(0x180A2D); p.bgMid = rgb(0x49207C); p.bgBottom = rgb(0x883148); p.bgMidMix = 1.f;
+    p.ink = rgb(0xFFF6F0); p.ink2 = rgb(0xF0C7D0); p.ink3 = rgb(0xC28B9C);
+    p.line = {1.f, 226 / 255.f, 206 / 255.f, 0.20f};
+    p.accent = rgb(0xFFC371); p.accent2 = rgb(0xFF7B89);
+    p.panel = {1.f, 195 / 255.f, 113 / 255.f, 0.075f};
+    p.plate = rgb(0x331854); p.starVis = 0.45f; p.dark = true;
+    p.twilight = 0.85f; p.twiTop = rgb(0x281054); p.twiBottom = rgb(0x9E3944);
+    p.skyZen = rgb(0x241054); p.skyHor = rgb(0xDC6268); p.skyNZen = rgb(0x150934); p.skyNHor = rgb(0x732B52); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_NEON_TOKYO = [] {
+    Palette p;
+    p.bgTop = rgb(0x0B021D); p.bgMid = rgb(0x330E3C); p.bgBottom = rgb(0x0D304A); p.bgMidMix = 1.f;
+    p.ink = rgb(0xF5F3FF); p.ink2 = rgb(0xC6B8EA); p.ink3 = rgb(0x877CB4);
+    p.line = {122 / 255.f, 92 / 255.f, 1.f, 0.24f};
+    p.accent = rgb(0xFF3E83); p.accent2 = rgb(0x05D9E8);
+    p.panel = {1.f, 42 / 255.f, 109 / 255.f, 0.065f};
+    p.plate = rgb(0x1A0B31); p.starVis = 0.85f; p.neon = 0.28f; p.dark = true; p.nightness = 0.75f;
+    p.skyZen = rgb(0x0C0324); p.skyHor = rgb(0x146A88); p.skyNZen = rgb(0x08021A); p.skyNHor = rgb(0x2A1858); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_CHERRY_COLA = [] {
+    Palette p;
+    p.bgTop = rgb(0x1B0609); p.bgMid = rgb(0x420B15); p.bgBottom = rgb(0x721624); p.bgMidMix = 1.f;
+    p.ink = rgb(0xFFF0EE); p.ink2 = rgb(0xE6B4B2); p.ink3 = rgb(0xB07375);
+    p.line = {1.f, 214 / 255.f, 210 / 255.f, 0.18f};
+    p.accent = rgb(0xF66470); p.accent2 = rgb(0xFFB0A6);
+    p.panel = {242 / 255.f, 139 / 255.f, 130 / 255.f, 0.07f};
+    p.plate = rgb(0x300910); p.starVis = 0.65f; p.dark = true; p.nightness = 0.70f;
+    p.skyZen = rgb(0x20070B); p.skyHor = rgb(0x98202E); p.skyNZen = rgb(0x140407); p.skyNHor = rgb(0x5A121D); p.skyOwn = 1;
+    return p;
+}();
+const Palette PAL_STEEL_SLATE = [] {
+    Palette p;
+    p.bgTop = rgb(0x0F172A); p.bgMid = rgb(0x1E293B); p.bgBottom = rgb(0x334155); p.bgMidMix = 1.f;
+    p.ink = rgb(0xF1F5F9); p.ink2 = rgb(0xB4C2D4); p.ink3 = rgb(0x7E91A8);
+    p.line = {203 / 255.f, 213 / 255.f, 225 / 255.f, 0.18f};
+    p.accent = rgb(0x7DD3FC); p.accent2 = rgb(0xCBD5E1);
+    p.panel = {241 / 255.f, 245 / 255.f, 249 / 255.f, 0.06f};
+    p.plate = rgb(0x1A2436); p.starVis = 0.75f; p.dark = true; p.nightness = 0.80f;
+    p.skyZen = rgb(0x0F172A); p.skyHor = rgb(0x475569); p.skyNZen = rgb(0x0B1120); p.skyNHor = rgb(0x2B374B); p.skyOwn = 1;
+    return p;
+}();
+
 Palette lerpPalette(const Palette& a, const Palette& b, float t) {
     Palette p;
     p.bgTop = lerp(a.bgTop, b.bgTop, t); p.bgBottom = lerp(a.bgBottom, b.bgBottom, t);
+    const Color midA = lerp(lerp(a.bgTop, a.bgBottom, 0.5f), a.bgMid, a.bgMidMix);
+    const Color midB = lerp(lerp(b.bgTop, b.bgBottom, 0.5f), b.bgMid, b.bgMidMix);
+    p.bgMid = lerp(midA, midB, t);
+    p.bgMidMix = a.bgMidMix + (b.bgMidMix - a.bgMidMix) * t;
     p.ink = lerp(a.ink, b.ink, t); p.ink2 = lerp(a.ink2, b.ink2, t); p.ink3 = lerp(a.ink3, b.ink3, t);
     p.line = lerp(a.line, b.line, t); p.accent = lerp(a.accent, b.accent, t); p.accent2 = lerp(a.accent2, b.accent2, t);
     p.panel = lerp(a.panel, b.panel, t); p.plate = lerp(a.plate, b.plate, t);
@@ -172,24 +356,27 @@ Color coolTint(const Color& c, float amount) {            // a touch of slate bl
 }
 float relLum(const Color& c) { return 0.2126f * c.r * c.r + 0.7152f * c.g * c.g + 0.0722f * c.b * c.b; }   // close enough to linear light
 
-// Contrast between a text colour and the two ends of the background (the worse of the two), like the web's contrast ratio: 1 = invisible, 21 = black on white.
-float contrastOn(const Color& fg, const Color& top, const Color& bottom) {
+// Contrast between a text colour and the ends (plus optional middle stop) of the background (the worse of all), like the web's contrast ratio: 1 = invisible, 21 = black on white.
+float contrastOn3(const Color& fg, const Color& top, const Color& mid, float midMix, const Color& bottom) {
     const float lf = relLum(fg);
     float worst = 1e9f;
-    for (const Color* bg : {&top, &bottom}) {
-        const float lb = relLum(*bg), hi = std::max(lf, lb), lo = std::min(lf, lb);
+    auto check = [&](const Color& bg) {
+        const float lb = relLum(bg), hi = std::max(lf, lb), lo = std::min(lf, lb);
         worst = std::min(worst, (hi + 0.05f) / (lo + 0.05f));
-    }
+    };
+    check(top);
+    if (midMix > 0.01f) check(lerp(lerp(top, bottom, 0.5f), mid, midMix));
+    check(bottom);
     return worst;
 }
 // While the weather moves the background, a text colour can end up nearly the same brightness as it (dark text on a mid-grey sky).
 // Pushes 'fg' toward white or black, whichever reads better, just far enough to reach 'want'. Does nothing when it already does.
-Color keepContrast(const Color& fg, const Color& top, const Color& bottom, float want) {
-    if (contrastOn(fg, top, bottom) >= want) return fg;
+Color keepContrast3(const Color& fg, const Color& top, const Color& mid, float midMix, const Color& bottom, float want) {
+    if (contrastOn3(fg, top, mid, midMix, bottom) >= want) return fg;
     const Color toWhite = {1.f, 1.f, 1.f, fg.a}, toBlack = {0.f, 0.f, 0.f, fg.a};
-    const Color& goal = contrastOn(toWhite, top, bottom) >= contrastOn(toBlack, top, bottom) ? toWhite : toBlack;
+    const Color& goal = contrastOn3(toWhite, top, mid, midMix, bottom) >= contrastOn3(toBlack, top, mid, midMix, bottom) ? toWhite : toBlack;
     float lo = 0.f, hi = 1.f;
-    for (int i = 0; i < 12; ++i) { const float mid = 0.5f * (lo + hi); if (contrastOn(lerp(fg, goal, mid), top, bottom) >= want) hi = mid; else lo = mid; }
+    for (int i = 0; i < 12; ++i) { const float m = 0.5f * (lo + hi); if (contrastOn3(lerp(fg, goal, m), top, mid, midMix, bottom) >= want) hi = m; else lo = m; }
     return lerp(fg, goal, hi);
 }
 }
@@ -203,8 +390,8 @@ Palette moodGeneric(const Palette& in, float gloom, float haze) {
         const float g = gloom;
         if (!in.dark) {
             // a bright page turns into a slate overcast: dark at the top, lighter toward the horizon
-            const Color topT = rgb(0x2F3944), botT = rgb(0x56616D);
-            p.bgTop = lerp(p.bgTop, topT, g * 0.96f); p.bgBottom = lerp(p.bgBottom, botT, g * 0.96f);
+            const Color topT = rgb(0x2F3944), midT = rgb(0x424D58), botT = rgb(0x56616D);
+            p.bgTop = lerp(p.bgTop, topT, g * 0.96f); p.bgMid = lerp(p.bgMid, midT, g * 0.96f); p.bgBottom = lerp(p.bgBottom, botT, g * 0.96f);
             const Color plateT = rgb(0x3E4853);
             p.plate = lerp(p.plate, plateT, g * 0.96f);
             const float Lb = relLum(lerp(p.bgTop, p.bgBottom, 0.5f));
@@ -215,7 +402,7 @@ Palette moodGeneric(const Palette& in, float gloom, float haze) {
             if (flip > 0.5f) p.dark = true;
         } else {
             const float darken = 1.f - 0.52f * g, desat = 0.78f * g, cool = 0.30f * g;
-            for (Color* c : {&p.bgTop, &p.bgBottom, &p.plate}) *c = coolTint(dim(grey(*c, desat), darken), cool);
+            for (Color* c : {&p.bgTop, &p.bgMid, &p.bgBottom, &p.plate}) *c = coolTint(dim(grey(*c, desat), darken), cool);
             p.ink = lerp(p.ink, dim(grey(p.ink, 0.30f), 0.92f), g); p.ink2 = lerp(p.ink2, dim(grey(p.ink2, 0.35f), 0.90f), g); p.ink3 = lerp(p.ink3, dim(grey(p.ink3, 0.35f), 0.88f), g);
             p.accent = lerp(p.accent, dim(grey(p.accent, 0.55f), 0.80f), g); p.accent2 = lerp(p.accent2, dim(grey(p.accent2, 0.50f), 0.78f), g);
             p.panel.a *= 1.f - 0.2f * g;
@@ -227,9 +414,11 @@ Palette moodGeneric(const Palette& in, float gloom, float haze) {
         const float h = haze;
         const bool light = !p.dark;
         const Color fogHi = light ? rgb(0xC8CED4) : rgb(0x3A424C), fogLo = light ? rgb(0xD9DDE1) : rgb(0x2B323B);
-        for (Color* c : {&p.bgTop, &p.bgBottom, &p.plate}) *c = grey(*c, 0.72f * h);
+        for (Color* c : {&p.bgTop, &p.bgMid, &p.bgBottom, &p.plate}) *c = grey(*c, 0.72f * h);
         p.bgTop = lerp(p.bgTop, fogHi, 0.60f * h); p.bgBottom = lerp(p.bgBottom, fogLo, 0.60f * h);
+        p.bgMid = lerp(p.bgMid, lerp(fogHi, fogLo, 0.5f), 0.60f * h);
         p.bgTop = lerp(p.bgTop, p.bgBottom, 0.40f * h);                     // flatter
+        p.bgMid = lerp(p.bgMid, lerp(p.bgTop, p.bgBottom, 0.5f), 0.45f * h);
         p.plate = lerp(p.plate, lerp(p.bgTop, p.bgBottom, 0.5f), 0.7f * h);
         const Color mid = lerp(p.bgTop, p.bgBottom, 0.5f);
         if (light) { p.ink = lerp(p.ink, lerp(p.ink, mid, 0.16f), h); p.ink2 = lerp(p.ink2, lerp(p.ink2, mid, 0.14f), h); p.ink3 = lerp(p.ink3, lerp(p.ink3, mid, 0.12f), h); }
@@ -244,7 +433,7 @@ Palette moodGeneric(const Palette& in, float gloom, float haze) {
 Palette moodNight(const Palette& in, float gloom, float haze) {
     Palette p = in;
     const float w = std::max(gloom, haze);
-    for (Color* c : {&p.bgTop, &p.bgBottom}) *c = dim(satur(*c, 1.0f + 0.35f * w), 1.f - 0.70f * w);
+    for (Color* c : {&p.bgTop, &p.bgMid, &p.bgBottom}) *c = dim(satur(*c, 1.0f + 0.35f * w), 1.f - 0.70f * w);
     p.plate = dim(satur(p.plate, 1.0f + 0.30f * w), 1.f - 0.62f * w);
     p.accent = dim(p.accent, 1.f - 0.06f * w);                                    // the warm accent stays warm
     p.panel.a *= 1.f - 0.25f * w;
@@ -258,8 +447,10 @@ Palette moodTwilight(const Palette& in, float gloom, float haze) {
     const float w = std::max(gloom, haze);
     const float k = 0.92f * w;
     p.bgTop = lerp(in.bgTop, in.twiTop, k); p.bgBottom = lerp(in.bgBottom, in.twiBottom, k);
-    p.bgTop = satur(p.bgTop, 1.f + 0.20f * w); p.bgBottom = satur(p.bgBottom, 1.f + 0.20f * w);
+    p.bgMid = lerp(in.bgMid, lerp(in.twiTop, in.twiBottom, 0.5f), k);
+    p.bgTop = satur(p.bgTop, 1.f + 0.20f * w); p.bgMid = satur(p.bgMid, 1.f + 0.20f * w); p.bgBottom = satur(p.bgBottom, 1.f + 0.20f * w);
     p.bgTop = lerp(p.bgTop, p.bgBottom, 0.26f * haze);                           // fog: softer, flatter, still coloured
+    p.bgMid = lerp(p.bgMid, lerp(p.bgTop, p.bgBottom, 0.5f), 0.26f * haze);
     p.plate = lerp(in.plate, dim(lerp(p.bgTop, p.bgBottom, 0.42f), 0.62f), 0.90f * w);
     p.ink2 = satur(in.ink2, 1.f + 0.15f * w); p.ink3 = satur(in.ink3, 1.f + 0.20f * w);
     p.accent = satur(in.accent, 1.f + 0.12f * w); p.accent2 = satur(in.accent2, 1.f + 0.10f * w);
@@ -284,9 +475,9 @@ Palette moodPalette(const Palette& in, float gloom, float haze) {
     }
     // ---- readability: never let the weather leave text with less contrast than the theme gave it (up to a comfortable level).
     //      Without this, a light theme half way to its slate overcast has dark text on a mid-grey sky and the small italic date nearly vanishes.
-    p.ink  = keepContrast(p.ink,  p.bgTop, p.bgBottom, std::min(7.0f, contrastOn(in.ink,  in.bgTop, in.bgBottom)));
-    p.ink2 = keepContrast(p.ink2, p.bgTop, p.bgBottom, std::min(4.5f, contrastOn(in.ink2, in.bgTop, in.bgBottom)));
-    p.ink3 = keepContrast(p.ink3, p.bgTop, p.bgBottom, std::min(3.0f, contrastOn(in.ink3, in.bgTop, in.bgBottom)));
+    p.ink  = keepContrast3(p.ink,  p.bgTop, p.bgMid, p.bgMidMix, p.bgBottom, std::min(7.0f, contrastOn3(in.ink,  in.bgTop, in.bgMid, in.bgMidMix, in.bgBottom)));
+    p.ink2 = keepContrast3(p.ink2, p.bgTop, p.bgMid, p.bgMidMix, p.bgBottom, std::min(4.5f, contrastOn3(in.ink2, in.bgTop, in.bgMid, in.bgMidMix, in.bgBottom)));
+    p.ink3 = keepContrast3(p.ink3, p.bgTop, p.bgMid, p.bgMidMix, p.bgBottom, std::min(3.0f, contrastOn3(in.ink3, in.bgTop, in.bgMid, in.bgMidMix, in.bgBottom)));
     p.neon *= 1.f - 0.55f * std::max(gloom, haze);
     p.nightness = in.nightness; p.twilight = in.twilight; p.twiTop = in.twiTop; p.twiBottom = in.twiBottom;
     return p;
@@ -341,6 +532,7 @@ struct MemLoader : IDWriteFontFileLoader {
 MemLoader g_loader;
 bool g_loaderRegistered = false;
 template <class T> void rel(T*& p) { if (p) { p->Release(); p = nullptr; } }
+
 } // namespace
 
 // ---------------------------------------------------------------- lifetime
@@ -361,6 +553,8 @@ void Gfx::releaseTarget() {
 void Gfx::shutdown() {
     for (int i = 0; i < F_COUNT; ++i) clearFontOverride((FontId)i);
     for (auto& f : faces_) { rel(f.face1); rel(f.face); f.cache.clear(); }
+    for (auto& f : altClock_) { rel(f.face1); rel(f.face); f.cache.clear(); }
+    rel(tokyoFont_.face1); rel(tokyoFont_.face); tokyoFont_.cache.clear();
     releaseTarget();
     if (dw_ && g_loaderRegistered) { dw_->UnregisterFontFileLoader(&g_loader); g_loaderRegistered = false; }
     rel(wic_); rel(dw_); rel(d2d_);
@@ -398,12 +592,16 @@ bool Gfx::loadFontData(Face& f, const uint8_t* data, size_t size) {
     return true;
 }
 
-bool Gfx::loadFont(FontId id, int resId) {
+bool Gfx::loadFontFace(Face& f, int resId) {
     HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(resId), MAKEINTRESOURCEW(10));
     if (!r) return false;
     HGLOBAL g = LoadResource(nullptr, r);
     if (!g) return false;
-    return loadFontData(faces_[id], (const BYTE*)LockResource(g), SizeofResource(nullptr, r));
+    return loadFontData(f, (const BYTE*)LockResource(g), SizeofResource(nullptr, r));
+}
+
+bool Gfx::loadFont(FontId id, int resId) {
+    return loadFontFace(faces_[id], resId);
 }
 
 bool Gfx::setFontOverride(FontId id, const uint8_t* data, size_t size) {
@@ -450,6 +648,13 @@ bool Gfx::init() {
     if (!g_loaderRegistered) { dw_->RegisterFontFileLoader(&g_loader); g_loaderRegistered = true; }
     bool ok = loadFont(F_DISPLAY, IDR_FONT_SORA200) && loadFont(F_LIGHT, IDR_FONT_SORA300) && loadFont(F_MEDIUM, IDR_FONT_SORA500) &&
               loadFont(F_SERIF, IDR_FONT_SERIF) && loadFont(F_SERIF_I, IDR_FONT_SERIF_I) && loadFont(F_MONO, IDR_FONT_MONO) && loadFont(F_MONO_M, IDR_FONT_MONO_M);
+    // Optional minimalist display clock font faces (present in Meridian.exe; safely skipped in Setup)
+    if (ok) {
+        loadFontFace(altClock_[0], IDR_FONT_OUTFIT200);
+        loadFontFace(altClock_[1], IDR_FONT_JAKARTA200);
+        loadFontFace(altClock_[2], IDR_FONT_GROTESK300);
+        loadFontFace(tokyoFont_, IDR_FONT_TOKYO);
+    }
     return ok;
 }
 
@@ -584,6 +789,15 @@ void Gfx::strokeRoundRect(float x, float y, float w, float h, float r, const Col
 
 void Gfx::vGradientRect(float x, float y, float w, float h, const Color& top, const Color& bottom) {
     ID2D1GradientStopCollection* gs = stops({{0.f, top}, {1.f, bottom}});
+    if (!gs) return;
+    ID2D1LinearGradientBrush* b = nullptr;
+    rt_->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(Point2F(0, y), Point2F(0, y + h)), gs, &b);
+    if (b) { rt_->FillRectangle(RectF(x, y, x + w, y + h), b); b->Release(); }
+    gs->Release();
+}
+
+void Gfx::vGradient3Rect(float x, float y, float w, float h, const Color& top, const Color& mid, const Color& bottom, float midPos) {
+    ID2D1GradientStopCollection* gs = stops({{0.f, top}, {clamp01(midPos), mid}, {1.f, bottom}});
     if (!gs) return;
     ID2D1LinearGradientBrush* b = nullptr;
     rt_->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(Point2F(0, y), Point2F(0, y + h)), gs, &b);
@@ -837,6 +1051,68 @@ float Gfx::textWidth(FontId f, float size, const std::wstring& s, float tracking
 float Gfx::capHeight(FontId f, float size) { return fc(f).cap * size; }
 float Gfx::xHeight(FontId f, float size) { return fc(f).xh * size; }
 
+bool Gfx::rasterizeGlyphMask(FontId id, float size, uint32_t cp, int cellW, int cellH, std::vector<uint8_t>& outAlpha) {
+    outAlpha.assign((size_t)std::max(0, cellW) * (size_t)std::max(0, cellH), 0);
+    if (!dw_ || cellW <= 0 || cellH <= 0 || size <= 0.5f) return false;
+    Face& f = fc(id);
+    if (!f.face) return false;
+    const Glyph& gl = glyph(f, cp);
+    UINT16 gi = gl.index;
+    FLOAT ga = gl.adv * size;
+    DWRITE_GLYPH_RUN run{};
+    run.fontFace = f.face;
+    run.fontEmSize = size;
+    run.glyphCount = 1;
+    run.glyphIndices = &gi;
+    run.glyphAdvances = &ga;
+
+    const float bx = (cellW - ga) * 0.5f;
+    const float by = cellH * 0.5f + f.cap * size * 0.5f + 0.5f;
+
+    IDWriteGlyphRunAnalysis* ana = nullptr;
+    HRESULT hr = dw_->CreateGlyphRunAnalysis(&run, 1.0f, nullptr,
+        DWRITE_RENDERING_MODE_CLEARTYPE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, bx, by, &ana);
+    DWRITE_TEXTURE_TYPE texType = DWRITE_TEXTURE_CLEARTYPE_3x1;
+    if (FAILED(hr) || !ana) {
+        hr = dw_->CreateGlyphRunAnalysis(&run, 1.0f, nullptr,
+            DWRITE_RENDERING_MODE_ALIASED, DWRITE_MEASURING_MODE_NATURAL, bx, by, &ana);
+        texType = DWRITE_TEXTURE_ALIASED_1x1;
+    }
+    if (FAILED(hr) || !ana) return false;
+
+    RECT rc{};
+    hr = ana->GetAlphaTextureBounds(texType, &rc);
+    if (FAILED(hr) || rc.right <= rc.left || rc.bottom <= rc.top) {
+        ana->Release();
+        return true; // valid empty glyph (e.g. space)
+    }
+    const int bw = rc.right - rc.left;
+    const int bh = rc.bottom - rc.top;
+    const int bpp = (texType == DWRITE_TEXTURE_CLEARTYPE_3x1) ? 3 : 1;
+    std::vector<uint8_t> raw((size_t)bw * (size_t)bh * (size_t)bpp, 0);
+    hr = ana->CreateAlphaTexture(texType, &rc, raw.data(), (UINT32)raw.size());
+    ana->Release();
+    if (FAILED(hr)) return false;
+
+    for (int y = 0; y < bh; ++y) {
+        const int dy = rc.top + y;
+        if (dy < 0 || dy >= cellH) continue;
+        for (int x = 0; x < bw; ++x) {
+            const int dx = rc.left + x;
+            if (dx < 0 || dx >= cellW) continue;
+            uint8_t a = 0;
+            if (bpp == 3) {
+                const size_t si = ((size_t)y * (size_t)bw + (size_t)x) * 3u;
+                a = (uint8_t)(((unsigned)raw[si] + (unsigned)raw[si + 1] + (unsigned)raw[si + 2] + 1u) / 3u);
+            } else {
+                a = raw[(size_t)y * (size_t)bw + (size_t)x];
+            }
+            outAlpha[(size_t)dy * (size_t)cellW + (size_t)dx] = a;
+        }
+    }
+    return true;
+}
+
 void Gfx::drawRun(Face& f, float size, float x, float baseline, std::vector<UINT16>& idx, std::vector<float>& adv, ID2D1Brush* brush) {
     if (idx.empty()) return;
     DWRITE_GLYPH_RUN run{};
@@ -912,7 +1188,7 @@ void Gfx::timeText(FontId id, float size, float x, float baseline, const std::ws
 }
 
 std::wstring Gfx::ellipsize(FontId f, float size, const std::wstring& s, float maxW, float tracking) {
-    if (s.empty() || textWidth(f, size, s, tracking) <= maxW) return s;
+    if (s.empty() || textWidth(f, size, s, tracking) <= maxW + 0.05f) return s;
     size_t lo = 0, hi = s.size();
     while (lo < hi) {
         size_t mid = lo + (hi - lo + 1) / 2;
@@ -955,6 +1231,18 @@ Bitmap Gfx::makeBitmap(const uint8_t* data, int w, int h) {
     D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f, 96.f);
     if (SUCCEEDED(rt_->CreateBitmap(D2D1::SizeU(w, h), data, w * 4, bp, &b.bmp))) { b.w = w; b.h = h; }
     return b;
+}
+
+bool Gfx::updateBitmap(Bitmap& b, const uint8_t* data, int w, int h) {
+    if (!rt_ || !data || w < 1 || h < 1) return false;
+    if (b.bmp && b.w == w && b.h == h) {
+        if (SUCCEEDED(b.bmp->CopyFromMemory(nullptr, data, (UINT32)(w * 4)))) return true;
+        freeBitmap(b);
+    } else if (b.bmp) {
+        freeBitmap(b);
+    }
+    b = makeBitmap(data, w, h);
+    return b.bmp != nullptr;
 }
 
 void Gfx::drawBitmap(const Bitmap& b, float cx, float cy, float size, float rotationDeg, float opacity) {

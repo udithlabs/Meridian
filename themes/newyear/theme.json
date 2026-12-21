@@ -1,0 +1,36 @@
+{
+  "id": "newyear",
+  "name": "New Year Dot Matrix",
+  "author": "Meridian",
+  "description": "A real physical LED dot-matrix countdown to the New Year backed by a live ASCII sharks & schooling fish ocean simulation, UTC/Local toggle, dot-matrix clock, year progress LEDs, and a live global midnight-meridian map. Appears automatically from 1 December to 7 January each year.",
+  "version": 1,
+  "yearly": true,
+  "starts": "12-01",
+  "expires": "01-08",
+  "global": false,
+  "weather": false,
+  "base": "night",
+  "palette": {
+    "bgTop": "#03050A",
+    "bgBottom": "#050912",
+    "ink": "#FFF8E7",
+    "ink2": "#66D6FF",
+    "ink3": "#7EA3BE",
+    "line": "#1680B8",
+    "accent": "#FF8C1A",
+    "accent2": "#14B4FF",
+    "panel": "#081220",
+    "plate": "#050B14",
+    "dark": true
+  },
+  "faces": [
+    {
+      "id": "countdown",
+      "name": "New Year",
+      "fps": 60,
+      "layers": [
+        { "type": "dotmatrix" }
+      ]
+    }
+  ]
+}

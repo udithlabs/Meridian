@@ -30,6 +30,12 @@
 using namespace app;
 using util::fmt;
 
+#ifndef DWMWA_EXTENDED_FRAME_BOUNDS
+#define DWMWA_EXTENDED_FRAME_BOUNDS 9
+#endif
+#ifndef DWMWA_CLOAKED
+#define DWMWA_CLOAKED 14
+#endif
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
@@ -85,7 +91,8 @@ struct Globals {
     HWND hwnd = nullptr;
     gfx::Gfx gfx;
     App app;
-    std::wstring settingsPath, forecastCache, airCache, logPath, holPath;
+    std::wstring settingsPath, forecastCache, airCache, forecastHomeCache, airHomeCache, logPath, holPath;
+    static constexpr UINT_PTR kSizeMoveUrgentTimerId = 0x51A0;
     double holMTime = -1, holCheckAt = 0;           // holidays.txt: when it was last changed (0 = no file) and when to look again
     bool running = true;
     WINDOWPLACEMENT prevPl{};
@@ -103,6 +110,11 @@ struct Globals {
     bool sirenOn = false; double sirenStart = 0; ULONGLONG sirenStartMs = 0;
     bool quakeAlarmOn = false; double quakeAlarmStart = 0; ULONGLONG quakeAlarmStartMs = 0;
     bool inModalPump = false, inRenderFrame = false, suppressCtxMenu = false, suppressSpaceChar = false;
+    bool inSizeMove = false, sizeMoveResized = false, sizeMoveNeedsPaint = false, winMinimized = false;
+    bool winHidden = false;                         // true when minimized, cloaked (other virtual desktop), behind Win+D Show Desktop, or fully covered
+    int keepAwakeState = -1;                        // -1 unknown, 0 ES_CONTINUOUS only, 1 holding ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
+    double keepAwakeCheckAt = 0;                    // throttled periodic visibility & keep-awake re-check (every 0.5 s)
+    bool ownCapture = false;                        // true ONLY while Meridian itself holds mouse capture via SetCapture (never Windows' move/size loop)
     bool finishHandled = false, focusFinishHandled = false, ringHandled = false;
     long long lastChimeHour = -1;                   // tracks hour index for optional soft hourly chime (never chimes on startup)
     unsigned lastCaption = 0xFFFFFFFFu;
@@ -302,6 +314,8 @@ void weatherLog(const std::string& line) {
 // library's shutdown can take seconds on some PCs (a graphics driver that is still waking up). Windows keeps the screen on a bare grey desktop until
 // the saver has ended, so the quickest way back is to end the process and let Windows take the window away.
 [[noreturn]] void saverQuit(const char* why) {
+    G.keepAwakeState = 0;
+    SetThreadExecutionState(ES_CONTINUOUS);
     if (G.leaving) weatherLog(fmt("Saver: gone %.2f s after the keyboard or mouse was used (%s)", unixNow() - G.leaveAt, why));
     saver::finish();
     TerminateProcess(GetCurrentProcess(), 0);
@@ -475,7 +489,10 @@ struct StormWorker {
 };
 StormWorker SW;
 
-void applyStormConfig() { SW.configure(G.app.st.stormWatch); }
+void applyStormConfig() {
+    G.app.st.worldStorms = G.app.st.stormWatch;
+    SW.configure(G.app.st.stormWatch);
+}
 
 // called every frame: take a finished download, and re-check which storms are near when the place, radius or switch changed
 void pollStorms() {
@@ -519,15 +536,46 @@ void startQuakeWorker() {
              [](const std::string& msg) { weatherLog(msg); });
 }
 
-void applyQuakeConfig() { QW.configure(G.app.st.quakeWatch && G.app.located); }
+void applyQuakeConfig() {
+    G.app.st.worldQuakes = G.app.st.quakeWatch;
+    QW.configure(G.app.st.quakeWatch);
+}
+
+// ---------------------------------------------------------------- World tab background poller (CelesTrak, Crew, NOAA OVATION, opt-in NASA GIBS; storms/quakes share core SW & QW!)
+world::Poller WORLDW;
+double gWorldPollAt = 0.0;
+
+void applyWorldConfig() {
+    const Settings& st = G.app.st;
+    const bool wantSats = st.worldSatIss || st.worldSatCss || st.worldSatHubble || st.worldSatNoaa20 || st.worldSatTerra || st.worldIssChime;
+    WORLDW.configure(dataDir(true), wantSats, st.worldCrew, st.worldAurora, st.worldEarthImg);
+}
+
+void pollWorld(double now) {
+    if (now - gWorldPollAt < 0.8) return;
+    gWorldPollAt = now;
+    WORLDW.snapshot(G.app.worldData);
+}
 
 void flashIfMinimized();
 void command(int id);
 void renderFrame();
 
+void acquireOwnCapture(HWND hwnd) {
+    if (!hwnd) return;
+    SetCapture(hwnd);
+    G.ownCapture = (GetCapture() == hwnd);
+}
+
+void releaseOwnCapture(HWND hwnd) {
+    if (!G.ownCapture) return;
+    G.ownCapture = false;
+    if (hwnd && GetCapture() == hwnd) ReleaseCapture();
+}
+
 void stopAboutScroll(HWND hwnd) {
     G.app.stopAboutScrollModes();
-    if (hwnd && GetCapture() == hwnd) ReleaseCapture();
+    releaseOwnCapture(hwnd);
 }
 
 void pollQuakes() {
@@ -581,23 +629,31 @@ void applyWeatherConfig() {
 }
 
 void loadWeatherCache() {
-    std::string txt;
-    if (!readFile(G.forecastCache, txt)) return;
-    size_t nl = txt.find('\n'); if (nl == std::string::npos) return;
-    int id; double la, lo; if (sscanf(txt.c_str(), "%d %lf,%lf", &id, &la, &lo) != 3) return;
-    if (id < 0 || id >= weather::PV_COUNT) return;
-    if (!std::isfinite(la) || !std::isfinite(lo) || std::fabs(la) > 90.0 || std::fabs(lo) > 180.0) return;
-    if (std::fabs(la - G.app.st.geo.lat) > 0.01 || std::fabs(lo - G.app.st.geo.lon) > 0.01) return;
-    weather::Data d; std::string err;
-    bool dynTz = false;
-    d.utcOffset = G.app.placeIdx >= 0 ? resolvePlaceOffset(G.app.st.geo, weather::Data{}, unixNow(), &dynTz) : localOffset(unixNow());
-    d.hasUtcOffset = dynTz || G.app.placeIdx < 0;
-    if (!weather::parseProvider(id, txt.substr(nl + 1), la, lo, d, err)) return;
-    if (!d.hasAir) {
-        std::string air; if (readFile(G.airCache, air)) weather::parseAirCache(air, la, lo, unixNow(), 6 * 3600.0, d, err);
+    auto tryPair = [](const std::wstring& wxPath, const std::wstring& airPath) -> bool {
+        std::string txt;
+        if (!readFile(wxPath, txt)) return false;
+        size_t nl = txt.find('\n'); if (nl == std::string::npos) return false;
+        int id; double la, lo; if (sscanf(txt.c_str(), "%d %lf,%lf", &id, &la, &lo) != 3) return false;
+        if (id < 0 || id >= weather::PV_COUNT) return false;
+        if (!std::isfinite(la) || !std::isfinite(lo) || std::fabs(la) > 90.0 || std::fabs(lo) > 180.0) return false;
+        if (std::fabs(la - G.app.st.geo.lat) > 0.01 || std::fabs(lo - G.app.st.geo.lon) > 0.01) return false;
+        weather::Data d; std::string err;
+        bool dynTz = false;
+        d.utcOffset = G.app.placeIdx >= 0 ? resolvePlaceOffset(G.app.st.geo, weather::Data{}, unixNow(), &dynTz) : localOffset(unixNow());
+        d.hasUtcOffset = dynTz || G.app.placeIdx < 0;
+        if (!weather::parseProvider(id, txt.substr(nl + 1), la, lo, d, err)) return false;
+        if (!d.hasAir) {
+            std::string air; if (readFile(airPath, air)) weather::parseAirCache(air, la, lo, unixNow(), 6 * 3600.0, d, err);
+        }
+        d.fetched = fileMTime(wxPath);
+        G.app.wx = d;
+        return true;
+    };
+    if (tryPair(G.forecastCache, G.airCache)) return;
+    // B12: When home is active and Setup preserved a saved city's forecast.json, load home's dedicated preloaded cache.
+    if (G.app.placeIdx < 0 && !G.forecastHomeCache.empty()) {
+        (void)tryPair(G.forecastHomeCache, G.airHomeCache);
     }
-    d.fetched = fileMTime(G.forecastCache);
-    G.app.wx = d;
 }
 
 void pollWeather() {
@@ -658,11 +714,117 @@ void applyTopmost() {
     }
 }
 
-// Holding the screen awake all day suits a clock that is plugged in. On the battery it would only drain it, so it lets go there
-// (and takes hold again when the charger comes back: see PBT_APMPOWERSTATUSCHANGE in WndProc).
-void applyKeepAwake() {
-    const bool hold = G.app.st.keepAwake && !robust::onBattery();
+// Returns true when Meridian's normal window is completely invisible to the user:
+// minimized, hidden, cloaked on another Virtual Desktop (DWMWA_CLOAKED), behind Windows' Show Desktop
+// (Win+D raising WorkerW/Progman with SHELLDLL_DefView), or 100% covered by opaque top-level windows above it.
+bool isWindowHiddenFromDesktop(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return true;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof cloaked)) && cloaked != 0) return true;
+
+    auto visibleRectOf = [](HWND w, RECT& out) -> bool {
+        if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &out, sizeof out))) return true;
+        return GetWindowRect(w, &out) != FALSE;
+    };
+
+    RECT myRc{};
+    if (!visibleRectOf(hwnd, myRc)) return false;
+    const int vsL = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vsT = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vsW = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const int vsH = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (vsW > 0 && vsH > 0) {
+        myRc.left   = std::max<LONG>(myRc.left, vsL);
+        myRc.top    = std::max<LONG>(myRc.top, vsT);
+        myRc.right  = std::min<LONG>(myRc.right, vsL + vsW);
+        myRc.bottom = std::min<LONG>(myRc.bottom, vsT + vsH);
+    }
+    if (myRc.right - myRc.left <= 2 || myRc.bottom - myRc.top <= 2) return true;
+
+    RECT rem = myRc;
+    int guard = 0;
+    for (HWND w = GetWindow(hwnd, GW_HWNDPREV); w && guard < 512; w = GetWindow(w, GW_HWNDPREV), ++guard) {
+        if (!IsWindowVisible(w) || IsIconic(w)) continue;
+        DWORD wCloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &wCloaked, sizeof wCloaked)) && wCloaked != 0) continue;
+
+        wchar_t cls[64]{};
+        const int cn = GetClassNameW(w, cls, 64);
+        if (cn > 0 && (_wcsicmp(cls, L"WorkerW") == 0 || _wcsicmp(cls, L"Progman") == 0) &&
+            FindWindowExW(w, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr) {
+            return true;                                            // Win+D / Show Desktop raised the desktop view above Meridian
+        }
+
+        const bool isTaskbar = (cn > 0 && (_wcsicmp(cls, L"Shell_TrayWnd") == 0 || _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0));
+        if (!isTaskbar) {
+            const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+            if (ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) continue;
+            if (ex & WS_EX_LAYERED) {
+                BYTE alpha = 255; DWORD flags = 0;
+                if (!GetLayeredWindowAttributes(w, nullptr, &alpha, &flags) || (flags & LWA_COLORKEY) || ((flags & LWA_ALPHA) && alpha < 250))
+                    continue;
+            }
+            RECT rgnBox{};
+            if (GetWindowRgnBox(w, &rgnBox) == COMPLEXREGION) continue;
+        }
+
+        RECT wRc{};
+        if (!visibleRectOf(w, wRc)) continue;
+        if (wRc.right <= rem.left || wRc.left >= rem.right || wRc.bottom <= rem.top || wRc.top >= rem.bottom) continue;
+
+        if (wRc.left <= rem.left + 2 && wRc.right >= rem.right - 2) {
+            if (wRc.top <= rem.top + 2) rem.top = std::max(rem.top, wRc.bottom);
+            if (wRc.bottom >= rem.bottom - 2) rem.bottom = std::min(rem.bottom, wRc.top);
+        }
+        if (wRc.top <= rem.top + 2 && wRc.bottom >= rem.bottom - 2) {
+            if (wRc.left <= rem.left + 2) rem.left = std::max(rem.left, wRc.right);
+            if (wRc.right >= rem.right - 2) rem.right = std::min(rem.right, wRc.left);
+        }
+        if (rem.right - rem.left <= 2 || rem.bottom - rem.top <= 2) return true;
+    }
+    return false;
+}
+
+// Normal window: holds the screen awake while visible on AC power; lets go on battery or whenever hidden (minimized,
+// Win+D Show Desktop, another Virtual Desktop, or fully covered) so display sleep and the Windows screen saver work cleanly.
+// Screen saver: keeps the display & PC awake by default while actively showing (it is a screensaver, so it handles display/sleep
+// itself until you return or its Away sleep/shutdown timer finishes), unless the user explicitly opts in to
+// Settings > Away > "Let Windows sleep timers override" (`saver_keep_awake=0`). Always releases on wake or before sleeping.
+void applyKeepAwake(bool force = false) {
+    bool hold = false;
+    if (G.saver) {
+        G.winHidden = false;
+        const bool activeSaver = G.hwnd && !G.leaving && !G.gfx.occluded();
+        hold = G.app.st.saverKeepAwake && activeSaver;
+    } else {
+        const bool hidden = !G.hwnd || isWindowHiddenFromDesktop(G.hwnd) || G.gfx.occluded();
+        G.winHidden = hidden;
+        hold = G.app.st.keepAwake && !robust::onBattery() && !hidden;
+    }
+    const int want = hold ? 1 : 0;
+    if (!force && want == G.keepAwakeState) return;
+    G.keepAwakeState = want;
     SetThreadExecutionState(hold ? (ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) : ES_CONTINUOUS);
+}
+
+// Records the restored windowed bounds only when the window is in a genuine normal (non-maximized, non-minimized,
+// non-fullscreen, non-Aero-Snapped-full-monitor) state so maximized/snapped edges never corrupt settings.ini.
+bool saveWindowBounds(HWND hwnd) {
+    if (G.saver || G.app.st.fullscreen || G.inSizeMove || !hwnd || IsZoomed(hwnd) || IsIconic(hwnd)) return false;
+    RECT r{};
+    if (!GetWindowRect(hwnd, &r)) return false;
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    if (w < 560 || h < 360) return false;
+    MONITORINFO mi{sizeof mi};
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+        const int workW = mi.rcWork.right - mi.rcWork.left;
+        const int workH = mi.rcWork.bottom - mi.rcWork.top;
+        if (isFullWorkAreaRect(w, h, workW, workH)) return false;
+    }
+    Settings& st = G.app.st;
+    if (r.left == st.winX && r.top == st.winY && w == st.winW && h == st.winH) return false;
+    st.winX = r.left; st.winY = r.top; st.winW = w; st.winH = h;
+    return true;
 }
 
 void setFullscreen(bool fs) {
@@ -688,15 +850,16 @@ void setFullscreen(bool fs) {
 
 void setFace(int f) {
     App& a = G.app;
+    a.dockNav.active = false;
     f = (f % FACE_COUNT + FACE_COUNT) % FACE_COUNT;
     if (f == a.st.face) return;
     a.st.face = f; a.faceChangedAt = unixNow(); a.glass.resetFaceSlides(); markDirty();
-    if (f == FACE_WIDGETS) { a.wgtRot.cur = a.wgtRot.prev = -1; }          // start again from the first page
 }
 
 // an extra tab from a theme pack ("pack/face")
 void setPackFace(const std::string& key) {
     App& a = G.app; themes::Pack* p = nullptr; themes::Face* f = nullptr;
+    a.dockNav.active = false;
     if (!themes::findFace(key, p, f) || !p->live(a.now, a.tzOff)) return;
     if (a.st.face == FACE_PACK && a.st.facePack == key) return;
     a.st.face = FACE_PACK; a.st.facePack = key; a.faceChangedAt = unixNow(); a.glass.resetFaceSlides(); markDirty();
@@ -901,7 +1064,7 @@ void command(int id) {
     switch (id) {
         case CMD_TOPMOST: applyTopmost(); toast(a.st.topmost ? L"Kept on top" : L"Normal window"); break;
         case CMD_FULLSCREEN: setFullscreen(!a.st.fullscreen); break;
-        case CMD_KEEPAWAKE: applyKeepAwake(); break;
+        case CMD_KEEPAWAKE: applyKeepAwake(true); break;
         case CMD_WEATHER_CFG: applyWeatherConfig(); break;
         case CMD_STORM_CFG: applyStormConfig(); break;
         case CMD_STORM_REFRESH: if (!a.st.stormWatch) toast(L"Turn on Show storms near me first"); else { SW.request(); a.stormBusy = true; toast(L"Asking for storm reports"); } break;
@@ -912,7 +1075,7 @@ void command(int id) {
             applyQuakeConfig();
             if (!a.st.quakeSound) quakeAlarmStop();
             if (!a.st.quakeWatch) { a.quakeDemoActive = false; a.quakeDemoUntil = 0.0; quakeAlarmStop(); }
-            else if (!wasOn && a.located) { a.quakeBusy = true; }
+            else if (!wasOn) { a.quakeBusy = true; }
             a.quakesChanged();
             break;
         }
@@ -944,6 +1107,9 @@ void command(int id) {
         case CMD_QUAKE_DISMISS:
             if (!a.dismissActiveQuake(unixNow()).empty()) command(CMD_SAVE_NOW);
             quakeAlarmStop();
+            break;
+        case CMD_WORLD_CFG:
+            applyWorldConfig();
             break;
         case CMD_WEATHER_REFRESH: applyWeatherConfig(); a.wxStatus = "Refreshing…"; requestWeatherForCurrentPlace(); break;
         case CMD_GEO: applyPlaceChange(); break;
@@ -1082,7 +1248,8 @@ void perform(int id) {
         stopAboutScroll(G.hwnd); a.showHelp = false; a.showSettings = !a.showSettings; a.dockT = a.dockTarget = 0; a.glass.cancelHold();
         if (!a.showSettings) { a.textTarget = nullptr; a.settingsFocus = -1; a.settingsFocusKey.clear(); markDirty(); }
     }
-    else if (id == HIT_DOCK_BG || id == HIT_FCARD_CLOCK || id == HIT_FCARD_WEATHER || id == HIT_SKY_AQI) { /* passive: absorbs clicks / tactile Liquid Glass touch cards & AQI pill */ }
+    else if (id == HIT_DOCK_BG || id == HIT_FCARD_CLOCK || id == HIT_FCARD_WEATHER || id == HIT_SKY_AQI ||
+             id == HIT_LIVE_TIMER || id == HIT_LIVE_STOPWATCH || id == HIT_LIVE_ALARM || id == HIT_QUIET_WEATHER) { /* passive: absorbs clicks / tactile Liquid Glass touch cards & informational live timer card */ }
     else if (id == HIT_PANEL_PREV) a.skyRot.pending = -1;
     else if (id == HIT_PANEL_NEXT) a.skyRot.pending = 1;
     else if (id == HIT_WGT_PREV) a.wgtRot.pending = -1;
@@ -1109,8 +1276,30 @@ void perform(int id) {
     else if (id == HIT_SKY_VIEW_DOME) { a.st.skyViewMode = 0; markDirty(); toast(L"Sky Dome"); }
     else if (id == HIT_SKY_VIEW_ORRERY) { a.st.skyViewMode = 1; markDirty(); toast(L"Solar System Orrery"); }
     else if (id == HIT_QUAKE_DISMISS) { command(CMD_QUAKE_DISMISS); }
+    else if (id == HIT_LIVE_OPEN) {
+        if (!(a.dockNav.active && a.dockNav.targetFace == FACE_TIMER)) {
+            int wantMode = t.mode;
+            if (t.ringing) wantMode = 2;
+            else if (t.finished || a.liveTimerActive()) wantMode = 0;
+            else if (a.liveStopwatchActive()) wantMode = 1;
+            else if (a.liveAlarmActive()) wantMode = 2;
+            if (a.st.face == FACE_TIMER) {
+                t.mode = wantMode;
+                t.entry.clear();
+                markDirty();
+            } else {
+                if (a.dockT < 0.08f) a.glass.resetSlide(glassfx::SLIDE_DOCK_FACE);
+                a.dockNav = {};
+                a.dockNav.active = true;
+                a.dockNav.targetFace = FACE_TIMER;
+                a.dockNav.targetTimerMode = wantMode;
+                a.lastMouseMove = unixNow();
+            }
+        }
+    }
 }
 
+// @hidden
 void handleSecretKey(wchar_t kch) {
     App& a = G.app;
     const auto act = ufoaudio::feedSecretChar(a.secretBuf, kch);
@@ -1156,17 +1345,6 @@ void handleSecretKey(wchar_t kch) {
                 : L"Music stopped");
             break;
         }
-        case ufoaudio::SecretAction::ToggleAudioTest: {
-            const auto nowTrack = ufoaudio::toggleTrack(ufoaudio::Track::AudioTest);
-            toast(nowTrack == ufoaudio::Track::AudioTest
-                ? L"Now playing \xB7 Audio test track (type again or stopaudiotest to stop)"
-                : L"Music stopped");
-            break;
-        }
-        case ufoaudio::SecretAction::StopAudioTest:
-            ufoaudio::stopTrack();
-            toast(L"Music stopped");
-            break;
         case ufoaudio::SecretAction::ToggleJukebox: {
             const bool on = ufoaudio::toggleJukebox();
             toast(on
@@ -1193,23 +1371,65 @@ void dismissAlerts() {
     markDirty();
 }
 
+bool isIncenseFocus(const App& a) {
+    return !a.showSettings && !a.showHelp && a.st.face == FACE_FOCUS && a.st.focusStyle == 1;
+}
+
 void onKey(WPARAM vk, bool shift, bool ctrl, bool alt, bool repeat) {
     App& a = G.app; Settings& st = a.st; TimerState& t = a.timer; FocusState& fc = a.focus;
     bool timerFace = st.face == FACE_TIMER;
     bool focusFace = st.face == FACE_FOCUS;
+    bool incenseMode = isIncenseFocus(a);
     if (alt && vk == VK_RETURN) { setFullscreen(!st.fullscreen); return; }
     if (textKey(vk, ctrl, shift)) return;                           // (typing keeps repeating)
+    if (incenseMode && a.incenseCustomEdit) {
+        if (vk == VK_ESCAPE) { a.incenseCustomEdit = false; a.incenseCustomInput.clear(); return; }
+        if (vk == VK_F11) { setFullscreen(!st.fullscreen); return; }
+        if (vk == VK_OEM_COMMA) {
+            a.incenseCustomEdit = false; a.incenseCustomInput.clear();
+            stopAboutScroll(G.hwnd); a.showSettings = true; a.dockT = a.dockTarget = 0; a.glass.cancelHold();
+            return;
+        }
+        if (vk == VK_BACK) { if (!a.incenseCustomInput.empty()) a.incenseCustomInput.pop_back(); return; }
+        if (vk == VK_RETURN) { app::incenseLight(a); markDirty(); return; }
+        // Let WM_CHAR handle digits and ':'; swallow navigation/letter hotkeys while typing custom time
+        return;
+    }
     // Holding a key down sends it again and again. Only the keys that adjust something should repeat (arrows, + and -, Backspace, the brightness
     // brackets). A held S, C, H, P, K, B, M, T, N, W, R or G would flip the setting back and forth, refresh the weather over and over, or open settings.ini
     // in a new window each time; a held digit would type the same digit again.
     if (repeat && vk != VK_LEFT && vk != VK_RIGHT && vk != VK_UP && vk != VK_DOWN && vk != VK_ADD && vk != VK_SUBTRACT &&
         vk != VK_OEM_PLUS && vk != VK_OEM_MINUS && vk != VK_BACK && vk != VK_OEM_4 && vk != VK_OEM_6 && vk != VK_TAB &&
         vk != VK_PRIOR && vk != VK_NEXT) return;
+    // @hidden Silent global audio trigger active on any Meridian tab (when not typing inside a text field)
+    if (!ctrl && !alt && !repeat && !a.textTarget) {
+        wchar_t gch = 0;
+        if (vk >= 'A' && vk <= 'Z') gch = (wchar_t)vk;
+        else if (vk == VK_BACK) gch = L'\b';
+        if (gch) {
+            const double tKey = unixNow();
+            if (tKey - a.globalAudioAt > 2.8) a.globalAudioBuf.clear();
+            a.globalAudioAt = tKey;
+            bool inPrefix = false;
+            const auto ga = ufoaudio::feedGlobalAudioChar(a.globalAudioBuf, gch, &inPrefix);
+            if (ga == ufoaudio::GlobalAudioAction::Toggle) {
+                a.toast.clear();
+                ufoaudio::toggleTrack(ufoaudio::Track::AudioTest);
+                return;
+            }
+            if (ga == ufoaudio::GlobalAudioAction::Stop) {
+                a.toast.clear();
+                ufoaudio::stopTrack();
+                return;
+            }
+            if (inPrefix) return;
+        }
+    }
     if (a.showSettings && !a.showHelp) {
         const bool hadText = (a.textTarget != nullptr);
         if (a.settingsKey((unsigned)vk, shift)) {      // Tab/Space/Enter focus + What's new scrolling
             if (!hadText && vk == VK_SPACE && a.textTarget != nullptr) G.suppressSpaceChar = true;
-            if (!a.aboutScrollDrag && !a.midScrollHold && G.hwnd && GetCapture() == G.hwnd) ReleaseCapture();
+            if (!a.aboutScrollDrag && !a.midScrollHold) releaseOwnCapture(G.hwnd);
             invalidate();
             return;
         }
@@ -1220,6 +1440,7 @@ void onKey(WPARAM vk, bool shift, bool ctrl, bool alt, bool repeat) {
         if (a.activeQuakeAlert()) { command(CMD_QUAKE_DISMISS); return; }
         if (a.showSettings) { a.showSettings = false; a.textTarget = nullptr; a.settingsFocus = -1; a.settingsFocusKey.clear(); stopAboutScroll(G.hwnd); a.glass.cancelHold(); markDirty(); }
         else if (t.finished || t.ringing || fc.finished) dismissAlerts();
+        else if (st.face == FACE_PACK && a.packKey(VK_ESCAPE)) markDirty();
         else if (st.fullscreen) setFullscreen(false);
         return;
     }
@@ -1258,32 +1479,44 @@ void onKey(WPARAM vk, bool shift, bool ctrl, bool alt, bool repeat) {
             if (t.mode == 0 && t.running) { toast(L"Pause the timer (Space) to type a new time"); return; }       // typing a time used to stop a running countdown and reset it
             a.timerDigit(digit); markDirty();
         } else if (focusFace) {
-            if (fc.finished) dismissAlerts();
-            if (fc.running) { toast(L"Pause Focus (Space) to type a new time"); return; }
-            a.focusDigit(digit); markDirty();
+            if (incenseMode) {
+                if (!fc.running && !fc.finished) {
+                    a.incenseCustomEdit = true;
+                    a.incenseCustomInput.assign(1, (wchar_t)(L'0' + digit));
+                }
+            } else {
+                if (fc.finished) dismissAlerts();
+                if (fc.running) { toast(L"Pause Focus (Space) to type a new time"); return; }
+                a.focusDigit(digit); markDirty();
+            }
         }
         else if (!timerFace && !focusFace && digit >= 1) gotoFaceIndex(digit - 1);
         return;
     }
     switch (vk) {
-        case VK_TAB: if (st.face == FACE_SKY || st.face == FACE_WIDGETS) { a.panelNext(shift ? -1 : 1); markDirty(); }
+        case VK_TAB: if (st.face == FACE_SKY) { a.panelNext(shift ? -1 : 1); markDirty(); }
                      else if (st.face == FACE_PACK && a.packKey(VK_TAB)) markDirty();         // a theme tab's own button (themes/README.txt: "key")
                      return;
         case 'T': cycleTheme(shift ? -1 : 1); return;
         case VK_SPACE: case VK_RETURN:
             if (t.finished || t.ringing || fc.finished) { dismissAlerts(); return; }
             if (timerFace) { a.timerStartPause(); markDirty(); }
-            else if (focusFace) { a.focusStartPause(); markDirty(); }
+            else if (focusFace) {
+                if (incenseMode) {
+                    if (vk == VK_SPACE && fc.running) { a.incensePeek = true; }
+                    else if (!fc.running) { app::incenseLight(a); markDirty(); }
+                } else { a.focusStartPause(); markDirty(); }
+            }
             else if (st.face == FACE_PACK && a.packKey((int)vk)) markDirty();
             return;
-        case 'R': if (timerFace) { a.timerReset(); markDirty(); } else if (focusFace) { a.focusReset(); markDirty(); } else if (shift) { a.wx = weather::Data(); requestWeatherForCurrentPlace(); } return;
+        case 'R': if (timerFace) { a.timerReset(); markDirty(); } else if (focusFace) { a.focusReset(); a.incensePeek = false; a.incenseDrag = false; a.incenseCustomEdit = false; a.incenseCustomInput.clear(); markDirty(); } else if (shift) { a.wx = weather::Data(); requestWeatherForCurrentPlace(); } return;
         case 'L': if (timerFace) { a.stopwatchLap(); markDirty(); } return;
-        case VK_BACK: if (timerFace) { a.timerBackspace(); markDirty(); } else if (focusFace) { a.focusBackspace(); markDirty(); } return;
+        case VK_BACK: if (timerFace) { a.timerBackspace(); markDirty(); } else if (focusFace && !incenseMode) { a.focusBackspace(); markDirty(); } return;
         case 'O': if (st.face == FACE_SKY) { st.skyViewMode = st.skyViewMode == 0 ? 1 : 0; markDirty(); toast(st.skyViewMode == 1 ? L"Solar System Orrery" : L"Sky Dome"); } return;
-        case VK_ADD: case VK_OEM_PLUS: if (timerFace) { timerAdjustKey(+1, shift); markDirty(); } else if (focusFace) { a.focusAdjust((shift ? 600.0 : 60.0)); markDirty(); } return;
-        case VK_SUBTRACT: case VK_OEM_MINUS: if (timerFace) { timerAdjustKey(-1, shift); markDirty(); } else if (focusFace) { a.focusAdjust((shift ? -600.0 : -60.0)); markDirty(); } return;
-        case VK_UP: if (timerFace) { timerAdjustKey(+1, shift); markDirty(); } else if (focusFace) { a.focusAdjust((shift ? 600.0 : 60.0)); markDirty(); } else if (st.face == FACE_PACK && a.packKey(VK_UP)) markDirty(); return;
-        case VK_DOWN: if (timerFace) { timerAdjustKey(-1, shift); markDirty(); } else if (focusFace) { a.focusAdjust((shift ? -600.0 : -60.0)); markDirty(); } else if (st.face == FACE_PACK && a.packKey(VK_DOWN)) markDirty(); return;
+        case VK_ADD: case VK_OEM_PLUS: if (timerFace) { timerAdjustKey(+1, shift); markDirty(); } else if (focusFace && (!incenseMode || (!fc.running && !fc.finished))) { a.focusAdjust((shift ? 600.0 : 60.0)); markDirty(); } return;
+        case VK_SUBTRACT: case VK_OEM_MINUS: if (timerFace) { timerAdjustKey(-1, shift); markDirty(); } else if (focusFace && (!incenseMode || (!fc.running && !fc.finished))) { a.focusAdjust((shift ? -600.0 : -60.0)); markDirty(); } return;
+        case VK_UP: if (timerFace) { timerAdjustKey(+1, shift); markDirty(); } else if (focusFace && (!incenseMode || (!fc.running && !fc.finished))) { a.focusAdjust((shift ? 600.0 : 60.0)); markDirty(); } else if (st.face == FACE_PACK && a.packKey(VK_UP)) markDirty(); return;
+        case VK_DOWN: if (timerFace) { timerAdjustKey(-1, shift); markDirty(); } else if (focusFace && (!incenseMode || (!fc.running && !fc.finished))) { a.focusAdjust((shift ? -600.0 : -60.0)); markDirty(); } else if (st.face == FACE_PACK && a.packKey(VK_DOWN)) markDirty(); return;
         case 'S': st.seconds = !st.seconds; toast(st.seconds ? L"Seconds on" : L"Seconds off"); markDirty(); return;
         case 'C': st.useF = !st.useF; toast(st.useF ? L"Fahrenheit" : L"Celsius"); markDirty(); return;
         case 'H': st.h24 = !st.h24; a.minuteCacheAt = -1e9; a.dayIndex = -1; toast(st.h24 ? L"24-hour clock" : L"12-hour clock"); markDirty(); return;
@@ -1302,7 +1535,7 @@ void onKey(WPARAM vk, bool shift, bool ctrl, bool alt, bool repeat) {
         case 'W': a.wxStatus = "Refreshing…"; requestWeatherForCurrentPlace(); toast(L"Refreshing weather"); return;
         case 'N': switchPlace(); return;
         case 'M': st.pixelShift = !st.pixelShift; toast(st.pixelShift ? L"Burn-in shift on" : L"Burn-in shift off"); markDirty(); return;
-        case 'K': st.keepAwake = !st.keepAwake; applyKeepAwake(); toast(st.keepAwake ? L"Keeping the screen awake" : L"Screen may sleep"); markDirty(); return;
+        case 'K': st.keepAwake = !st.keepAwake; applyKeepAwake(true); toast(st.keepAwake ? L"Keeping the screen awake" : L"Screen may sleep"); markDirty(); return;
         case 'G': openSettingsIni(); return;
         default: break;
     }
@@ -1316,7 +1549,7 @@ void showContextMenu(HWND hwnd, POINT pt) {                       // pt in scree
     enum { M_THEME = 1, M_FULL, M_TOP, M_AWAKE, M_SHIFT, M_DIM, M_START, M_SETTINGS, M_HELP, M_EXIT, M_FACE0 = 100 };
     HMENU menu = CreatePopupMenu(), faces = CreatePopupMenu();
     if (!menu || !faces) { if (menu) DestroyMenu(menu); if (faces) DestroyMenu(faces); return; }
-    static const wchar_t* const builtin[FACE_COUNT] = {L"Sky", L"Quiet", L"Timer", L"Almanac", L"Widgets", L"Focus"};
+    static const wchar_t* const builtin[FACE_COUNT] = {L"Sky", L"Quiet", L"Timer", L"Almanac", L"World", L"Focus", L"ASCII"};
     const auto fl = faceList();
     for (size_t i = 0; i < fl.size() && i < 60; ++i) {
         std::wstring label = L"Theme pack";
@@ -1353,7 +1586,7 @@ void showContextMenu(HWND hwnd, POINT pt) {                       // pt in scree
         case M_THEME: cycleTheme(1); break;
         case M_FULL: setFullscreen(!st.fullscreen); break;
         case M_TOP: st.topmost = !st.topmost; applyTopmost(); toast(st.topmost ? L"Kept on top" : L"Normal window"); markDirty(); break;
-        case M_AWAKE: st.keepAwake = !st.keepAwake; applyKeepAwake(); toast(st.keepAwake ? L"Keeping the screen awake" : L"Screen may sleep"); markDirty(); break;
+        case M_AWAKE: st.keepAwake = !st.keepAwake; applyKeepAwake(true); toast(st.keepAwake ? L"Keeping the screen awake" : L"Screen may sleep"); markDirty(); break;
         case M_SHIFT: st.pixelShift = !st.pixelShift; toast(st.pixelShift ? L"Burn-in shift on" : L"Burn-in shift off"); markDirty(); break;
         case M_DIM: st.autoDim = !st.autoDim; toast(st.autoDim ? L"Dimming with the sun" : L"Brightness stays as set"); markDirty(); break;
         case M_START: {
@@ -1398,7 +1631,10 @@ void tickTimers(double now) {
         if (fc.downtimeExpired) {
             G.app.setToast(L"Focus session finished while Meridian was closed", 4.0);
         } else {
-            a.st.face = FACE_FOCUS; a.faceChangedAt = now; sirenStart(); flashIfMinimized();
+            a.st.face = FACE_FOCUS; a.faceChangedAt = now; a.incensePeek = false;
+            if (a.st.focusStyle == 1) { if (!G.saver) app::incensePlayChime(false); }
+            else sirenStart();
+            flashIfMinimized();
         }
     }
     if (t.ringing && !G.ringHandled) { G.ringHandled = true; a.st.face = FACE_TIMER; t.mode = 2; a.faceChangedAt = now; sirenStart(); flashIfMinimized(); }
@@ -1467,6 +1703,7 @@ void renderFrame() {
     App& a = G.app;
     double now = unixNow();
     if (!tiny && !(G.saver && G.leaving)) ensureTarget(now, w, h);   // a render target lost earlier (GPU reset, display change) is rebuilt before anything is drawn
+    if (!tiny && G.gfx.hasTarget() && (G.gfx.width() != w || G.gfx.height() != h)) G.gfx.resize(w, h);
     const bool noTarget = tiny || !G.gfx.hasTarget();              // (no target at all: only the drawing waits, everything else carries on, as when minimised)
     if (G.saver && G.leaving && noTarget) saverQuit("the picture could not be drawn");        // (a screen saver on its way out never waits for graphics to come back)
     LARGE_INTEGER q0; QueryPerformanceCounter(&q0);
@@ -1492,19 +1729,23 @@ void renderFrame() {
         if (a.leaveStart > 0) a.leaveStart += step;
         if (a.quakeDemoActive && a.quakeDemoUntil > 0.0) a.quakeDemoUntil += step;
         G.sirenStart += step; G.quakeAlarmStart += step; G.lastFrame += step; G.lastDraw += step; G.lastEnd += step; G.paceStart += step;
-        G.saveAt += step; G.holCheckAt += step; G.geoAt += step; G.recreateWaitUntil += step; G.refreshAt += step;
+        G.saveAt += step; G.holCheckAt += step; G.geoAt += step; G.recreateWaitUntil += step; G.refreshAt += step; G.keepAwakeCheckAt += step;
         weatherLog(fmt("Clock: the system time moved by %+.1f s", step));
     }
     double dt = G.lastFrame > 0 ? std::max(0.0, std::min(1.0, now - G.lastFrame)) : 1.0;
     G.lastFrame = now;
     a.now = now; a.dt = dt;
-    if (G.deferWorkers && !a.revealBusy() && a.revealFrames >= 2) { G.deferWorkers = false; W.start(); SW.start(); startSpaceWxWorker(); startQuakeWorker(); }      // (the screen saver: the downloads wait until its start is over)
-    pollWeather();
-    pollStorms();
-    pollSpaceWx();
+    if (G.deferWorkers && !a.revealBusy() && a.revealFrames >= 2) { G.deferWorkers = false; W.start(); SW.start(); startSpaceWxWorker(); startQuakeWorker(); WORLDW.start(); }      // (the screen saver: the downloads wait until its start is over)
+    // B13: Always evaluate urgent earthquake alerts even while moving/resizing the window so near-deadline alerts never expire silently.
     pollQuakes();
-    pollLocate();
-    pollHolidays(now);
+    if (!G.inSizeMove) {
+        pollWeather();
+        pollStorms();
+        pollSpaceWx();
+        pollWorld(now);
+        pollLocate();
+        pollHolidays(now);
+    }
     const int sysTz = localOffset(now);
     const bool usePlaceTz = a.placeIdx >= 0 && a.st.placeLocalTime;
     int dispTz = sysTz;
@@ -1531,6 +1772,8 @@ void renderFrame() {
     }
     if (G.geoPending && now >= G.geoAt) command(CMD_GEO);
     if (noTarget) {
+        G.keepAwakeCheckAt = now + 0.5;
+        applyKeepAwake(false);
         ufoaudio::stop();
         G.smooth = false;                                          // (so invalidate() works the moment the window is back)
         saveIfDue(now);
@@ -1542,12 +1785,17 @@ void renderFrame() {
         return;
     }
     a.update(G.gfx);
-    const bool hidden = G.gfx.occluded();                          // covered by another window, or the screen is off: nobody sees a frame
-    if (G.saver && G.leaving && hidden) saverQuit("the screen was covered or off");          // nobody can see a fade on a screen that is off
-    // A covered window is not drawn, except once every few seconds: if "covered" were ever reported wrongly, the clock would
-    // still catch up within moments instead of standing still.
-    const bool drew = !hidden || now - G.lastDraw > 5.0;
-    if (drew) { a.render(G.gfx, w, h); G.lastDraw = now; } else ufoaudio::stop();
+    if (!G.inSizeMove && (now >= G.keepAwakeCheckAt || now < G.keepAwakeCheckAt - 5.0)) {
+        G.keepAwakeCheckAt = now + 0.5;
+        applyKeepAwake(false);
+    }
+    const bool occluded = G.gfx.occluded();
+    const bool hidden = occluded || (!G.saver && G.winHidden);     // covered by another window, behind Win+D, cloaked, or screen off: nobody sees a frame
+    if (G.saver && G.leaving && occluded) saverQuit("the screen was covered or off");        // nobody can see a fade on a screen that is off
+    // A covered window is not drawn, except once every few seconds when only D2D occlusion fired: if "covered" were ever reported wrongly,
+    // the clock would still catch up within moments instead of standing still.
+    const bool drew = !hidden || (!G.winHidden && now - G.lastDraw > 5.0);
+    if (drew) { a.render(G.gfx, w, h); G.lastDraw = now; if (a.dockNav.needSave) { a.dockNav.needSave = false; markDirty(); } } else ufoaudio::stop();
     if (drew) {   // how long drawing took before the frame was handed to the screen (smoothed): the pacing below starts the next frame that much early
         static double qf = 0; if (qf == 0) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); qf = (double)f.QuadPart; }
         const double cost = (double)(G.gfx.lastPreEndTicks() - q0.QuadPart) / qf;
@@ -1555,12 +1803,17 @@ void renderFrame() {
     }
     if (G.saver && G.leaving && (a.leaveDone || a.wantRecreate)) saverQuit(a.leaveDone ? "the fade finished" : "the graphics were lost");       // the last (black) frame was shown: the screen goes back to the desktop at once
     if (a.wantRecreate) ensureTarget(now, w, h);                   // the frame just drawn said the target was lost: rebuild it at once
-    updateCaption(false);
-    saveIfDue(now);
+    if (!G.inSizeMove) {
+        updateCaption(false);
+        saveIfDue(now);
+    }
 
     // schedule the next frame
-    bool fast = (now - a.faceChangedAt < 0.7) || (now - a.lastMouseMove < 0.8) || (now < a.toastUntil) || !paletteSettled() || a.dockBusy() || a.dockPillFading() || a.focusOrbBusy() || a.glassBusy() || a.scrollBusy() || (a.activeQuakeAlert() != nullptr) || a.eventsBusy() || a.holBusy() || a.panelBusy() || a.animatingOther() || a.packBusy() ||
+    const bool incenseAnim = !a.showSettings && !a.showHelp && app::incenseNeedsAnim(a);
+    bool fast = (now - a.faceChangedAt < 0.7) || (now - a.lastMouseMove < 0.8) || (now < a.toastUntil) || !paletteSettled() || a.dockBusy() || a.dockPillFading() || a.focusOrbBusy() || a.glassBusy() || a.scrollBusy() || (a.activeQuakeAlert() != nullptr) || a.eventsBusy() || a.holBusy() || a.panelBusy() || a.animatingOther() || a.packBusy() || incenseAnim ||
+                (a.st.face == FACE_ASCII && !a.showSettings && !a.showHelp) ||
                 (a.st.face == FACE_TIMER && (a.timer.swRunning || a.timer.finished || a.timer.ringing || a.timer.entry.size() > 0)) ||
+                ((a.st.face == FACE_SKY || a.st.face == FACE_QUIET) && (a.timer.swRunning || a.timer.finished || a.timer.ringing)) ||
                 (a.st.face == FACE_FOCUS && (a.focus.running || a.focus.finished || a.focus.entry.size() > 0));
     // Rain, snow and wind are drawn on the screen's own beat: one frame per refresh (two when the screen runs faster than 90 Hz). Drawing waits for the
     // refresh when it presents, so the next frame is started just early enough to finish before the next one (its drawing time plus a margin). That
@@ -1570,7 +1823,11 @@ void renderFrame() {
         (a.st.focusFx == 2 || a.st.focusFx == 3 || a.st.focusFx == 6 || a.st.focusFx == 7 || a.st.focusFx == 8 ||
          a.st.focusFx == 9 || a.st.focusFx == 10 || a.st.focusFx == 11 || a.st.focusFx == 12 || a.st.focusFx == 14 ||
          (a.st.focusFx == 1 && a.qfxFastActive()));
-    const bool smooth = (a.quietFxBusy() && a.st.quietSmooth && a.qfxFastActive()) || focusSmooth || spaceNow || a.revealBusy() || a.dockBusy() || a.focusOrbBusy() || a.glassBusy() || a.scrollBusy();     // fluid Liquid Glass UI morphs (dock, focus orb, buttons/cards, scrollbars) & saver reveal run on screen refresh too
+    const bool asciiSmooth = !a.showSettings && !a.showHelp && a.st.quietSmooth &&
+        (a.st.face == FACE_ASCII || (a.st.face == FACE_PACK && a.st.facePack == "newyear/countdown"));
+    const bool incenseSmooth = incenseAnim && a.st.quietSmooth;
+    const bool worldSmooth = !a.showSettings && !a.showHelp && a.st.face == FACE_WORLD && a.st.quietSmooth && (a.st.worldBreathing || a.st.worldQuakes || a.st.worldStorms || a.st.worldMigrations || a.st.worldMeteors);
+    const bool smooth = (a.quietFxBusy() && a.st.quietSmooth && a.qfxFastActive()) || focusSmooth || asciiSmooth || incenseSmooth || worldSmooth || spaceNow || a.revealBusy() || a.dockBusy() || a.focusOrbBusy() || a.glassBusy() || a.scrollBusy();     // fluid Liquid Glass UI morphs (dock, focus orb, buttons/cards, scrollbars) & saver reveal run on screen refresh too
     G.smooth = smooth;
     double next;
     a.frameTarget = 0;
@@ -1619,8 +1876,12 @@ bool handleClick(float x, float y, bool holding = true) {
         if (!(x >= it->x && x <= it->x + it->w && y >= it->y && y <= it->y + it->h)) continue;
         const uint64_t gkey = a.glassKeyForHit(it->id);
         if (gkey != 0) {
-            const bool isCard = (it->id == HIT_FCARD_CLOCK || it->id == HIT_FCARD_WEATHER || it->id == HIT_SKY_AQI);
-            a.glass.onPress(gkey, x, y, it->x, it->y, it->w, it->h, isCard ? 1.40f : 1.0f, holding);
+            const bool isCard = (it->id == HIT_FCARD_CLOCK || it->id == HIT_FCARD_WEATHER || it->id == HIT_SKY_AQI ||
+                                 it->id == HIT_LIVE_TIMER || it->id == HIT_LIVE_STOPWATCH || it->id == HIT_LIVE_ALARM ||
+                                 it->id == HIT_QUIET_WEATHER);
+            const bool isGlassNav = (it->id == HIT_PANEL_PREV || it->id == HIT_PANEL_NEXT ||
+                                     it->id == HIT_WGT_PREV || it->id == HIT_WGT_NEXT);
+            a.glass.onPress(gkey, x, y, it->x, it->y, it->w, it->h, isCard ? 1.40f : (isGlassNav ? 1.24f : 1.0f), holding);
         }
         if (it->id >= HIT_ACTION0) {
             size_t k = (size_t)(it->id - HIT_ACTION0);
@@ -1659,6 +1920,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (saver::isInput(msg, wp, lp) || msg == saver::kLeaveMessage) {
             if (!G.leaving) {
                 G.leaving = true; G.leaveAt = unixNow();
+                applyKeepAwake(true);
 #ifdef MERIDIAN_DEV
                 if (const char* t = std::getenv("MERIDIAN_TEST_STALL_MS")) Sleep((DWORD)std::max(0, std::atoi(t)));      // tests: a main thread that is stuck (the watchdog in saver.cpp must still end the process)
                 if (std::getenv("MERIDIAN_TEST_NOFADE")) saverQuit("test: no fade");
@@ -1677,17 +1939,80 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
         case WM_ERASEBKGND: return 1;
-        case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(hwnd, &ps); EndPaint(hwnd, &ps); renderFrame(); return 0; }
-        case WM_SIZE:
+        case WM_ENTERSIZEMOVE:
+            G.inSizeMove = true;
+            G.sizeMoveResized = false;
+            G.sizeMoveNeedsPaint = false;
+            a.resizing = true;
             stopAboutScroll(hwnd);
+            a.glass.cancelHold();
+            if (!G.saver) SetTimer(hwnd, Globals::kSizeMoveUrgentTimerId, 250, nullptr);
+            return 0;
+        case WM_EXITSIZEMOVE: {
+            if (!G.saver) KillTimer(hwnd, Globals::kSizeMoveUrgentTimerId);
+            G.inSizeMove = false;
+            a.resizing = false;
+            const bool resized = G.sizeMoveResized;
+            G.sizeMoveResized = false;
+            G.sizeMoveNeedsPaint = false;
+            if (saveWindowBounds(hwnd)) markDirty();
+            if (!G.saver) { G.keepAwakeCheckAt = unixNow() + 0.5; applyKeepAwake(false); }
+            syncMouseFromCursor(hwnd);
+            G.nextFrame = 0;
+            if (resized) renderFrame();
+            return 0;
+        }
+        case WM_TIMER:
+            if (!G.saver && wp == Globals::kSizeMoveUrgentTimerId) {
+                const double tNow = unixNow();
+                pollQuakes();
+                tickTimers(tNow);
+                if (G.inSizeMove && (a.activeQuakeAlertAt(tNow) != nullptr || a.timer.ringing || a.timer.finished || a.focus.finished)) {
+                    G.sizeMoveNeedsPaint = true;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+            break;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            BeginPaint(hwnd, &ps);
+            EndPaint(hwnd, &ps);
+            if (G.inSizeMove) {
+                if (G.sizeMoveNeedsPaint) {
+                    G.sizeMoveNeedsPaint = false;
+                    renderFrame();
+                }
+                return 0;
+            }
+            renderFrame();
+            return 0;
+        }
+        case WM_SIZE: {
+            const bool nowMin = (wp == SIZE_MINIMIZED);
+            if (nowMin != G.winMinimized) { G.winMinimized = nowMin; applyKeepAwake(); }
+            // Never release mouse capture owned by Windows' modal move/size loop (e.g., dragging an Aero-snapped/maximized window or resizing a border).
+            if (G.inSizeMove) a.stopAboutScrollModes(); else stopAboutScroll(hwnd);
             if (wp != SIZE_MINIMIZED && G.gfx.width() > 0) {
-                G.gfx.resize(LOWORD(lp), HIWORD(lp));
-                if (!a.st.fullscreen && wp != SIZE_MAXIMIZED) { RECT r; GetWindowRect(hwnd, &r); a.st.winW = r.right - r.left; a.st.winH = r.bottom - r.top; }
-                syncMouseFromCursor(hwnd);
-                renderFrame(); markDirty();
+                const int nw = LOWORD(lp), nh = HIWORD(lp);
+                if (G.inSizeMove) {
+                    if (nw > 0 && nh > 0 && (nw != G.gfx.width() || nh != G.gfx.height())) {
+                        G.sizeMoveResized = true;
+                        G.sizeMoveNeedsPaint = true;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                    }
+                } else {
+                    G.gfx.resize(nw, nh);
+                    if (wp != SIZE_MAXIMIZED && saveWindowBounds(hwnd)) markDirty();
+                    syncMouseFromCursor(hwnd);
+                    renderFrame();
+                }
             }
             return 0;
-        case WM_MOVE: if (!a.st.fullscreen && !IsZoomed(hwnd) && !IsIconic(hwnd)) { RECT r; GetWindowRect(hwnd, &r); a.st.winX = r.left; a.st.winY = r.top; markDirty(); } return 0;
+        }
+        case WM_MOVE:
+            if (!G.inSizeMove && saveWindowBounds(hwnd)) markDirty();
+            return 0;
         case WM_GETMINMAXINFO: { MINMAXINFO* mm = (MINMAXINFO*)lp; mm->ptMinTrackSize.x = 560; mm->ptMinTrackSize.y = 360; return 0; }
         case WM_KEYDOWN: case WM_SYSKEYDOWN:
             G.suppressCtxMenu = false;
@@ -1695,6 +2020,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (msg == WM_SYSKEYDOWN && wp != VK_RETURN) break;       // leave Alt+F4, Alt+Space etc. to Windows
             onKey(wp, (GetKeyState(VK_SHIFT) & 0x8000) != 0, (GetKeyState(VK_CONTROL) & 0x8000) != 0, (GetKeyState(VK_MENU) & 0x8000) != 0, (lp & 0x40000000) != 0);
             a.lastMouseMove = unixNow(); invalidate(); return 0;
+        case WM_KEYUP:
+            if (wp == VK_SPACE && a.incensePeek) { a.incensePeek = false; invalidate(); }
+            return 0;
         case WM_MOUSEMOVE: {
             const float mx = (float)(short)LOWORD(lp), my = (float)(short)HIWORD(lp);
             RECT rc{};
@@ -1703,10 +2031,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (inClient) { TRACKMOUSEEVENT tme{sizeof tme, TME_LEAVE, hwnd, 0}; TrackMouseEvent(&tme); }
             if (mx == a.mouseX && my == a.mouseY) return 0;
             a.mouseX = mx; a.mouseY = my; a.lastMouseMove = unixNow();
+            if (inClient) {
+                if (a.mouseTrail.size() < 64) a.mouseTrail.push_back({mx, my});
+                else a.mouseTrail.back() = {mx, my};
+            }
             if (a.aboutScrollDrag && a.aboutScrollMax > 0.f && a.aboutBarH > a.aboutThumbH) {
                 const float f = std::max(0.f, std::min(1.f, (my - a.aboutBarY - a.aboutScrollDragOff) / std::max(1.f, a.aboutBarH - a.aboutThumbH)));
                 a.aboutScroll = a.aboutScrollTarget = f * a.aboutScrollMax;
                 invalidate(); return 0;
+            }
+            if (a.incenseDrag) {
+                if (isIncenseFocus(a) && rc.right > 0 && rc.bottom > 0) {
+                    app::incensePushDrag(a, a.incenseDragPrevX, a.incenseDragPrevY, mx, my, rc.right, rc.bottom);
+                    a.incenseDragPrevX = mx; a.incenseDragPrevY = my;
+                    invalidateSoon(); return 0;
+                }
+                a.incenseDrag = false;
             }
             if (a.midScrollActive && a.midScrollHold && std::fabs(my - a.midScrollOriginY) > 10.f) {
                 a.midScrollMoved = true;
@@ -1715,20 +2055,24 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_MOUSELEAVE:
             a.mouseInside = false;
+            a.mouseTrail.clear();
             if (!a.aboutScrollDrag && !a.midScrollHold) { a.mouseX = a.mouseY = -1; a.glass.cancelHold(); }
-            invalidate();
+            if (!G.inSizeMove) invalidateSoon();
             return 0;
         case WM_CAPTURECHANGED:
+            G.ownCapture = false;
             a.aboutScrollDrag = false;
+            a.incenseDrag = false;
             if (a.midScrollHold) a.stopAboutScrollModes();
             a.glass.cancelHold();
             syncMouseFromCursor(hwnd, true);
-            invalidate();
+            if (!G.inSizeMove) invalidateSoon();
             return 0;
         case WM_LBUTTONUP:
             a.aboutScrollDrag = false;
+            a.incenseDrag = false;
             a.glass.onRelease();
-            if (!a.midScrollHold && GetCapture() == hwnd) { ReleaseCapture(); syncMouseFromCursor(hwnd, true); }
+            if (!a.midScrollHold && G.ownCapture) { releaseOwnCapture(hwnd); syncMouseFromCursor(hwnd, true); }
             invalidate(); return 0;
         case WM_MBUTTONDOWN: {
             const float x = (float)(short)LOWORD(lp), y = (float)(short)HIWORD(lp);
@@ -1748,7 +2092,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 a.midScrollOriginX = x;
                 a.midScrollOriginY = y;
                 a.midScrollStartVal = a.aboutScrollTarget;
-                SetCapture(hwnd);
+                acquireOwnCapture(hwnd);
                 SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
                 invalidate();
                 return 0;
@@ -1765,8 +2109,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 invalidate();
             }
-            if (!a.aboutScrollDrag && !a.midScrollHold && GetCapture() == hwnd) {
-                ReleaseCapture();
+            if (!a.aboutScrollDrag && !a.midScrollHold && G.ownCapture) {
+                releaseOwnCapture(hwnd);
                 syncMouseFromCursor(hwnd, true);
             }
             return 0;
@@ -1789,6 +2133,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             hi = 0;
+            if (isIncenseFocus(a) && !a.textTarget && a.incenseCustomEdit && !a.focus.running && !a.focus.finished) {
+                if (((ch >= L'0' && ch <= L'9') || ch == L':') && a.incenseCustomInput.size() < 8) {
+                    a.incenseCustomInput.push_back(ch);
+                    invalidate();
+                }
+                return 0;
+            }
             if (!a.showHelp && a.textTarget && ch >= 32) { textType(std::wstring(1, ch)); invalidate(); }
             return 0;
         }
@@ -1824,7 +2175,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     const float f = std::max(0.f, std::min(1.f, (y - a.aboutBarY - a.aboutScrollDragOff) / std::max(1.f, a.aboutBarH - a.aboutThumbH)));
                     a.aboutScroll = a.aboutScrollTarget = f * a.aboutScrollMax;
                 }
-                SetCapture(hwnd);
+                acquireOwnCapture(hwnd);
                 invalidate();
                 return 0;
             }
@@ -1832,7 +2183,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const bool handled = handleClick(x, y);
             if (!a.textClicked) textBlur();                            // a click anywhere else leaves the text box
             if (handled) { invalidate(); return 0; }
+            if (isIncenseFocus(a)) {
+                if (a.incenseCustomEdit) { app::incenseCommitCustom(a); markDirty(); }
+                if (msg == WM_LBUTTONDOWN && (a.focus.running || a.focus.finished || app::incenseHasActiveSmoke())) {
+                    a.incenseDrag = true;
+                    a.incenseDragPrevX = x; a.incenseDragPrevY = y;
+                    acquireOwnCapture(hwnd);
+                    invalidate();
+                    return 0;
+                }
+            }
             if (msg == WM_LBUTTONDBLCLK) { setFullscreen(!a.st.fullscreen); invalidate(); }
+            else { a.canvasClickX = x; a.canvasClickY = y; ++a.canvasClickSeq; invalidate(); }
             return 0;
         }
         case WM_CONTEXTMENU: {                                     // right-click, the menu key, Shift+F10, or a long press on a touch screen
@@ -1855,7 +2217,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             steps = std::max(-5, std::min(5, steps));
             if (steps != 0) {
                 if (a.st.face == FACE_TIMER && a.timer.mode != 1) { a.timerAdjust(60.0 * steps); markDirty(); }
-                else if (a.st.face == FACE_FOCUS) { a.focusAdjust(60.0 * steps); markDirty(); }
+                else if (a.st.face == FACE_FOCUS) {
+                    if (a.st.focusStyle == 1) {
+                        if (!a.focus.running && !a.focus.finished) {
+                            a.incenseCustomEdit = false; a.incenseCustomInput.clear();
+                            a.focusAdjust(60.0 * steps); markDirty();
+                        }
+                    } else { a.focusAdjust(60.0 * steps); markDirty(); }
+                }
                 else { a.st.brightness = std::max(0.15f, std::min(1.0f, a.st.brightness + 0.05f * (float)steps)); markDirty(); }
             }
             a.lastMouseMove = unixNow(); invalidate(); return 0;
@@ -1871,28 +2240,33 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (a.st.fullscreen && unixNow() - a.lastMouseMove > 3.5) { SetCursor(nullptr); return TRUE; }
             }
             break;
+        case WM_SHOWWINDOW:
+            if (!G.saver) applyKeepAwake(false);
+            break;
         case WM_ACTIVATE:
             G.suppressCtxMenu = false;
-            if (LOWORD(wp) != WA_INACTIVE) { syncMouseFromCursor(hwnd); a.lastMouseMove = unixNow(); invalidate(); }
+            if (LOWORD(wp) != WA_INACTIVE) { syncMouseFromCursor(hwnd); a.lastMouseMove = unixNow(); if (!G.inSizeMove) invalidateSoon(); }
             else {
                 // Guarantee normal windows yield z-order cleanly to other apps when clicked away
                 if (!G.saver && !a.st.topmost && (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
                     SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
                 }
-                syncMouseFromCursor(hwnd, true); a.mouseInside = false; stopAboutScroll(hwnd); a.glass.cancelHold(); invalidate();
+                syncMouseFromCursor(hwnd, true); a.mouseInside = false; a.incenseDrag = false; a.incensePeek = false; stopAboutScroll(hwnd); a.glass.cancelHold(); if (!G.inSizeMove) invalidateSoon();
             }
+            if (!G.saver) { G.keepAwakeCheckAt = unixNow() + 0.5; applyKeepAwake(false); }
             return 0;
         case WM_DISPLAYCHANGE: case WM_DPICHANGED:
             if (msg == WM_DPICHANGED) { RECT* r = (RECT*)lp; SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); }
             G.refreshAt = -1e9; G.noVsync = false; G.shortRun = 0;       // look at the screen's refresh rate again
-            invalidate(); return 0;
+            if (!G.inSizeMove) invalidate();
+            return 0;
         case WM_POWERBROADCAST:
             if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
                 G.clock.reset();                                  // the clocks may disagree about the time spent asleep: not a clock step
-                applyKeepAwake();
+                applyKeepAwake(true);
                 if (wp == PBT_APMRESUMEAUTOMATIC) requestWeatherForCurrentPlace();
                 invalidate();
-            } else if (wp == PBT_APMPOWERSTATUSCHANGE) applyKeepAwake();     // the charger was plugged in or pulled out
+            } else if (wp == PBT_APMPOWERSTATUSCHANGE) applyKeepAwake(true); // the charger was plugged in or pulled out
             return TRUE;
         case WM_ENDSESSION:
             if (wp) {
@@ -1900,12 +2274,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 weather::cancelRequests();
                 sirenStop();
                 quakeAlarmStop();
+                G.keepAwakeState = 0;
                 SetThreadExecutionState(ES_CONTINUOUS);
                 if (!G.saver && G.saveDirty && saveSettings()) G.saveDirty = false;
             }
             return 0;
         case WM_CLOSE: DestroyWindow(hwnd); return 0;
-        case WM_DESTROY: G.running = false; G.hwnd = nullptr; PostQuitMessage(0); return 0;
+        case WM_DESTROY: KillTimer(hwnd, Globals::kSizeMoveUrgentTimerId); G.running = false; G.inSizeMove = false; G.ownCapture = false; a.resizing = false; G.hwnd = nullptr; PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -1922,8 +2297,14 @@ struct ShotArgs {
     double advance = 0;                                                  // --advance S: let S seconds pass after the clicks (for a test shot of a fade)
     int panel = -1, transPrev = -1; float transK = -1; std::string panels; int style = -1; int calMonth = 0;
     float heading = -1; int spin = 0, quiet = -1, wgper = -1, wgpage = -1; double spinAt = 0;
-    int focusfx = -1; bool alien = false, dayStars = false, orrery = false; float meteor = -1.f, dockT = -1.f; double kpDemo = -1.0;
+    int focusfx = -1; int focusStyle = -1; bool incensePeek = false; std::wstring incenseCustom; bool alien = false, dayStars = false, orrery = false; float meteor = -1.f, dockT = -1.f; double kpDemo = -1.0;
     int quakeDemo = 0; bool quakeWatch = false, useGps = false, midScrollDemo = false;
+    int liveDemo = 0;                                                    // --livedemo MASK: bit0=timer, bit1=stopwatch, bit2=alarm (dev shots)
+    int clockFont = -1;                                                  // --clockfont N: override clock display typeface (dev shots)
+    int asciiAnim = -1, asciiFont = -1, asciiWorldFace = -1;             // --asciianim/--asciifont/--asciiworldface (dev shots)
+    bool asciiDebloat = false;                                           // --asciidebloat (dev shots)
+    bool nyMap = false, nyUtc = false; int nyCountry = -1;               // --nymap/--nyutc/--nycountry N (dev shots)
+    bool worldDemo = false, worldBreath = false, worldMig = false;       // --worlddemo/--worldbreath/--worldmig (dev shots)
     int bench = 0, benchTheme2 = -1, benchSwitch = 30; double benchFps = 24;      // --bench N: time N frames, switching theme at frame benchSwitch; writes a text report to --shot
 };
 
@@ -2040,12 +2421,51 @@ int runShot(const ShotArgs& sa) {
         a.quakeDemoActive = true;
     }
     if (sa.midScrollDemo) { a.midScrollActive = true; a.midScrollOriginX = sa.w * 0.68f; a.midScrollOriginY = sa.h * 0.56f; }
+    if (sa.clockFont >= 0 && sa.clockFont < CF_COUNT) a.st.clockFont = sa.clockFont;
+    if (sa.asciiAnim >= 0 && sa.asciiAnim <= 4) a.st.asciiAnim = sa.asciiAnim;
+    if (sa.asciiFont >= 0 && sa.asciiFont <= 3) a.st.asciiFont = sa.asciiFont;
+    if (sa.asciiWorldFace >= 0 && sa.asciiWorldFace <= 1) a.st.asciiWorldFace = sa.asciiWorldFace;
+    if (sa.asciiDebloat) a.st.asciiDebloat = true;
+    if (sa.nyMap) a.packState["newyear/map"] = {1.0, now};
+    if (sa.nyUtc) a.packState["newyear/local"] = {0.0, now};
+    if (sa.nyCountry >= 0) a.packState["newyear/country"] = {(double)sa.nyCountry, now};
+    if (sa.worldDemo) {
+        a.st.quakeWatch = true; a.st.worldQuakes = true;
+        a.st.stormWatch = true; a.st.worldStorms = true;
+        a.quakeData.valid = true;
+        a.quakeData.source = "USGS";
+        a.quakeData.fetched = now;
+        a.quakeData.list = {
+            {"demo_q1", 4.6, "62 km SW of Padang, Indonesia", now - 600.0,  -1.4,  99.8, 22.0, false, "", 0.0, 0.0},
+            {"demo_q2", 5.1, "110 km E of Sendai, Japan",     now - 1800.0, 38.2, 142.3, 35.0, false, "", 0.0, 0.0},
+            {"demo_q3", 4.8, "45 km W of Antofagasta, Chile", now - 3200.0,-23.6, -70.9, 40.0, false, "", 0.0, 0.0},
+        };
+        a.stormData.valid = true;
+        a.stormData.source = "GDACS";
+        a.stormData.fetched = now;
+        a.stormData.list = {
+            {"Beryl", "Cyclone", -14.2, 165.4, 138.0, now, "Orange", 0.0, 0.0},
+        };
+        a.spaceWx.valid = true; a.spaceWx.kp = 4.8; a.spaceWx.kpMax24h = 5.0; a.spaceWx.source = "NOAA SWPC";
+        a.wx.valid = true; a.wx.cur.temp = 21.0; a.wx.cur.code = 61; a.wx.cur.isDay = false;
+    }
+    if (sa.worldBreath) a.st.worldBreathing = true;
+    if (sa.worldMig) a.st.worldMigrations = true;
+    if (sa.liveDemo > 0) {
+        if (sa.liveDemo & 1) { a.timer.durationSec = 900.0; a.timer.running = true; a.timer.endAt = now + 522.0; a.timer.finished = false; }
+        if (sa.liveDemo & 2) { a.timer.swRunning = true; a.timer.swStart = now - 143.4; a.timer.swElapsed = 0.0; }
+        if (sa.liveDemo & 4) { a.timer.alarmOn = true; a.timer.ringing = false; a.timer.alarmMinutes = 7 * 60 + 30; a.timer.alarmAt = now + 5 * 3600.0 + 18 * 60.0; }
+    }
     if (!sa.homeCountry.empty()) { a.homeCountry = sa.homeCountry; a.homeRegion = sa.homeRegion; }
     syncHolidayCountries();
     if (sa.heading >= 0) { a.st.skyHeading = sa.heading; a.spinBase = sa.heading; a.spinT0 = now; }
     if (sa.spin > 0) { a.st.skySpin = true; a.st.skySpinSecs = sa.spin; a.spinT0 = now - sa.spinAt; }
     if (sa.quiet >= 0) a.st.quietPreview = sa.quiet;
     if (sa.focusfx >= 0) a.st.focusFx = std::max(0, std::min(14, sa.focusfx));
+    if (sa.focusStyle >= 0) a.st.focusStyle = (sa.focusStyle == 1 ? 1 : 0);
+    a.incenseShotMode = true;
+    if (sa.incensePeek) a.incensePeek = true;
+    if (!sa.incenseCustom.empty()) { a.incenseCustomEdit = true; a.incenseCustomInput = sa.incenseCustom; }
     if (sa.orrery) a.st.skyViewMode = 1;
     if (sa.kpDemo >= 0.0) { a.spaceWx.valid = true; a.spaceWx.kp = sa.kpDemo; a.spaceWx.kpMax24h = sa.kpDemo; a.spaceWx.source = "NOAA SWPC"; }
     if (sa.alien) { a.st.aliensEnabled = true; a.alienSeq = 1; a.alienAt = now - 4.2; }
@@ -2172,12 +2592,27 @@ bool parseArgs(ShotArgs& sa, bool& isShot) {
         else if (k == L"--spin" && i + 2 < argc) { sa.spin = (int)num(i + 1); sa.spinAt = num(i + 2); i += 2; }       // seconds per turn, and how many seconds into the turn
         else if (k == L"--quiet" && i + 1 < argc) sa.quiet = (int)num(++i);
         else if ((k == L"--focusfx" || k == L"--timerfx") && i + 1 < argc) sa.focusfx = (int)num(++i);
+        else if (k == L"--focusstyle" && i + 1 < argc) sa.focusStyle = (int)num(++i);
+        else if (k == L"--incensepeek") sa.incensePeek = true;
+        else if (k == L"--incensecustom" && i + 1 < argc) sa.incenseCustom = argv[++i];
         else if (k == L"--orrery") sa.orrery = true;
         else if (k == L"--kp" && i + 1 < argc) sa.kpDemo = num(++i);
         else if (k == L"--quakedemo" && i + 1 < argc) sa.quakeDemo = (int)num(++i);
         else if (k == L"--quakewatch") sa.quakeWatch = true;
         else if (k == L"--usegps") sa.useGps = true;
         else if (k == L"--midscroll") sa.midScrollDemo = true;
+        else if (k == L"--livedemo" && i + 1 < argc) sa.liveDemo = (int)num(++i);
+        else if (k == L"--clockfont" && i + 1 < argc) sa.clockFont = (int)num(++i);
+        else if (k == L"--asciianim" && i + 1 < argc) sa.asciiAnim = (int)num(++i);
+        else if (k == L"--asciifont" && i + 1 < argc) sa.asciiFont = (int)num(++i);
+        else if (k == L"--asciiworldface" && i + 1 < argc) sa.asciiWorldFace = (int)num(++i);
+        else if (k == L"--asciidebloat") sa.asciiDebloat = true;
+        else if (k == L"--nymap") sa.nyMap = true;
+        else if (k == L"--nyutc") sa.nyUtc = true;
+        else if (k == L"--nycountry" && i + 1 < argc) sa.nyCountry = (int)num(++i);
+        else if (k == L"--worlddemo") sa.worldDemo = true;
+        else if (k == L"--worldbreath") sa.worldBreath = true;
+        else if (k == L"--worldmig") sa.worldMig = true;
         else if (k == L"--alien") sa.alien = true;
         else if (k == L"--daystars") sa.dayStars = true;
         else if (k == L"--meteor" && i + 1 < argc) sa.meteor = (float)num(++i);
@@ -2207,7 +2642,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
 #ifdef MERIDIAN_DEV
     ShotArgs sa; bool isShot = false;
     parseArgs(sa, isShot);
-    if (isShot) { int rc = runShot(sa); moonsprite::shutdown(); G.app.releaseDeviceResources(G.gfx); G.gfx.shutdown(); CoUninitialize(); return rc; }
+    if (isShot) { int rc = runShot(sa); moonsprite::shutdown(); app::incenseShutdown(); G.app.releaseDeviceResources(G.gfx); G.gfx.shutdown(); CoUninitialize(); return rc; }
 #endif
     ufoaudio::setEnabled(!G.saver);
     weather::userAgentBase() = std::string("Meridian/") + MERIDIAN_VERSION;
@@ -2217,7 +2652,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
 
     G.settingsPath = dataDir(false) + L"\\settings.ini";
     std::wstring ld = dataDir(true);
-    G.forecastCache = ld + L"\\forecast.json"; G.airCache = ld + L"\\air.json"; G.logPath = ld + L"\\weather.log";
+    G.forecastCache = ld + L"\\forecast.json"; G.airCache = ld + L"\\air.json";
+    G.forecastHomeCache = ld + L"\\forecast_home.json"; G.airHomeCache = ld + L"\\air_home.json";
+    G.logPath = ld + L"\\weather.log";
     G.holPath = dataDir(false) + L"\\holidays.txt";
     static const std::string versionTag = std::string(MERIDIAN_VERSION) + (G.saver ? " screen saver" : "");
     robust::installCrashHandler(ld + L"\\crash.log", versionTag.c_str(), G.saver ? 0 : restarted, ld + L"\\crash", !G.saver);   // screen saver logs crashes but never relaunches as a clock window
@@ -2258,10 +2695,36 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
     RegisterClassExW(&wc);
 
     Settings& st = G.app.st;
-    int x = st.winX, y = st.winY, w = std::max(640, st.winW), h = std::max(400, st.winH);
+    int x = st.winX, y = st.winY, w = std::max(560, st.winW), h = std::max(360, st.winH);
     // Is the saved position still on a screen? Any connected monitor counts, not just the main one (a clock that lives on the
     // second monitor used to come back on the first).
     bool place = !(x == -1 && y == -1) && robust::rectReachable(x, y, w, h);
+    bool healedWinBounds = false;
+    if (!G.saver) {
+        std::vector<app::WorkRect> workAreas;
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hm, HDC, LPRECT, LPARAM lp) -> BOOL {
+            MONITORINFO mi{sizeof mi};
+            if (GetMonitorInfoW(hm, &mi)) {
+                auto* out = reinterpret_cast<std::vector<app::WorkRect>*>(lp);
+                out->push_back({mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom});
+            }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&workAreas));
+        RECT want = {x, y, x + w, y + h};
+        HMONITOR mon = place ? MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST)
+                             : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        MONITORINFO mi{sizeof mi};
+        if (mon && GetMonitorInfoW(mon, &mi)) {
+            if (workAreas.empty()) workAreas.push_back({mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom});
+            int sx = place ? x : mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
+            int sy = place ? y : mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
+            if (sanitizeWindowBoundsForWorkAreas(sx, sy, w, h, workAreas)) {
+                if (place) { x = sx; y = sy; st.winX = x; st.winY = y; }
+                st.winW = w; st.winH = h;
+                healedWinBounds = true;
+            }
+        }
+    }
     if (G.saver) {                                                  // a plain full-screen window on the main monitor, no taskbar button
         MONITORINFO mi{sizeof mi};
         GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
@@ -2270,6 +2733,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
     } else
     G.hwnd = CreateWindowExW(0, L"MeridianWnd", L"Meridian", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, place ? x : CW_USEDEFAULT, place ? y : CW_USEDEFAULT, w, h, nullptr, nullptr, hInst, nullptr);
     if (!G.hwnd) return 1;
+    if (healedWinBounds) markDirty();
     RECT rc; GetClientRect(G.hwnd, &rc);
     if (!G.gfx.createWindowTarget(G.hwnd, rc.right, rc.bottom)) { MessageBoxW(nullptr, L"Meridian could not create its render target.", L"Meridian", MB_ICONERROR); return 1; }
 
@@ -2288,12 +2752,12 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
     }
     applyStormConfig();
     applyQuakeConfig();
+    applyWorldConfig();
     SPW.configure(st.auroraAuto);
-    if (G.saver) G.deferWorkers = true; else { W.start(); SW.start(); startSpaceWxWorker(); startQuakeWorker(); }       // (the screen saver shows the saved weather while it comes up, and starts the downloads afterwards)
+    if (G.saver) G.deferWorkers = true; else { W.start(); SW.start(); startSpaceWxWorker(); startQuakeWorker(); WORLDW.start(); }       // (the screen saver shows the saved weather while it comes up, and starts the downloads afterwards)
     weatherLog(G.app.placeIdx >= 0 ? "Start: saved place selected" : "Start: home selected");
     if (!G.settingsProblem.empty()) G.app.setToast(G.settingsProblem, 12.0);
-    else if (!G.app.located && !G.saver) startLocate(true);
-    applyKeepAwake();
+    else if (G.app.shouldAutoLocateOnStart()) startLocate(true);
     updateCaption(true);
     if (G.saver) G.app.revealArmed = true;                          // Windows started the screen saver: come up out of the dark instead of popping on (reveal.h)
     ShowWindow(G.hwnd, nShow);
@@ -2301,31 +2765,33 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
     if (st.fullscreen) { st.fullscreen = false; setFullscreen(true); }
     UpdateWindow(G.hwnd);
     if (G.saver) { SetForegroundWindow(G.hwnd); saver::begin(hInst, G.hwnd); }
+    applyKeepAwake(true);
 
     G.hrTimer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
     MSG msg;
     while (G.running) {
-        double now = unixNow();
-        if (G.nextFrame > now + 2.5) G.nextFrame = now;            // the clock was set back: do not wait for a time that has already gone
-        if (G.nextFrame > now) {
-            const double delay = std::min(1.0, G.nextFrame - now);
-            if (G.hrTimer) {                                                       // accurate to well under a millisecond
-                LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(delay * 1e7);
-                SetWaitableTimer(G.hrTimer, &due, 0, nullptr, nullptr, FALSE);
-                MsgWaitForMultipleObjects(1, &G.hrTimer, FALSE, (DWORD)(delay * 1000.0) + 50, QS_ALLINPUT);
-            } else MsgWaitForMultipleObjects(0, nullptr, FALSE, (DWORD)std::max(1.0, delay * 1000.0), QS_ALLINPUT);
-        }
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) { G.running = false; break; }
             TranslateMessage(&msg); DispatchMessageW(&msg);
         }
         if (!G.running) break;
-        if (unixNow() >= G.nextFrame) {
-            G.nextFrame = unixNow() + 0.25;                         // renderFrame sets the real time; this only guards against a path that forgets to
+        double now = unixNow();
+        if (G.nextFrame > now + 2.5) G.nextFrame = now;            // the clock was set back: do not wait for a time that has already gone
+        if (now >= G.nextFrame) {
+            G.nextFrame = now + 0.25;                               // renderFrame sets the real time; this only guards against a path that forgets to
             renderFrame();
+            continue;                                               // immediately drain any input (e.g. title-bar grab) that arrived during EndDraw()
+        }
+        const double delay = std::min(1.0, G.nextFrame - now);
+        if (G.hrTimer) {                                            // accurate to well under a millisecond
+            LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(delay * 1e7);
+            SetWaitableTimer(G.hrTimer, &due, 0, nullptr, nullptr, FALSE);
+            MsgWaitForMultipleObjectsEx(1, &G.hrTimer, (DWORD)(delay * 1000.0) + 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        } else {
+            MsgWaitForMultipleObjectsEx(0, nullptr, (DWORD)std::max(1.0, delay * 1000.0), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
     }
-    if (G.saver) { saver::finish(); TerminateProcess(GetCurrentProcess(), 0); ExitProcess(0); }               // the screen is back (or the PC is about to sleep: see saver.h): leave at once (Windows waits for a saver to end before it carries on)
+    if (G.saver) { G.keepAwakeState = 0; SetThreadExecutionState(ES_CONTINUOUS); saver::finish(); TerminateProcess(GetCurrentProcess(), 0); ExitProcess(0); } // the screen is back (or the PC is about to sleep: see saver.h): leave at once (Windows waits for a saver to end before it carries on)
     sirenStop();
     quakeAlarmStop();
     ufoaudio::shutdown();
@@ -2333,17 +2799,19 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
     // a moment, and if one is still stuck in the network, leave without it. Waiting for a stalled connection used to keep the
     // process (and its single-instance lock) alive for a long time after the window had gone.
     weather::cancelRequests();
-    W.stopAsync(); SW.stopAsync(); SPW.stopAsync(); QW.stopAsync(); LC.cancelActive();
+    W.stopAsync(); SW.stopAsync(); SPW.stopAsync(); QW.stopAsync(); WORLDW.stopAsync(); LC.cancelActive();
     const bool weatherDone = W.finish(1500);
     const bool stormsDone = SW.finish(weatherDone ? 1500 : 100);
     const bool spaceWxDone = SPW.finish(weatherDone && stormsDone ? 1000 : 100);
     const bool quakeDone = QW.finish(weatherDone && stormsDone && spaceWxDone ? 1000 : 100);
-    const bool locDone = LC.finish(weatherDone && stormsDone && spaceWxDone && quakeDone ? 500 : 100);
+    const bool worldDone = WORLDW.finish(weatherDone && stormsDone && spaceWxDone && quakeDone ? 600 : 100);
+    const bool locDone = LC.finish(weatherDone && stormsDone && spaceWxDone && quakeDone && worldDone ? 500 : 100);
     saveSettings();
     SetThreadExecutionState(ES_CONTINUOUS);
-    if (!weatherDone || !stormsDone || !spaceWxDone || !quakeDone || !locDone) ExitProcess(0);    // a stuck worker is still running: end the process before anything it uses is torn down
+    if (!weatherDone || !stormsDone || !spaceWxDone || !quakeDone || !worldDone || !locDone) ExitProcess(0);    // a stuck worker is still running: end the process before anything it uses is torn down
     if (G.hrTimer) { CloseHandle(G.hrTimer); G.hrTimer = nullptr; }
     moonsprite::shutdown();
+    app::incenseShutdown();
     G.app.releaseDeviceResources(G.gfx);
     G.gfx.shutdown();                                               // release all COM objects & unregister DirectWrite loader BEFORE CoUninitialize
     CoUninitialize();

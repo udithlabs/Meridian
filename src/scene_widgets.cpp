@@ -1,5 +1,6 @@
-// Meridian: widgets (world clocks, month calendar, system, note, countdown, moon phases, week ahead) and the Widgets face.
+// Meridian: reusable widget tiles (Sky rotating panel) and World tab renderer.
 #include "scene.h"
+#include "scene_world.h"
 #include <cmath>
 #include <algorithm>
 
@@ -949,7 +950,13 @@ void App::renderWidgets(Gfx& g, int w, int h) {
     pollSystem();
     std::vector<int> list;
     for (int id : st.widgets) if (id >= 0 && id < WG_COUNT && std::find(list.begin(), list.end(), id) == list.end()) list.push_back(id);
-    const float top = base + (portrait ? 34.f : 52.f) * s, bottom = H - m * 0.9f;
+    const int per = st.wgPerPage <= 0 ? 6 : std::max(1, std::min(6, st.wgPerPage));
+    const int total = (int)list.size();
+    wgPages = total > 0 ? (total + per - 1) / per : 0;
+    const float navD = std::max(30.f, 36.f * s);
+    const bool showNav = st.panelDots && wgPages > 1;
+    const float top = base + (showNav ? std::max(navD + 16.f, (portrait ? 44.f : 56.f) * s) : (portrait ? 34.f : 52.f) * s);
+    const float bottom = H - m * 0.9f;
     const float gap = 22.f * s;
     if (list.empty()) {
         wgPages = 0; wgtRot.cur = wgtRot.prev = -1;
@@ -957,9 +964,6 @@ void App::renderWidgets(Gfx& g, int w, int h) {
         g.text(F_LIGHT, 20.f * s, W * 0.5f, (top + bottom) * 0.5f + 42 * s, L"Open Settings from the dock, or press the comma key, and add some.", P.ink3, Align::Center);
         return;
     }
-    const int per = st.wgPerPage <= 0 ? 6 : std::max(1, std::min(6, st.wgPerPage));
-    const int total = (int)list.size();
-    wgPages = (total + per - 1) / per;
     std::vector<int> pages;
     for (int i = 0; i < wgPages; ++i) pages.push_back(i);
 
@@ -986,7 +990,7 @@ void App::renderWidgets(Gfx& g, int w, int h) {
     g.pushClip(0, top - 30 * s, W, bottom - top + 60 * s);
     rotorDraw(c, wgtRot, 84 * s, [&](Ctx& cc, int page) { drawPage(cc, page); });
     g.popClip();
-    if (st.panelDots && wgPages > 1) rotorDots(c, wgtRot, pages, st.wgSecs, m + 4 * s, top - (portrait ? 16.f : 22.f) * s, 1);       // under the time, clear of the dock
+    if (showNav) rotorDots(c, wgtRot, pages, st.wgSecs, m + 2 * s, top - navD * 0.5f - std::max(6.f, 7.f * s), 1);       // under the time, clear of the dock
 }
 
 } // namespace app

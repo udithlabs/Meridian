@@ -9,12 +9,41 @@
 
 namespace inst {
 
+struct IniPatch {
+    std::string section, key, value;
+};
+
+struct SetupPrefs {
+    bool apply = false;             // true iff user configured Location & Alerts in Setup (or passed opt-in CLI switches)
+    bool setUseGps = false;         // patch [location] use_gps
+    bool useGps = false;            // opt-in Windows GPS/Wi-Fi location (off by default)
+    bool hasLocation = false;       // user found their place in Setup
+    bool locationUpdated = false;   // true iff user explicitly detected/re-detected location during this Setup run (B03)
+    bool deferLocation = false;     // true iff user skipped location in Setup ("skip to set later") -> suppresses first-launch IP lookup (B11)
+    std::string locName;            // short place name (e.g. "London")
+    std::string locCountry;         // two-letter ISO country code (e.g. "GB")
+    std::string locRegion;          // state / nation (e.g. "England")
+    std::string locSource;          // "Windows location" or "IP address"
+    double locLat = 0.0, locLon = 0.0;
+    double locAccM = -1.0;
+    double locFoundAt = 0.0;
+    bool setQuakes = false;         // patch [earthquakes]
+    bool quakeWatch = false;        // opt-in USGS earthquake alerts (off by default)
+    bool quakeSound = true;         // WEA emergency alert siren (on by default when quakeWatch enabled)
+    int quakeRadiusKm = 500;        // 250 / 500 / 1000 / 2000 km
+    bool setStorms = false;         // patch [storms]
+    bool stormWatch = false;        // opt-in named tropical storm watch (off by default)
+    int stormRadiusKm = 1500;       // 300 / 500 / 1000 / 1500 / 2500 / 4000 km
+};
+
 struct Options {
     std::wstring dir;
-    bool startMenu = true, desktop = true, runAtLogon = false, saver = false, gta = true, halloween = true;
+    bool startMenu = true, desktop = true, runAtLogon = false, saver = false, gta = true, halloween = true, newyear = true, christmas = true;
     int saverMinutes = 10;          // Meridian turns on after this many minutes of no use (1-60); needs `saver`
-    bool sleep = false;             // then put the PC to sleep ...
+    bool sleep = false;             // then sleep or shut down the PC ...
     int sleepMinutes = 60;          // ... after Meridian has been on this many more minutes (20-120); needs `saver`
+    bool sleepShutdown = false;     // false = Sleep (default), true = Shut down (graceful non-forced)
+    SetupPrefs prefs;               // optional opt-in Location/GPS, Earthquake Alerts & Storm Watch choices
 };
 
 constexpr int kAwayMin = 1, kAwayMax = 60, kSleepMin = 20, kSleepMax = 120;
@@ -24,10 +53,11 @@ struct Existing {
     bool found = false;
     bool hasPendingTx = false;
     std::wstring dir, version, codename;
-    bool startMenu = false, desktop = false, runAtLogon = false, saver = false, gta = false, halloween = false;
+    bool startMenu = false, desktop = false, runAtLogon = false, saver = false, gta = false, halloween = false, newyear = false, christmas = false;
     int saverMinutes = 10;
     bool sleep = false;
     int sleepMinutes = 60;
+    bool sleepShutdown = false;     // false = Sleep (default), true = Shut down
 };
 
 using Progress = std::function<void(double fraction, const std::wstring& text)>;
@@ -39,6 +69,7 @@ struct RegOps {
     std::function<bool(const wchar_t* key, const wchar_t* name, std::wstring& out, DWORD* typeOut)> getStr;
     std::function<RegReadStatus(const wchar_t* key, const wchar_t* name, std::wstring& out, DWORD* typeOut)> getStrStatus;
     std::function<bool(const wchar_t* key, const wchar_t* name, DWORD& out)> getDword;
+    std::function<RegReadStatus(const wchar_t* key, const wchar_t* name, DWORD& out)> getDwordStatus;
     std::function<bool(const wchar_t* key, const wchar_t* name, const std::wstring& v, DWORD type)> setStr;
     std::function<bool(const wchar_t* key, const wchar_t* name, DWORD v)> setDword;
     std::function<void(const wchar_t* key, const wchar_t* name)> delValue;
@@ -69,6 +100,7 @@ struct InstallResult {
     bool runAtLogonApplied = false;
     bool saverApplied = false;
     bool sleepApplied = false;
+    bool prefsApplied = false;
     std::wstring pendingOldDir;             // non-empty when a move left locked files behind in this old folder
     std::vector<std::wstring> warnings;     // all non-fatal notes/warnings (actionable cleanup/failures ordered FIRST)
     std::vector<std::wstring> actionWarnings; // non-fatal operational failures (failed integrations, incomplete retirement, retryable journal/manifest)
@@ -129,7 +161,28 @@ std::wstring commitStagedFiles(const std::wstring& dir, const std::wstring& stag
 std::wstring registerAndRetireMove(const Payload& pl, const std::wstring& dir, const std::wstring& prevDir, DWORD estSizeKb,
                                    const RegOps* ops = nullptr, std::vector<std::wstring>* warnings = nullptr);
 
+struct SetupWeatherConfig {
+    bool provEnabled[8] = {true, true, true, true, true, true, true, true}; // indexed by weather::PV_COUNT
+    std::string contact;
+    std::string weatherApiKey;
+    std::string openWeatherKey;
+    bool activeIsSavedPlace = false;        // true when [location] showing resolves to a saved [places] city
+    double activePlaceLat = 0.0, activePlaceLon = 0.0;
+};
+using SetupWeatherFetchFn = std::function<bool(int pid, double lat, double lon, const std::string& contact,
+                                               std::string& body, std::string& airBody, std::string& err, const std::string& apiKey)>;
+using SetupAirFetchFn = std::function<bool(double lat, double lon, std::string& airBody, std::string& err,
+                                           const std::string& weatherApiKey, const std::string& openWeatherKey)>;
+bool loadSetupWeatherConfig(SetupWeatherConfig& out, const RegOps* ops = nullptr);
+bool prefetchWeatherForSetup(double lat, double lon, const RegOps* ops = nullptr,
+                             const SetupWeatherFetchFn& fetchFn = nullptr,
+                             const SetupAirFetchFn& airFn = nullptr);
+
 std::wstring settingsFolder(bool local);                    // %APPDATA%\Meridian or %LOCALAPPDATA%\Meridian
+std::string patchIniText(const std::string& existing, const std::vector<IniPatch>& patches);
+bool loadSetupPrefs(SetupPrefs& out, const RegOps* ops = nullptr);
+bool saveSetupPrefs(const SetupPrefs& prefs, const RegOps* ops = nullptr);
+bool writeAtomicCacheFile(const std::wstring& dir, const wchar_t* leafName, const std::string& body);
 std::wstring widen(const std::string& utf8);
 std::wstring exeName(const std::wstring& path);
 bool pathsEqual(const std::wstring& a, const std::wstring& b);

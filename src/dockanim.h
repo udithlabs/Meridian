@@ -24,6 +24,7 @@ struct Input {
     float idleSec = 0.f;       // seconds since lastMouseMove
     float dt = 0.016f;         // frame delta seconds
     bool blocked = false;      // showSettings || showHelp || isSaver
+    bool forceOpen = false;    // programmatic dock bloom (e.g. physical bottom-dock tab glide)
     float overrideT = -1.f;    // >= 0 pins morph progress for dev screenshots
 };
 
@@ -119,7 +120,7 @@ inline Frame step(const Input& in, State& st) {
     } else {
         const bool wasOpening = st.target > 0.5f;
         const bool stayOpen = (wasOpening && f.inExp) || (!wasOpening && st.t > 0.14f && inCur);
-        st.target = (f.inPill || stayOpen) ? 1.f : 0.f;
+        st.target = (in.forceOpen || f.inPill || stayOpen) ? 1.f : 0.f;
         // Exact same liquid exponential curve as Focus Studio Orb (15/s open, 7.5/s close)
         const float rate = (st.target > st.t) ? 15.f : 7.5f;
         const float k = 1.f - std::exp(-dt * rate);
@@ -135,7 +136,7 @@ inline Frame step(const Input& in, State& st) {
     f.curR = f.curH * 0.5f;
 
     f.hint = in.blocked ? 0.f : (1.f - clamp01((idleSec - 2.4f) / 0.7f));
-    if (in.overrideT >= 0.f) f.hint = 1.f;
+    if (in.overrideT >= 0.f || in.forceOpen) f.hint = 1.f;
     f.vis = in.blocked ? 0.f : mixf(f.hint, 1.f, clamp01(f.e * 3.5f));
     f.contentA = smoothstep(0.36f, 0.92f, f.e) * f.vis;
     f.shadowA = smoothstep(0.08f, 0.55f, f.e) * f.vis;

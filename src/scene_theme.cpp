@@ -757,6 +757,11 @@ void drawLayer(Frame& f, const Layer& L) {
     case Kind::Traffic:
         if (L.vehicle == "jet") drawJets(f, L, op); else if (L.vehicle == "boat") drawBoats(f, L, op); else drawHelis(f, L, op);
         break;
+
+    // ---- dotmatrix: real discrete physical LED matrix New Year countdown display
+    case Kind::DotMatrix:
+        drawDotMatrixNewYear(c, f.pk, op);
+        break;
     }
 }
 

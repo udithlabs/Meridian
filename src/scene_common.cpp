@@ -799,7 +799,7 @@ void drawDome(Ctx& c, float cx, float cy, float R, bool labels) {
     {
         const int sz = std::max(180, std::min(560, ((int)std::lround(R * 2.02f) + 7) & ~7));
         const uint64_t dk = ((uint64_t)sz << 8) ^ (uint64_t)(lightDome ? 2u : (P.ember > 0.3f ? 1u : 0u));
-        if (!gDomeGlass.bmp || gDomeGlassKey != dk) {
+        if (!gDomeGlass.bmp || (!a.resizing && gDomeGlassKey != dk)) {
             std::vector<uint8_t> px((size_t)sz * (size_t)sz * 4u, 0);
             const float half = sz * 0.5f, invR = 1.f / (half * 0.996f);
             const Color specC = T(lightDome ? rgb(0xFFFFFF) : rgb(0xE2F0FF));
@@ -964,7 +964,7 @@ void drawOrrery(Ctx& c, float cx, float cy, float R, bool labels, bool compact) 
     // 1. Cached high-res celestial vault + Asteroid Belt + Kuiper dust + sapphire watch-glass plate
     const int bmpSz = std::max(180, std::min(560, ((int)std::lround(R * 2.02f) + 7) & ~7));
     const uint64_t bgKey = ((uint64_t)bmpSz << 16) ^ ((uint64_t)(P.ember > 0.3f ? 2u : (P.dark ? 1u : 0u)) << 8) ^ (uint64_t)std::lround(P.accent.r * 31.f);
-    if (!gOrreryBg.bmp || gOrreryBgKey != bgKey) {
+    if (!gOrreryBg.bmp || (!a.resizing && gOrreryBgKey != bgKey)) {
         std::vector<uint8_t> px((size_t)bmpSz * (size_t)bmpSz * 4u, 0);
         const float half = bmpSz * 0.5f;
         const float invR = 1.f / (half * 0.992f);
@@ -1709,6 +1709,289 @@ void drawSunMoonLines(Ctx& c, float x, float y, float w) {
         }
         row(y + 86 * s, L"MOON", P.accent2, l1, l2);
     }
+}
+
+// ---------------------------------------------------------------- Floating Liquid Glass Live Timer / Stopwatch / Alarm mini-widget (Sky & Quiet)
+// Shows strictly whichever of Timer, Stopwatch, and Alarm the user has actively set or started (0 = hidden; 1, 2 or 3 shown cleanly side-by-side).
+float drawLiveTimerWidget(Ctx& c, float x, float y, float maxW, bool centered) {
+    App& a = c.a; Gfx& g = c.g; const Palette& P = c.P; const float s = c.s;
+    const bool showT = a.liveTimerActive();
+    const bool showS = a.liveStopwatchActive();
+    const bool showA = a.liveAlarmActive();
+    if (!showT && !showS && !showA) return 0.f;
+
+    struct Slot {
+        int kind = 0;           // 0 = timer, 1 = stopwatch, 2 = alarm
+        std::wstring label;
+        std::wstring value;
+        std::wstring valTmpl;   // widest tabular template so capsule width never jitters or truncates as digits tick
+        float frac = 0.f;       // timer remaining fraction or stopwatch 60s sweep
+        bool active = false;    // running / armed
+        bool pulse = false;     // ringing / time's up
+        float idealW = 0.f;
+    };
+    std::vector<Slot> slots;
+    slots.reserve(3);
+
+    if (showT) {
+        Slot sl;
+        sl.kind = 0;
+        const double rem = a.timerRemaining();
+        sl.active = a.timer.running;
+        sl.pulse = a.timer.finished;
+        sl.frac = a.timer.finished ? 0.f : clamp01((float)(rem / std::max(1.0, a.timer.durationSec)));
+        if (a.timer.finished) {
+            sl.label = L"TIME\u2019S UP";
+            sl.value = a.timer.durationSec >= 3600.0 ? L"0:00:00" : L"00:00";
+            sl.valTmpl = a.timer.durationSec >= 3600.0 ? L"8:88:88" : L"88:88";
+        } else {
+            sl.label = a.timer.running ? L"TIMER" : L"TIMER \u00B7 PAUSED";
+            long long t = (long long)std::ceil(rem - 1e-6); if (t < 0) t = 0;
+            int hh = (int)(t / 3600), mm = (int)((t % 3600) / 60), ss = (int)(t % 60);
+            const bool longFmt = (hh > 0 || a.timer.durationSec >= 3600.0);
+            sl.value = longFmt
+                ? Ws(fmt("%d:%02d:%02d", hh, mm, ss))
+                : Ws(fmt("%02d:%02d", mm, ss));
+            sl.valTmpl = longFmt ? (hh >= 10 ? L"88:88:88" : L"8:88:88") : L"88:88";
+        }
+        slots.push_back(std::move(sl));
+    }
+    if (showS) {
+        Slot sl;
+        sl.kind = 1;
+        const double el = a.stopwatchElapsed();
+        sl.active = a.timer.swRunning;
+        sl.pulse = false;
+        sl.frac = (float)std::fmod(std::max(0.0, el), 60.0) / 60.f;
+        const long long ds = (long long)std::floor(std::max(0.0, el) * 10.0 + 1e-6);
+        const int hh = (int)(ds / 36000), mm = (int)((ds / 600) % 60), ss = (int)((ds / 10) % 60), d1 = (int)(ds % 10);
+        sl.label = a.timer.swRunning ? L"STOPWATCH" : L"STOPWATCH \u00B7 PAUSED";
+        sl.value = hh > 0
+            ? Ws(fmt("%d:%02d:%02d.%d", hh, mm, ss, d1))
+            : Ws(fmt("%02d:%02d.%d", mm, ss, d1));
+        sl.valTmpl = hh > 0 ? (hh >= 10 ? L"88:88:88.8" : L"8:88:88.8") : L"88:88.8";
+        slots.push_back(std::move(sl));
+    }
+    if (showA) {
+        Slot sl;
+        sl.kind = 2;
+        sl.active = a.timer.alarmOn || a.timer.ringing;
+        sl.pulse = a.timer.ringing;
+        const int hh = a.timer.alarmMinutes / 60, mm = a.timer.alarmMinutes % 60;
+        if (a.st.h24) {
+            sl.value = Ws(fmt("%02d:%02d", hh, mm));
+            sl.valTmpl = L"88:88";
+        } else {
+            int h12 = hh % 12 == 0 ? 12 : hh % 12;
+            sl.value = Ws(fmt("%d:%02d %s", h12, mm, hh < 12 ? "AM" : "PM"));
+            sl.valTmpl = h12 >= 10 ? L"12:88 PM" : L"8:88 PM";
+        }
+        if (a.timer.ringing) {
+            sl.label = L"ALARM RINGING";
+        } else if (a.timer.alarmAt > 0.0) {
+            const double left = std::max(0.0, a.timer.alarmAt - a.now);
+            const int tm = (int)(left / 60.0);
+            sl.label = left < 60.0 ? L"ALARM \u00B7 < 1M" : (std::wstring(L"ALARM \u00B7 ") + Ws(fmt("%dH %02dM", tm / 60, tm % 60)));
+        } else {
+            sl.label = L"ALARM";
+        }
+        slots.push_back(std::move(sl));
+    }
+
+    float lblFs = 10.5f * s;
+    float valFs = 20.5f * s;
+    float padX = 19.f * s;
+    float icoD = 26.f * s;
+    float icoGap = 11.f * s;
+    float cardH = 54.f * s;
+    float totalW = 0.f;
+    const bool showOpenBtn = !a.isSaver;
+    float btnGap = showOpenBtn ? 8.f * s : 0.f;
+
+    auto measure = [&]() {
+        totalW = 0.f;
+        for (auto& sl : slots) {
+            const float lw = g.textWidth(F_MONO_M, lblFs, sl.label, 0.12f);
+            const float vw = std::max(g.textWidth(F_MONO_M, valFs, sl.value, 0.04f),
+                                      g.textWidth(F_MONO_M, valFs, sl.valTmpl, 0.04f));
+            sl.idealW = padX + icoD + icoGap + std::max(lw, vw) + padX;
+            totalW += sl.idealW;
+        }
+    };
+    measure();
+
+    float btnW = showOpenBtn ? cardH : 0.f;
+    const float capAll = std::max(160.f * s, maxW);
+    float capW = std::max(110.f * s, capAll - btnGap - btnW);
+    if (totalW > capW && totalW > 1.f) {
+        const float k = std::max(0.58f, capW / totalW);
+        lblFs *= k;
+        valFs *= k;
+        padX = std::max(8.f * s, padX * k);
+        icoD = std::max(18.f * s, icoD * k);
+        icoGap = std::max(7.f * s, icoGap * k);
+        cardH = std::max(42.f * s, cardH * std::max(0.84f, k));
+        btnGap = showOpenBtn ? std::max(6.f * s, 8.f * s * k) : 0.f;
+        btnW = showOpenBtn ? cardH : 0.f;
+        capW = std::max(110.f * s, capAll - btnGap - btnW);
+        measure();
+        if (totalW > capW && totalW > 1.f) {
+            const float shrink = capW / totalW;
+            for (auto& sl : slots) sl.idealW *= shrink;
+            totalW = capW;
+        }
+    }
+
+    const float groupW = totalW + btnGap + btnW;
+    const float bx = centered ? (x + (maxW - groupW) * 0.5f) : x;
+    const float by = y;
+    const float rad = std::min(cardH * 0.5f, 16.f * s);
+    bool anyPulse = false;
+    for (const auto& sl : slots) if (sl.pulse) anyPulse = true;
+    const float pul = anyPulse ? (0.5f + 0.5f * (float)std::sin(a.now * 5.2)) : 0.f;
+    const Color acc = tint(P, P.accent);
+    const Color cardBg = withA(P.plate, P.dark ? 0.36f : 0.42f);
+
+    const float mxC = a.mouseX - a.shiftX, myC = a.mouseY - a.shiftY;
+    const bool allowInteract = !a.showSettings && !a.showHelp && !a.isSaver && a.mouseX >= 0.f && a.mouseX <= c.W && a.mouseY >= 0.f && a.mouseY <= c.H;
+
+    // 1. Flat Liquid Glass informational card (matches Focus Studio's flat hairline-bordered cards; keeps full hover/press Liquid Glass physics & sheen, non-navigating)
+    const bool hovCard = allowInteract && mxC >= bx && mxC <= bx + totalW && myC >= by && myC <= by + cardH;
+    const glassfx::Pose gp = a.glass.pose(HIT_LIVE_TIMER, bx, by, totalW, cardH, rad, s, hovCard, true);
+    if (anyPulse) {
+        g.glowEllipse(gp.x + gp.w * 0.5f, gp.y + gp.h * 0.5f, gp.w * 0.52f, gp.h * 1.05f, acc, 0.14f + 0.08f * pul);
+    }
+    if (gp.sheenA > 0.02f || gp.bounceEnergy > 0.02f) {
+        g.fillRoundRect(gp.x, gp.y + 3.f * s, gp.w, gp.h, gp.r, Color{0, 0, 0, (P.dark ? 0.22f : 0.09f) * clamp01(gp.sheenA + gp.bounceEnergy)});
+    }
+    g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, cardBg);
+    if (anyPulse) {
+        g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, withA(acc, (P.dark ? 0.14f : 0.10f) * (0.5f + 0.5f * pul)));
+    }
+    const Color cardRim = anyPulse ? withA(acc, 0.55f + 0.30f * pul) : mulA(P.line, 0.85f);
+    g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, std::max(1.f, gp.w - 1.f), std::max(1.f, gp.h - 1.f),
+                      std::max(0.5f, gp.r - 0.5f), cardRim, std::max(1.f, s));
+    drawGlassEffects(c, HIT_LIVE_TIMER, gp, anyPulse, true);
+
+    const float cOffX = (gp.x - bx) * 0.30f;
+    const float cOffY = (gp.y - by) * 0.30f;
+
+    // 2. Active slots rendered cleanly inside the flat card
+    float sx = bx;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        const Slot& sl = slots[i];
+        const float sw = sl.idealW;
+        if (i > 0) {
+            g.line(sx + cOffX, by + cOffY + 11.f * s, sx + cOffX, by + cOffY + cardH - 11.f * s, mulA(P.line, 0.85f), std::max(1.f, s), false);
+        }
+
+        const float midY = by + cardH * 0.5f + cOffY;
+        const float icx = sx + padX + icoD * 0.5f + cOffX;
+        const float ir = icoD * 0.44f;
+        const Color icCol = sl.pulse ? withA(acc, 0.60f + 0.40f * pul) : (sl.active ? acc : P.ink2);
+        const float lw = std::max(1.4f, 1.85f * s);
+
+        // Crisp vector icon for each live tool
+        if (sl.kind == 0) {
+            // Countdown mini progress ring + dot/pause glyph
+            g.strokeCircle(icx, midY, ir, mulA(P.ink, 0.14f), lw);
+            const float sweep = 360.f * clamp01(sl.frac);
+            if (sl.pulse) {
+                g.glow(icx, midY, ir * 1.9f, acc, 0.42f * pul);
+                g.strokeCircle(icx, midY, ir, icCol, lw * 1.15f);
+                g.fillCircle(icx, midY, ir * 0.36f, icCol);
+            } else {
+                if (sweep > 359.5f) g.strokeCircle(icx, midY, ir, icCol, lw);
+                else if (sweep > 1.f) g.arc(icx, midY, ir, 0.f, sweep, icCol, lw, true);
+                if (sl.active) {
+                    g.glow(icx, midY, ir * 1.1f, icCol, 0.22f);
+                    g.fillCircle(icx, midY, std::max(2.f, ir * 0.24f), icCol);
+                } else {
+                    const float barH = ir * 0.38f, barDx = ir * 0.22f;
+                    g.line(icx - barDx, midY - barH, icx - barDx, midY + barH, P.ink2, std::max(1.3f, 1.5f * s), true);
+                    g.line(icx + barDx, midY - barH, icx + barDx, midY + barH, P.ink2, std::max(1.3f, 1.5f * s), true);
+                }
+            }
+        } else if (sl.kind == 1) {
+            // Stopwatch crown + dial + live rotating hand
+            g.line(icx - ir * 0.32f, midY - ir - 2.6f * s, icx + ir * 0.32f, midY - ir - 2.6f * s, icCol, lw, true);
+            g.strokeCircle(icx, midY + 0.8f * s, ir * 0.92f, mulA(P.ink, 0.22f), lw);
+            const float ang = sl.frac * 6.2831853f;
+            const float handR = ir * 0.68f;
+            g.line(icx, midY + 0.8f * s, icx + std::sin(ang) * handR, midY + 0.8f * s - std::cos(ang) * handR, icCol, lw, true);
+            g.fillCircle(icx, midY + 0.8f * s, std::max(1.8f, ir * 0.18f), icCol);
+            if (sl.active) {
+                g.glow(icx + std::sin(ang) * handR, midY + 0.8f * s - std::cos(ang) * handR, 6.f * s, icCol, 0.42f);
+            }
+        } else {
+            // Alarm bell emblem (curved dome + flared base + clapper; pulses gently when ringing)
+            const float wig = sl.pulse ? (float)std::sin(a.now * 28.0) * 1.4f * s : 0.f;
+            const float bcx = icx + wig;
+            const float br = ir * 0.68f;
+            if (sl.pulse) g.glow(bcx, midY, ir * 1.85f, acc, 0.42f * pul);
+            g.arc(bcx, midY - 0.5f * s, br, -90.f, 180.f, icCol, lw, true);
+            g.line(bcx - br, midY - 0.5f * s, bcx - br * 1.24f, midY + ir * 0.52f, icCol, lw, true);
+            g.line(bcx + br, midY - 0.5f * s, bcx + br * 1.24f, midY + ir * 0.52f, icCol, lw, true);
+            g.line(bcx - br * 1.28f, midY + ir * 0.52f, bcx + br * 1.28f, midY + ir * 0.52f, icCol, lw, true);
+            g.fillCircle(bcx, midY + ir * 0.78f, std::max(1.8f, 2.0f * s), icCol);
+        }
+
+        // Crisp eyebrow label + live tabular readout (never ellipsize live time digits — scale font down instead on tiny windows)
+        const float tx = sx + padX + icoD + icoGap + cOffX;
+        const float txtRoom = std::max(36.f * s, sw - (padX + icoD + icoGap + padX * 0.75f));
+        float drawValFs = valFs;
+        const float rawValW = g.textWidth(F_MONO_M, drawValFs, sl.value, 0.04f);
+        if (rawValW > txtRoom && rawValW > 1.f) {
+            drawValFs = std::max(10.f * s, drawValFs * (txtRoom / rawValW));
+        }
+        const float valCap = g.capHeight(F_MONO_M, drawValFs);
+        const float lblBase = midY - 4.5f * s;
+        const float valBase = midY + valCap + 1.5f * s;
+        const Color lblCol = sl.pulse ? withA(acc, 0.70f + 0.30f * pul) : (sl.active ? lerp(P.ink3, acc, 0.55f) : P.ink3);
+        const Color valCol = sl.pulse ? lerp(P.ink, acc, 0.45f * pul) : (sl.active ? P.ink : P.ink2);
+        const std::wstring lblDraw = (g.textWidth(F_MONO_M, lblFs, sl.label, 0.12f) <= txtRoom)
+            ? sl.label
+            : g.ellipsize(F_MONO_M, lblFs, sl.label, txtRoom, 0.12f);
+        g.text(F_MONO_M, lblFs, tx, lblBase, lblDraw, lblCol, Align::Left, 0.12f);
+        g.text(F_MONO_M, drawValFs, tx, valBase, sl.value, valCol, Align::Left, 0.04f);
+
+        sx += sw;
+    }
+    if (!a.isSaver) addHit(a, bx, by, totalW, cardH, HIT_LIVE_TIMER);
+
+    // 3. Dedicated minimalist clock icon button right next to the info card — clicking this opens the Timer/Clock tab
+    if (showOpenBtn) {
+        const float btnX = bx + totalW + btnGap;
+        const bool hovBtn = allowInteract && mxC >= btnX && mxC <= btnX + btnW && myC >= by && myC <= by + cardH;
+        const glassfx::Pose gpB = a.glass.pose(HIT_LIVE_OPEN, btnX, by, btnW, cardH, rad, s, hovBtn, false);
+        if (gpB.sheenA > 0.02f || gpB.bounceEnergy > 0.02f) {
+            g.fillRoundRect(gpB.x, gpB.y + 3.f * s, gpB.w, gpB.h, gpB.r, Color{0, 0, 0, (P.dark ? 0.22f : 0.09f) * clamp01(gpB.sheenA + gpB.bounceEnergy)});
+        }
+        g.fillRoundRect(gpB.x, gpB.y, gpB.w, gpB.h, gpB.r, cardBg);
+        if (gpB.hoverT > 0.01f) {
+            g.fillRoundRect(gpB.x, gpB.y, gpB.w, gpB.h, gpB.r, withA(acc, (P.dark ? 0.16f : 0.12f) * gpB.hoverT));
+        }
+        const Color btnRim = lerp(mulA(P.line, 0.85f), withA(acc, 0.72f), gpB.hoverT);
+        g.strokeRoundRect(gpB.x + 0.5f, gpB.y + 0.5f, std::max(1.f, gpB.w - 1.f), std::max(1.f, gpB.h - 1.f),
+                          std::max(0.5f, gpB.r - 0.5f), btnRim, std::max(1.f, s));
+        drawGlassEffects(c, HIT_LIVE_OPEN, gpB, false, false);
+
+        // Minimalist geometric clock face (clean ring + 12 o'clock & ~4 o'clock hands + subtle center pivot)
+        const float bOffX = (gpB.x - btnX) * 0.30f;
+        const float bOffY = (gpB.y - by) * 0.30f;
+        const float cxI = btnX + btnW * 0.5f + bOffX;
+        const float cyI = by + cardH * 0.5f + bOffY;
+        const float cr = std::min(btnW, cardH) * 0.205f;
+        const float clw = std::max(1.35f, 1.60f * s);
+        const Color cCol = lerp(lerp(P.ink2, P.ink, 0.45f), acc, gpB.hoverT * 0.85f);
+        g.strokeCircle(cxI, cyI, cr, cCol, clw);
+        g.line(cxI, cyI, cxI, cyI - cr * 0.56f, cCol, clw, true);
+        g.line(cxI, cyI, cxI + cr * 0.36f, cyI + cr * 0.24f, cCol, clw, true);
+        g.fillCircle(cxI, cyI, std::max(1.3f, 1.45f * s), cCol);
+
+        addHit(a, btnX, by, btnW, cardH, HIT_LIVE_OPEN);
+    }
+    return cardH;
 }
 
 } // namespace app

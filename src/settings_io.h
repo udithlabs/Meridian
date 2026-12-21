@@ -47,6 +47,94 @@ inline std::vector<std::string> settingsSplitCsv(const std::string& v) {
     return out;
 }
 
+// True when a normal (non-maximized) window rect fills the entire single-monitor work area (e.g. captured
+// during maximize or Aero-Snap transitions). Multi-monitor spans significantly wider/taller than one monitor are NOT flagged (B16).
+inline bool isFullWorkAreaRect(int w, int h, int workW, int workH) {
+    return workW > 0 && workH > 0 &&
+           w >= workW - 4 && w <= workW + 40 &&
+           h >= workH - 4 && h <= workH + 40;
+}
+
+struct WorkRect {
+    int l = 0, t = 0, r = 0, b = 0;
+};
+
+// Repairs corrupted or full-workarea saved windowed bounds on startup while preserving intentional multi-monitor
+// spanning windows across connected displays (B16). Falls back cleanly to clamping if a monitor was disconnected.
+inline bool sanitizeWindowBoundsForWorkAreas(int& x, int& y, int& w, int& h, const std::vector<WorkRect>& workAreas) {
+    if (workAreas.empty()) return false;
+    const int origX = x, origY = y, origW = w, origH = h;
+    w = std::max(560, w);
+    h = std::max(360, h);
+
+    // Choose primary monitor for this window: largest intersection area, else nearest center.
+    size_t bestIdx = 0;
+    long long bestArea = -1;
+    long long bestDist2 = -1;
+    const long long cx = (long long)x + w / 2, cy = (long long)y + h / 2;
+    for (size_t i = 0; i < workAreas.size(); ++i) {
+        const WorkRect& r = workAreas[i];
+        const int ix = std::max(0, std::min(x + w, r.r) - std::max(x, r.l));
+        const int iy = std::max(0, std::min(y + h, r.b) - std::max(y, r.t));
+        const long long area = (long long)ix * iy;
+        if (area > bestArea) {
+            bestArea = area;
+            bestIdx = i;
+        } else if (bestArea <= 0) {
+            const long long rx = (long long)r.l + (r.r - r.l) / 2;
+            const long long ry = (long long)r.t + (r.b - r.t) / 2;
+            const long long d2 = (cx - rx) * (cx - rx) + (cy - ry) * (cy - ry);
+            if (bestDist2 < 0 || d2 < bestDist2) { bestDist2 = d2; bestIdx = i; }
+        }
+    }
+
+    const WorkRect& mon = workAreas[bestIdx];
+    const int monW = mon.r - mon.l;
+    const int monH = mon.b - mon.t;
+    if (monW <= 0 || monH <= 0) return false;
+
+    if (isFullWorkAreaRect(w, h, monW, monH)) {
+        w = std::max(640, std::min(1360, (int)std::lround((double)monW * 0.78)));
+        h = std::max(400, std::min(820, (int)std::lround((double)monH * 0.78)));
+        if (w > monW) w = std::max(560, monW);
+        if (h > monH) h = std::max(360, monH);
+        x = mon.l + (monW - w) / 2;
+        y = mon.t + (monH - h) / 2;
+    } else {
+        // Compute connected desktop union bounds across all available monitor work areas so intentional multi-monitor spans survive restart.
+        int unionL = workAreas[0].l, unionT = workAreas[0].t, unionR = workAreas[0].r, unionB = workAreas[0].b;
+        for (size_t i = 1; i < workAreas.size(); ++i) {
+            unionL = std::min(unionL, workAreas[i].l);
+            unionT = std::min(unionT, workAreas[i].t);
+            unionR = std::max(unionR, workAreas[i].r);
+            unionB = std::max(unionB, workAreas[i].b);
+        }
+        const int maxW = std::max(monW, unionR - unionL);
+        const int maxH = std::max(monH, unionB - unionT);
+        if (w > maxW) w = std::max(560, maxW);
+        if (h > maxH) h = std::max(360, maxH);
+
+        // Compute effective top/bottom across monitors covering the window's horizontal range so stacked monitors stay intact while negative-Y Aero Snap traps still heal.
+        int spanTop = mon.t, spanBot = mon.b;
+        bool anyHoriz = false;
+        for (const WorkRect& r : workAreas) {
+            if (x < r.r && x + w > r.l) {
+                if (!anyHoriz) { spanTop = r.t; spanBot = r.b; anyHoriz = true; }
+                else { spanTop = std::min(spanTop, r.t); spanBot = std::max(spanBot, r.b); }
+            }
+        }
+        if (y < spanTop) y = spanTop;
+        if (y > spanBot - 80) y = std::max(spanTop, spanBot - h);
+    }
+    return x != origX || y != origY || w != origW || h != origH;
+}
+
+// Single-monitor convenience wrapper preserving existing signature.
+inline bool sanitizeWindowBounds(int& x, int& y, int& w, int& h, int workL, int workT, int workR, int workB) {
+    if (workR - workL <= 0 || workB - workT <= 0) return false;
+    return sanitizeWindowBoundsForWorkAreas(x, y, w, h, {{workL, workT, workR, workB}});
+}
+
 // Resolves a saved place's local UTC offset (seconds) with Windows Dynamic DST authority:
 // 1. Saved place's persisted Windows/IANA tz id (`geo.tz`),
 // 2. Provider timezone or explicit provider offset,
@@ -87,12 +175,12 @@ inline bool isKnownSettingsKey(const std::string& sec, const std::string& key) {
     static const std::set<std::pair<std::string, std::string>> kKnown = {
         {"meridian", "settings_version"}, {"meridian", "written_by"},
         {"location", "name"}, {"location", "lat"}, {"location", "lon"}, {"location", "tz"},
-        {"location", "located"}, {"location", "source"}, {"location", "accuracy_m"}, {"location", "found_at"},
+        {"location", "located"}, {"location", "defer_auto_locate"}, {"location", "source"}, {"location", "accuracy_m"}, {"location", "found_at"},
         {"location", "country"}, {"location", "region"}, {"location", "showing"}, {"location", "showing_coords"},
         {"location", "place_local_time"}, {"location", "use_gps"},
-        {"view", "theme"}, {"view", "face"}, {"view", "theme_pack"}, {"view", "face_pack"}, {"view", "face_is_pack"},
+        {"view", "theme"}, {"view", "clock_font"}, {"view", "face"}, {"view", "theme_pack"}, {"view", "face_pack"}, {"view", "face_is_pack"},
         {"view", "h24"}, {"view", "seconds"}, {"view", "fahrenheit"}, {"view", "poya"}, {"view", "pixel_shift"},
-        {"view", "keep_awake"}, {"view", "topmost"}, {"view", "fullscreen"}, {"view", "brightness"},
+        {"view", "keep_awake"}, {"view", "saver_keep_awake"}, {"view", "topmost"}, {"view", "fullscreen"}, {"view", "brightness"},
         {"view", "ember_at_bedtime"}, {"view", "bedtime_from"}, {"view", "bedtime_to"}, {"view", "auto_dim"},
         {"view", "dim_at_night"}, {"view", "hourly_chime"},
         {"weather", "contact"}, {"weather", "weatherapi_key"}, {"weather", "openweather_key"},
@@ -118,7 +206,14 @@ inline bool isKnownSettingsKey(const std::string& sec, const std::string& key) {
         {"timer", "duration"}, {"timer", "mode"}, {"timer", "state"}, {"timer", "end_at"}, {"timer", "paused_remaining"},
         {"timer", "sw_running"}, {"timer", "sw_start"}, {"timer", "sw_elapsed"}, {"timer", "sw_laps"},
         {"timer", "alarm_minutes"}, {"timer", "alarm_on"},
-        {"focus", "duration"}, {"focus", "backdrop"}, {"focus", "state"}, {"focus", "end_at"}, {"focus", "paused_remaining"},
+        {"focus", "style"}, {"focus", "duration"}, {"focus", "backdrop"}, {"focus", "state"}, {"focus", "end_at"}, {"focus", "paused_remaining"},
+        {"ascii", "animation"}, {"ascii", "font"}, {"ascii", "color"}, {"ascii", "hover"}, {"ascii", "sharks"},
+        {"ascii", "debloat"}, {"ascii", "world_face"}, {"ascii", "world_city"}, {"ascii", "weather_preview"},
+        {"world", "sat_iss"}, {"world", "sat_css"}, {"world", "sat_hubble"}, {"world", "sat_noaa20"}, {"world", "sat_terra"},
+        {"world", "crew"}, {"world", "iss_chime"}, {"world", "storms"}, {"world", "quakes"}, {"world", "aurora"},
+        {"world", "terminator"}, {"world", "dawn_greetings"}, {"world", "polar_caps"}, {"world", "solstice"},
+        {"world", "eclipse"}, {"world", "meteors"}, {"world", "tides"}, {"world", "on_this_day"},
+        {"world", "migrations"}, {"world", "breathing"}, {"world", "earth_img"},
     };
     if (sec == "weather") {
         for (int i = 0; i < weather::PV_COUNT; ++i) {
@@ -147,6 +242,7 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
     }
 
     st.theme = (int)std::max(0.0, std::min((double)THEME_COUNT - 1, ini.getNum("view", "theme", st.theme)));
+    st.clockFont = (int)std::max(0.0, std::min((double)CF_COUNT - 1, ini.getNum("view", "clock_font", st.clockFont)));
     st.face = (int)std::max(0.0, std::min((double)FACE_COUNT - 1, ini.getNum("view", "face", st.face)));
     st.h24 = ini.getBool("view", "h24", st.h24);
     st.seconds = ini.getBool("view", "seconds", st.seconds);
@@ -154,6 +250,7 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
     st.poya = ini.getBool("view", "poya", st.poya);
     st.pixelShift = ini.getBool("view", "pixel_shift", st.pixelShift);
     st.keepAwake = ini.getBool("view", "keep_awake", st.keepAwake);
+    st.saverKeepAwake = ini.getBool("view", "saver_keep_awake", st.saverKeepAwake);
     st.topmost = ini.getBool("view", "topmost", st.topmost);
     st.fullscreen = ini.getBool("view", "fullscreen", st.fullscreen);
     st.brightness = (float)std::max(0.15, std::min(1.0, ini.getNum("view", "brightness", st.brightness)));
@@ -171,6 +268,7 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
     st.placeLocalTime = ini.getBool("location", "place_local_time", st.placeLocalTime);
     st.useGps = ini.getBool("location", "use_gps", st.useGps);
     a.located = ini.getBool("location", "located", true);
+    a.deferAutoLocate = ini.getBool("location", "defer_auto_locate", false);
     a.locSource = ini.get("location", "source", "");
     a.locAcc = ini.getNum("location", "accuracy_m", -1);
     a.locAt = ini.getNum("location", "found_at", 0);
@@ -447,6 +545,49 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
         const std::string bk = settingsLowerTrim(ini.get("focus", "backdrop", "live"));
         st.focusFx = 1;
         for (int i = 0; i < 15; ++i) if (bk == kFx[i]) { st.focusFx = i; break; }
+        const std::string fStyle = settingsLowerTrim(ini.get("focus", "style", "studio"));
+        st.focusStyle = (fStyle == "incense" || fStyle == "1") ? 1 : 0;
+    }
+
+    // ---- ASCII tab & New Year typographic ASCII preferences
+    {
+        st.asciiAnim      = (int)std::max(0.0, std::min(4.0, ini.getNum("ascii", "animation", st.asciiAnim)));
+        st.asciiFont      = (int)std::max(0.0, std::min(3.0, ini.getNum("ascii", "font", st.asciiFont)));
+        st.asciiMood      = (int)std::max(0.0, std::min(2.0, ini.getNum("ascii", "color", st.asciiMood)));
+        st.asciiHover     = ini.getBool("ascii", "hover", st.asciiHover);
+        st.asciiSharks    = ini.getBool("ascii", "sharks", st.asciiSharks);
+        st.asciiDebloat   = ini.getBool("ascii", "debloat", st.asciiDebloat);
+        const int wfRaw   = (int)ini.getNum("ascii", "world_face", st.asciiWorldFace);
+        st.asciiWorldFace = (wfRaw == 1) ? 1 : 0;
+        st.asciiWorldCity = (int)std::max(0.0, std::min(10.0, ini.getNum("ascii", "world_city", st.asciiWorldCity)));
+        st.asciiWxPreview = (int)std::max(0.0, std::min(16.0, ini.getNum("ascii", "weather_preview", st.asciiWxPreview)));
+    }
+
+    // ---- World tab orbital, telemetry & calm earth-layer preferences
+    {
+        st.worldSatIss        = ini.getBool("world", "sat_iss",        st.worldSatIss);
+        st.worldSatCss        = ini.getBool("world", "sat_css",        st.worldSatCss);
+        st.worldSatHubble     = ini.getBool("world", "sat_hubble",     st.worldSatHubble);
+        st.worldSatNoaa20     = ini.getBool("world", "sat_noaa20",     st.worldSatNoaa20);
+        st.worldSatTerra      = ini.getBool("world", "sat_terra",      st.worldSatTerra);
+        st.worldCrew          = ini.getBool("world", "crew",           st.worldCrew);
+        st.worldIssChime      = ini.getBool("world", "iss_chime",      st.worldIssChime);
+        (void)ini.getBool("world", "storms", st.stormWatch); // legacy key consumed cleanly; unified with [storms] watch
+        (void)ini.getBool("world", "quakes", st.quakeWatch); // legacy key consumed cleanly; unified with [earthquakes] watch
+        st.worldStorms = st.stormWatch;
+        st.worldQuakes = st.quakeWatch;
+        st.worldAurora        = ini.getBool("world", "aurora",         st.worldAurora);
+        st.worldTerminator    = ini.getBool("world", "terminator",     st.worldTerminator);
+        st.worldDawnGreetings = ini.getBool("world", "dawn_greetings", st.worldDawnGreetings);
+        st.worldPolarCaps     = ini.getBool("world", "polar_caps",     st.worldPolarCaps);
+        st.worldSolstice      = ini.getBool("world", "solstice",       st.worldSolstice);
+        st.worldEclipse       = ini.getBool("world", "eclipse",        st.worldEclipse);
+        st.worldMeteors       = ini.getBool("world", "meteors",        st.worldMeteors);
+        st.worldTides         = ini.getBool("world", "tides",          st.worldTides);
+        st.worldOnThisDay     = ini.getBool("world", "on_this_day",    st.worldOnThisDay);
+        st.worldMigrations    = ini.getBool("world", "migrations",     st.worldMigrations);
+        st.worldBreathing     = ini.getBool("world", "breathing",      st.worldBreathing);
+        st.worldEarthImg      = ini.getBool("world", "earth_img",      st.worldEarthImg);
     }
 }
 
@@ -477,7 +618,9 @@ inline std::string serializeSettingsText(const App& a) {
     o += "name=" + iniSingleLine(a.home.name) + "\n" + fmt("lat=%.4f\nlon=%.4f\n", a.home.lat, a.home.lon);
     if (!a.home.tz.empty()) o += "tz=" + iniSingleLine(a.home.tz) + "\n";
     o += "; FIND MY LOCATION (Settings > Place) fills this in and it is kept until you press the button again. located=0 only on a new install that has not found\n; its location yet: it then looks once at the next start. source is where the position came from, accuracy_m how far off it may be.\n";
-    o += fmt("located=%d\nsource=", a.located ? 1 : 0) + iniSingleLine(a.locSource) + fmt("\naccuracy_m=%.0f\nfound_at=%.0f\n", a.locAcc, a.locAt);
+    o += fmt("located=%d\n", a.located ? 1 : 0);
+    if (a.deferAutoLocate) o += "defer_auto_locate=1\n";
+    o += "source=" + iniSingleLine(a.locSource) + fmt("\naccuracy_m=%.0f\nfound_at=%.0f\n", a.locAcc, a.locAt);
     o += "; the country (two-letter code) and region the lookup reported. They pick the holidays when [holidays] auto=1. Empty for a place typed by hand.\ncountry=" + iniSingleLine(a.homeCountry) + "\nregion=" + iniSingleLine(a.homeRegion) + "\n";
     const bool showSaved = a.placeIdx >= 0 && a.placeIdx < (int)st.places.size();
     o += "; which place is on show: the name and coordinates of one of the [places] below, or empty for the place above. Kept across restarts.\nshowing=" +
@@ -504,10 +647,10 @@ inline std::string serializeSettingsText(const App& a) {
     for (const auto& e : st.events) o += (e.y ? fmt("%04d-%02d-%02d", e.y, e.m, e.d) : fmt("%02d-%02d", e.m, e.d)) + "=" + iniSingleLine(e.title) + "\n";
 
     o += "\n[view]\n";
-    o += fmt("theme=%d\n; 0 auto, 1 day, 2 dusk, 3 night, 4 ember, 5 dawn, 6 sunset, 7 sunlit, 8 sunlit II, 9 galaxy, 10 midnight\nface=%d\n; 0 sky, 1 quiet, 2 timer, 3 almanac, 4 widgets, 5 focus\n", st.theme, st.face == FACE_PACK ? (int)FACE_QUIET : st.face);
+    o += fmt("theme=%d\n; 0 auto, 1..10 classics, 11..26 curated palettes\nclock_font=%d\n; 0 sora, 1 outfit, 2 jakarta, 3 grotesk, 4 serif, 5 mono\nface=%d\n; 0 sky, 1 quiet, 2 timer, 3 almanac, 4 world, 5 focus, 6 ascii\n", st.theme, st.clockFont, st.face == FACE_PACK ? (int)FACE_QUIET : st.face);
     o += "; a theme pack (a folder in the themes folder) used as the theme, and the pack tab that was open. Leave empty for the built-in themes.\ntheme_pack=" + iniSingleLine(st.themePack) + "\nface_pack=" + iniSingleLine(st.facePack) + fmt("\nface_is_pack=%d\n", st.face == FACE_PACK ? 1 : 0);
-    o += fmt("h24=%d\nseconds=%d\nfahrenheit=%d\npoya=%d\npixel_shift=%d\nkeep_awake=%d\ntopmost=%d\nfullscreen=%d\nbrightness=%.2f\n",
-             st.h24, st.seconds, st.useF, st.poya, st.pixelShift, st.keepAwake, st.topmost, st.fullscreen, st.brightness);
+    o += fmt("h24=%d\nseconds=%d\nfahrenheit=%d\npoya=%d\npixel_shift=%d\nkeep_awake=%d\nsaver_keep_awake=%d\ntopmost=%d\nfullscreen=%d\nbrightness=%.2f\n",
+             st.h24, st.seconds, st.useF, st.poya, st.pixelShift, st.keepAwake, st.saverKeepAwake ? 1 : 0, st.topmost, st.fullscreen, st.brightness);
     o += fmt("ember_at_bedtime=%d\nbedtime_from=%d\nbedtime_to=%d\nauto_dim=%d\ndim_at_night=%.2f\nhourly_chime=%d\n", st.emberAtNight, st.emberFrom, st.emberTo, st.autoDim, st.dimNight, st.hourlyChime ? 1 : 0);
     appendExtrasFor(o, "view");
     o += "\n";
@@ -635,17 +778,32 @@ inline std::string serializeSettingsText(const App& a) {
         o += "\n";
     }
 
-    // Active Focus Studio session state
+    // Active Focus tab session state & style (studio vs incense)
     {
         static const char* const kFxNames[15] = {"off", "live", "rain", "snow", "clouds", "fog", "storm", "stars", "blizzard", "drizzle", "sleet", "hail", "gale", "midnight", "aurora"};
         const int fxIdx = std::max(0, std::min(14, st.focusFx));
+        const char* fStyle = (st.focusStyle == 1) ? "incense" : "studio";
         const char* fState = fc.running ? "running" : (fc.finished ? "finished" : (std::fabs(fc.pausedRemaining - fc.durationSec) > 0.05 ? "paused" : "idle"));
-        o += fmt("[focus]\nduration=%.0f\nbackdrop=%s\nstate=%s\nend_at=%.3f\npaused_remaining=%.3f\n",
-                 fc.durationSec, kFxNames[fxIdx], fState,
+        o += fmt("[focus]\nstyle=%s\nduration=%.0f\nbackdrop=%s\nstate=%s\nend_at=%.3f\npaused_remaining=%.3f\n",
+                 fStyle, fc.durationSec, kFxNames[fxIdx], fState,
                  fc.running ? fc.endAt : (fc.finished ? fc.finishedAt : 0.0),
                  fc.pausedRemaining);
         appendExtrasFor(o, "focus");
     }
+
+    o += "\n";
+    o += fmt("[ascii]\n; ASCII tab & New Year typographic ASCII settings (animation 0..4, font 0..3, color 0..2, debloat 0..1, world_face 0=digital 1=analog, weather_preview 0=live or 1..16)\nanimation=%d\nfont=%d\ncolor=%d\nhover=%d\nsharks=%d\ndebloat=%d\nworld_face=%d\nworld_city=%d\nweather_preview=%d\n",
+             st.asciiAnim, st.asciiFont, st.asciiMood, st.asciiHover ? 1 : 0, st.asciiSharks ? 1 : 0, st.asciiDebloat ? 1 : 0, st.asciiWorldFace, st.asciiWorldCity, st.asciiWxPreview);
+    appendExtrasFor(o, "ascii");
+
+    o += "\n";
+    o += fmt("[world]\n; World tab live orbital monitor & calm earth layers\nsat_iss=%d\nsat_css=%d\nsat_hubble=%d\nsat_noaa20=%d\nsat_terra=%d\ncrew=%d\niss_chime=%d\nstorms=%d\nquakes=%d\naurora=%d\nterminator=%d\ndawn_greetings=%d\npolar_caps=%d\nsolstice=%d\neclipse=%d\nmeteors=%d\ntides=%d\non_this_day=%d\nmigrations=%d\nbreathing=%d\nearth_img=%d\n",
+             st.worldSatIss ? 1 : 0, st.worldSatCss ? 1 : 0, st.worldSatHubble ? 1 : 0, st.worldSatNoaa20 ? 1 : 0, st.worldSatTerra ? 1 : 0,
+             st.worldCrew ? 1 : 0, st.worldIssChime ? 1 : 0, st.stormWatch ? 1 : 0, st.quakeWatch ? 1 : 0, st.worldAurora ? 1 : 0,
+             st.worldTerminator ? 1 : 0, st.worldDawnGreetings ? 1 : 0, st.worldPolarCaps ? 1 : 0, st.worldSolstice ? 1 : 0,
+             st.worldEclipse ? 1 : 0, st.worldMeteors ? 1 : 0, st.worldTides ? 1 : 0, st.worldOnThisDay ? 1 : 0,
+             st.worldMigrations ? 1 : 0, st.worldBreathing ? 1 : 0, st.worldEarthImg ? 1 : 0);
+    appendExtrasFor(o, "world");
 
     // Emit any completely unknown sections from newer schemas verbatim at the end
     for (const auto& sp : a.unknownIni) {

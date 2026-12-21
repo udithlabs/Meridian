@@ -248,6 +248,8 @@ map        a world map (or any shapes) made of country outlines that you light u
     is a set of lines, not a shape. Several groups may share one id. art/world.json of the GTA VI pack is made from Natural Earth by _source/make_map.py.
 
 traffic    things that travel across the scene on their own, each trip a new height, direction and speed: planes, boats, a helicopter
+
+dotmatrix  full-screen reactive physical LED dot-matrix New Year countdown display (with UTC/Local toggle, dot-matrix clock, year progress LEDs, and live global midnight-wave map)
     vehicle "jet" | "boat" | "heli"      count (jets, boats up to 12, helicopters up to 4)     seed   a different number gives a different pattern
     y0 y1  the band of the window the trips use (fractions of the height)     period   seconds a crossing takes (bigger = slower)     size  how big (of the height)
     jet:   trail (seconds the trail is long)   fade (how far through the trip it starts to melt away, 0..1)   active (how much of the time one is up)   dir (1 or -1: one way only)

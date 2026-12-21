@@ -1,3 +1,4 @@
+// @hidden
 // The few lines that hide the song inside the setup and lock the packed Meridian files to it (the background is in song_engine.h).
 // No decoder in here, so payload.h can use it without pulling the MP3 code into every file. pack.py / make_song.py hold the same arithmetic in Python.
 #pragma once

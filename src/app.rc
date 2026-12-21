@@ -10,12 +10,17 @@ IDR_FONT_MONO    RCDATA "../assets/fonts/DMMono-Regular.ttf"
 IDR_FONT_MONO_M  RCDATA "../assets/fonts/DMMono-Medium.ttf"
 IDR_UFO_SONG        RCDATA "../assets/ufo_song.m4a"
 IDR_RESEARCHED_SONG RCDATA "../assets/researched.m4a"
-IDR_AUDIOTEST_SONG  RCDATA "../assets/audiotest.m4a"
+IDR_AUDIOTEST_SONG  RCDATA "../assets/audiotest.mp3"
 IDR_QUAKE_ALARM     RCDATA "../assets/quake_alarm.m4a"
+IDR_FONT_OUTFIT200  RCDATA "../assets/fonts/Outfit-ExtraLight.ttf"
+IDR_FONT_JAKARTA200 RCDATA "../assets/fonts/PlusJakartaSans-ExtraLight.ttf"
+IDR_FONT_GROTESK300 RCDATA "../assets/fonts/SpaceGrotesk-Light.ttf"
+IDR_FONT_TOKYO      RCDATA "../assets/fonts/ViaodaLibre-Regular.ttf"
+IDR_WORLD_MAP       RCDATA "../assets/world_map_50m.bin"
 
 1 VERSIONINFO
-FILEVERSION 3,0,5,3
-PRODUCTVERSION 3,0,5,3
+FILEVERSION 3,0,5,4
+PRODUCTVERSION 3,0,5,4
 FILEOS 0x4
 FILETYPE 0x1
 BEGIN
@@ -24,13 +29,13 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "Meridian"
-      VALUE "FileDescription", "Meridian 3.0.5.3 ""Beacon"" - always-on sky clock (Sonnet Edition)"
-      VALUE "FileVersion", "3.0.5.3"
+      VALUE "FileDescription", "Meridian 3.0.5.4 ""Atlas"" - always-on sky clock (Sonnet Edition)"
+      VALUE "FileVersion", "3.0.5.4"
       VALUE "InternalName", "Meridian"
-      VALUE "LegalCopyright", "Fonts: Sora, Instrument Serif, DM Mono (SIL OFL 1.1). Weather: Open-Meteo. Alert tone: CC0."
+      VALUE "LegalCopyright", "Fonts: Sora, Outfit, Plus Jakarta Sans, Space Grotesk, Viaoda Libre, Instrument Serif, DM Mono (SIL OFL 1.1). Weather: Open-Meteo. Alert tone: CC0."
       VALUE "OriginalFilename", "Meridian.exe"
       VALUE "ProductName", "Meridian - Sonnet Edition"
-      VALUE "ProductVersion", "3.0.5.3"
+      VALUE "ProductVersion", "3.0.5.4"
     END
   END
   BLOCK "VarFileInfo"

@@ -144,6 +144,43 @@ static void testStormsFixes() {
     std::vector<storms::Storm> eout;
     CHECK(storms::parseEonet(eonet, now, eout, err), "EONET parse failed");
     CHECK(eout.size() == 1 && eout[0].windKmh == 0.0, "EONET non-wind magnitudeUnit treated as wind speed");
+
+    // Multi-storm formatting: show every active storm name rather than hiding the 2nd storm behind "+1 MORE"
+    storms::Storm s1{"Six", "Cyclone", 3.4, 79.86, 130.0, now, "Orange", 390.0, 180.0};
+    storms::Storm s2{"Ditwah", "Tropical storm", 10.3, 84.1, 95.0, now, "Orange", 600.0, 45.0};
+    storms::Storm s3{"Montha", "Tropical storm", 11.4, 73.2, 75.0, now, "Green", 880.0, 315.0};
+    storms::Storm s4{"Nakri", "Typhoon", 18.0, 135.0, 165.0, now, "Red", 1200.0, 90.0};
+
+    const auto q1 = storms::quietLines({s1});
+    CHECK(q1.size() == 1 && q1[0].find("Cyclone Six") != std::string::npos && q1[0].find("390 km S") != std::string::npos && q1[0].find("130 km/h") != std::string::npos, "1-storm quietLines mismatch");
+
+    const auto q2 = storms::quietLines({s1, s2});
+    CHECK(q2.size() == 2, "2-storm quietLines must emit 2 rows");
+    CHECK(q2[0].find("Cyclone Six") != std::string::npos && q2[0].find("MORE") == std::string::npos && q2[0].find("+1") == std::string::npos, "2-storm row 0 must show Cyclone Six without +1 MORE");
+    CHECK(q2[1].find("Tropical storm Ditwah") != std::string::npos && q2[1].find("600 km NE") != std::string::npos && q2[1].find("95 km/h") != std::string::npos, "2-storm row 1 must show full 2nd storm");
+
+    const auto q3 = storms::quietLines({s1, s2, s3});
+    CHECK(q3.size() == 3 && q3[2].find("Montha") != std::string::npos, "3-storm quietLines must show all 3 storms");
+
+    const auto q4 = storms::quietLines({s1, s2, s3, s4});
+    CHECK(q4.size() == 3 && q4[2].find("Montha") != std::string::npos && q4[2].find("Nakri") != std::string::npos, "4-storm quietLines must list 3rd and 4th storm names on row 3");
+
+    const std::string hFull = storms::headerLine({s1, s2}, false);
+    const std::string hComp = storms::headerLine({s1, s2}, true);
+    CHECK(hFull.find("Cyclone Six") != std::string::npos && hFull.find("Tropical storm Ditwah") != std::string::npos && hFull.find("600 km NE") != std::string::npos, "2-storm full headerLine missing names/distances");
+    CHECK(hComp.find("Cyclone Six") != std::string::npos && hComp.find("Tropical storm Ditwah") != std::string::npos && hComp.find("600 km NE") == std::string::npos, "2-storm compact headerLine mismatch");
+
+    const std::string sn = storms::settingsNote({s1, s2}, "GDACS");
+    CHECK(sn.find("Cyclone Six") != std::string::npos && sn.find("Tropical storm Ditwah") != std::string::npos && sn.find("Source: GDACS.") != std::string::npos, "settingsNote must include all nearby storms");
+
+    // Today builder preserves up to 3 storm/alert rows (e.g. 1 quake + 2 storms or 3 storms)
+    today::Input tin;
+    tin.now = now; tin.tzOff = 19800; tin.geo = {6.93, 79.86, "Colombo", ""};
+    tin.storms = {{"M5.8 Earthquake", "50 km S"}, {"Cyclone Six", "390 km S"}, {"Tropical storm Ditwah", "600 km NE"}};
+    const auto titems = today::buildToday(tin);
+    int stormTags = 0;
+    for (const auto& it : titems) if (it.tag == "STORM") ++stormTags;
+    CHECK(stormTags == 3, "today::buildToday must retain up to 3 STORM alert entries");
 }
 
 static void testTodayAndHolidaysFixes() {

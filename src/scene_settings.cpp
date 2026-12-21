@@ -49,20 +49,23 @@ uint64_t settingsGlassKeyW(int tab, const char* kind, const std::wstring& id, ui
 }
 
 // To add a settings tab: add its name to these three lists, write a tabXxx() function below, and add a case in renderSettings().
-const int NTABS = 12;
-const char* const TAB_NAMES[NTABS] = {"WIDGETS", "ELEMENTS", "THEMES", "ROTATION", "SKY MAP", "QUIET", "SKY EVENTS", "WEATHER", "PLACE", "HOLIDAYS", "AWAY", "ABOUT"};
-const char* const TAB_TITLES[NTABS] = {"Widgets", "Elements", "Themes", "Rotation", "Sky map", "Quiet face", "Sky events", "Weather", "Place", "Holidays", "Away", "About"};
-const char* const TAB_SUB[NTABS] = {"Choose what the Widgets face shows, and in which order.",
+const int NTABS = 15;
+const char* const TAB_NAMES[NTABS] = {"WIDGETS", "ELEMENTS", "THEMES", "ROTATION", "SKY MAP", "QUIET", "SKY EVENTS", "WEATHER", "PLACE", "HOLIDAYS", "AWAY", "ASCII", "FOCUS", "WORLD", "ABOUT"};
+const char* const TAB_TITLES[NTABS] = {"Widgets", "Elements", "Themes", "Rotation", "Sky map", "Quiet face", "Sky events", "Weather", "Place", "Holidays", "Away", "ASCII", "Focus", "World", "About"};
+const char* const TAB_SUB[NTABS] = {"Choose what the Sky panel shows, and in which order.",
                                 "Switch parts of the Sky face and of the window on or off.",
-                                "Theme packs you dropped into the themes folder, and how the weather changes the light.",
-                                "The Sky panel and the Widgets face take turns, with a transition between them.",
+                                "Color palettes, minimalist clock fonts, theme packs and weather lighting.",
+                                "The Sky panel cards take turns, with a transition between them.",
                                 "Turn the sky: face any direction you like, or let it rotate freely.",
                                 "Clouds, wind, rain, snow and storms drawn behind the clock.",
                                 "Meteor showers, planets lining up and eclipses on the sky map.",
                                 "Several free sources, tried in order until one of them answers.",
                                 "Where the sky, the Sun and Moon times and the weather are for.",
                                 "Whose public holidays to show: Sri Lanka, the UK, the US, or any mix.",
-                                "Turn Meridian on when the PC is not used, and put the PC to sleep when nobody comes back.",
+                                "Turn Meridian on when the PC is not used, then sleep or shut down when nobody comes back.",
+                                "Typographic ASCII clock, digit transitions, hover wake, reactive weather diorama and world city.",
+                                "Choose between Focus Studio and Blind Focus burning incense for the Focus tab.",
+                                "Live orbital satellites, storms, earthquakes, aurora and calm astronomical earth layers.",
                                 "Files, shortcuts and where the data comes from."};
 
 bool parseNum(const std::string& s, double lo, double hi, double& out) {
@@ -662,14 +665,33 @@ void tabElements(UI& u, float x, float y, float w, float h) {
     yy += 10 * s;
     g.text(F_LIGHT, 19.5f * s, x2, u.capMid(F_LIGHT, 19.5f * s, yy + 19 * s), L"Theme", u.P.ink);
     {
+        const bool isCuratedPal = st.themePack.empty() && themeSlot(st.theme) >= THEME_CLASSIC_COUNT;
+        const std::wstring palLbl = isCuratedPal
+            ? (Ws(util::upper(a.themeName())) + L"  \u00B7  ALL 27")
+            : L"ALL 27 PALETTES & FONTS";
+        const float pfs = 11.f * s;
+        const float pw = g.textWidth(F_MONO_M, pfs, palLbl, 0.10f) + 20.f * s, ph = 28.f * s;
+        const float px = x2 + colW - pw, py = yy + 5.f * s;
+        const bool phv = u.over(px, py, pw, ph);
+        const uint64_t pgk = settingsGlassKey(a.settingsTab, "allpal", "go");
+        const glassfx::Pose pgp = a.glass.pose(pgk, px, py, pw, ph, ph * 0.5f, s, phv, false);
+        g.fillRoundRect(pgp.x, pgp.y, pgp.w, pgp.h, pgp.r, isCuratedPal ? withA(u.acc(), 0.22f + 0.08f * pgp.hoverT) : mulA(u.P.ink, 0.07f + 0.06f * pgp.hoverT));
+        g.strokeRoundRect(pgp.x + 0.5f, pgp.y + 0.5f, std::max(1.f, pgp.w - 1.f), std::max(1.f, pgp.h - 1.f), std::max(0.5f, pgp.r - 0.5f),
+                          isCuratedPal ? withA(u.acc(), 0.65f) : lerp(u.P.line, withA(u.acc(), 0.72f), pgp.hoverT), std::max(1.f, s));
+        drawGlassEffects(u.c, pgk, pgp, isCuratedPal, false);
+        g.text(F_MONO_M, pfs, pgp.x + pgp.w * 0.5f, u.capMid(F_MONO_M, pfs, pgp.y + pgp.h * 0.5f), palLbl,
+               isCuratedPal ? u.P.ink : lerp(u.P.ink2, u.P.ink, pgp.hoverT), Align::Center, 0.10f);
+        u.act(px, py, pw, ph, [ap] { ap->settingsTab = 2; ap->themesSub = 0; ap->textTarget = nullptr; ap->edInit = false; }, pgk);
+    }
+    {
         std::vector<std::wstring> names = {L"AUTO", L"DAY", L"SUNLIT", L"SUNLIT II", L"DAWN", L"SUNSET", L"DUSK", L"NIGHT", L"MIDNIGHT", L"GALAXY", L"EMBER"};
         std::vector<float> cw; float tot = 0;
         for (auto& n : names) { cw.push_back(g.textWidth(F_MONO_M, 12.5f * s, n, 0.1f) + 24 * s); tot += cw.back(); }
-        const bool narrow = tot + g.textWidth(F_LIGHT, 19.5f * s, L"Theme") + 24 * s > colW;     // not enough room beside the label
-        if (narrow) yy += 44 * s;
-        const int cur = st.themePack.empty() ? themeSlot(st.theme) : -1;                           // -1: a theme pack is in use
+        yy += 42 * s;
+        const int slot = themeSlot(st.theme);
+        const int cur = (st.themePack.empty() && slot < THEME_CLASSIC_COUNT) ? slot : -1;           // -1: a curated palette or theme pack is in use
         if (tot <= colW) {
-            u.segmented(narrow ? x2 : x2 + colW - tot, yy, names, cur,
+            u.segmented(x2, yy, names, cur,
                         [ap](int i) { ap->st.themePack.clear(); ap->st.theme = THEME_ORDER[i]; ap->cmd(CMD_SAVE); });
         } else {                                                                                   // too many for one row: even rows that each fit
             const int rows = (int)std::ceil(tot / colW);
@@ -694,10 +716,126 @@ void tabElements(UI& u, float x, float y, float w, float h) {
     (void)h;
 }
 
-// ---------------------------------------------------------------- themes (theme packs)
-// A theme pack is a folder in the "themes" folder next to Meridian.exe (see themes/README.txt). This tab lists what was found.
+// ---------------------------------------------------------------- themes (visual color palette gallery, clock fonts & theme packs)
 void tabThemes(UI& u, float x, float y, float w, float h) {
     App& a = u.a; Settings& st = a.st; Gfx& g = u.g; const Palette& P = u.P; const float s = u.s; App* ap = &a;
+    if (a.themesSub < 0 || a.themesSub > 1) a.themesSub = 0;
+
+    // Top bar: sub-tab switcher + current active theme badge
+    u.segmented(x, y, {L"PALETTES", L"THEME PACKS"}, a.themesSub, [ap](int i) { ap->themesSub = i; });
+    {
+        const bool isTokyo = st.themePack.empty() && st.theme == THEME_NEON_TOKYO;
+        const std::string fontLbl = isTokyo ? "VIAODA LIBRE (TOKYO)" : util::upper(clockFontName(st.clockFont));
+        const std::wstring activeLbl = Ws(std::string("ACTIVE  \xC2\xB7  ") + util::upper(a.themeName()) + "  \xC2\xB7  " + fontLbl);
+        const float afs = 11.5f * s;
+        g.text(F_MONO_M, afs, x + w, u.capMid(F_MONO_M, afs, y + 19.f * s), g.ellipsize(F_MONO_M, afs, activeLbl, w * 0.56f, 0.12f), P.ink2, Align::Right, 0.12f);
+    }
+
+    const float bodyY = y + 52.f * s;
+    const float bodyH = std::max(120.f * s, h - 52.f * s);
+
+    if (a.themesSub == 0) {
+        float yy = bodyY;
+
+        // 1. Minimalist clock typeface selector (instant live preview on the clock behind Settings)
+        {
+            g.text(F_MONO_M, 12.f * s, x, u.capMid(F_MONO_M, 12.f * s, yy + 19.f * s), L"CLOCK FONT", P.ink3, Align::Left, 0.16f);
+            std::vector<std::wstring> fnames;
+            fnames.reserve(CF_COUNT);
+            float fTot = 0.f;
+            for (int i = 0; i < CF_COUNT; ++i) {
+                std::wstring fn = Ws(util::upper(clockFontName(i)));
+                fTot += g.textWidth(F_MONO_M, 12.5f * s, fn, 0.1f) + 24.f * s;
+                fnames.push_back(std::move(fn));
+            }
+            const float fx = (w - fTot > 130.f * s) ? (x + w - fTot) : (x + 122.f * s);
+            u.segmented(fx, yy, fnames, st.clockFont, [ap](int i) { ap->st.clockFont = i; ap->cmd(CMD_SAVE); });
+            yy += 52.f * s;
+        }
+
+        // Helper to draw a responsive visual gradient swatch grid
+        auto drawSwatchGrid = [&](int startSlot, int count, int cols, float cardH, float gapX, float gapY) {
+            const float cardW = (w - (float)(cols - 1) * gapX) / (float)cols;
+            const float rad = 13.f * s;
+            const int rows = (count + cols - 1) / cols;
+            for (int i = 0; i < count; ++i) {
+                const int tid = THEME_ORDER[startSlot + i];
+                const int r = i / cols, col = i % cols;
+                const float cx = x + (float)col * (cardW + gapX);
+                const float cy = yy + (float)r * (cardH + gapY);
+                const bool cur = st.themePack.empty() && st.theme == tid;
+                const bool hv = u.over(cx, cy, cardW, cardH);
+                const uint64_t gkey = settingsGlassKey(a.settingsTab, "pal", App::builtinThemeName(tid), (uint64_t)(tid + 1));
+                const glassfx::Pose gp = a.glass.pose(gkey, cx, cy, cardW, cardH, rad, s, hv, true);
+                const Palette tp = App::builtinThemePalette(tid);
+
+                // Soft elevation shadow on hover or active swatch
+                if (cur || gp.hoverT > 0.02f) {
+                    g.fillRoundRect(gp.x, gp.y + 3.f * s, gp.w, gp.h, gp.r, Color{0, 0, 0, (P.dark ? 0.34f : 0.14f) * (cur ? 0.9f : gp.hoverT)});
+                }
+                // Paint the theme's true 2-stop or 3-stop gradient inside the rounded swatch card
+                g.pushRoundRectClip(gp.x, gp.y, gp.w, gp.h, gp.r);
+                if (tp.bgMidMix > 0.01f) {
+                    const Color mid = lerp(lerp(tp.bgTop, tp.bgBottom, 0.5f), tp.bgMid, tp.bgMidMix);
+                    g.vGradient3Rect(gp.x, gp.y, gp.w, gp.h, tp.bgTop, mid, tp.bgBottom, 0.5f);
+                } else {
+                    g.vGradientRect(gp.x, gp.y, gp.w, gp.h, tp.bgTop, tp.bgBottom);
+                }
+                // Subtle glass top sheen inside swatch
+                g.glowEllipse(gp.x + gp.w * 0.35f, gp.y - gp.h * 0.15f, gp.w * 0.65f, gp.h * 0.58f, Color{1, 1, 1, 1}, tp.dark ? 0.11f : 0.28f);
+                g.popRoundRectClip();
+
+                // Signature color dots (accent + accent2) in top-left, active indicator dot in top-right
+                const float dotY = gp.y + 13.5f * s;
+                const float dotR = 4.2f * s;
+                g.fillCircle(gp.x + 14.f * s, dotY, dotR, tp.accent);
+                g.strokeCircle(gp.x + 14.f * s, dotY, dotR, withA(tp.ink, 0.22f), std::max(0.8f, 0.8f * s));
+                g.fillCircle(gp.x + 25.5f * s, dotY, dotR, tp.accent2);
+                g.strokeCircle(gp.x + 25.5f * s, dotY, dotR, withA(tp.ink, 0.22f), std::max(0.8f, 0.8f * s));
+                if (cur) {
+                    g.glow(gp.x + gp.w - 14.f * s, dotY, 10.f * s, tp.accent, 0.55f);
+                    g.fillCircle(gp.x + gp.w - 14.f * s, dotY, 4.5f * s, tp.ink);
+                    g.fillCircle(gp.x + gp.w - 14.f * s, dotY, 2.2f * s, tp.accent);
+                }
+
+                // Palette name drawn in that exact palette's tuned ink colour so contrast is previewed live
+                const float nfs = (cols >= 6 ? 10.8f : 11.6f) * s;
+                const std::wstring lbl = g.ellipsize(F_MONO_M, nfs, Ws(util::upper(App::builtinThemeName(tid))), gp.w - 20.f * s, 0.08f);
+                g.text(F_MONO_M, nfs, gp.x + 11.f * s, gp.y + gp.h - 11.f * s, lbl, tp.ink, Align::Left, 0.08f);
+
+                // Crisp rim (glowing active ring when selected) + Liquid Glass hover sheen
+                const Color rim = cur ? u.acc() : (tp.dark ? Color{1, 1, 1, 0.22f + 0.20f * gp.hoverT} : Color{0, 0, 0, 0.14f + 0.16f * gp.hoverT});
+                g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, std::max(1.f, gp.w - 1.f), std::max(1.f, gp.h - 1.f), std::max(0.5f, gp.r - 0.5f),
+                                  rim, std::max(1.f, (cur ? 2.2f : 1.0f) * s));
+                drawGlassEffects(u.c, gkey, gp, cur, true);
+                u.act(cx, cy, cardW, cardH, [ap, tid] {
+                    ap->st.themePack.clear();
+                    ap->st.theme = tid;
+                    ap->cmd(CMD_SAVE);
+                }, gkey);
+            }
+            yy += (float)rows * cardH + (float)std::max(0, rows - 1) * gapY;
+        };
+
+        // 2. Original 11 Sky & Classic themes (6 cols x 2 rows)
+        u.sectionLabel(x, yy, "Sky & classics"); yy += 24.f * s;
+        drawSwatchGrid(0, THEME_CLASSIC_COUNT, 6, 52.f * s, 8.f * s, 8.f * s);
+        yy += 18.f * s;
+
+        // 3. 16 Curated color palettes (7 light & glass + 9 dark & vivid; 4 cols x 4 rows)
+        u.sectionLabel(x, yy, "Curated palettes"); yy += 24.f * s;
+        drawSwatchGrid(THEME_CLASSIC_COUNT, THEME_COUNT - THEME_CLASSIC_COUNT, 4, 56.f * s, 10.f * s, 9.f * s);
+        yy += 18.f * s;
+
+        // 4. Compact 2-column weather lighting & Galaxy sky toggles at the bottom
+        u.divider(x, yy, w); yy += 14.f * s;
+        const float colGap = 36.f * s, cw2 = (w - colGap) * 0.5f;
+        u.toggle(x, yy, cw2, "Light follows the weather", "Cloud & fog enrich sky tones", st.weatherMood);
+        u.toggle(x + cw2 + colGap, yy, cw2, "Galaxy sky", "Stars, nebulae, comet & UFO", st.spaceFx);
+        return;
+    }
+
+    // ---- sub-tab 1: Theme packs manager (existing pack inspector & folder controls)
     const float lw = w * 0.55f, gap = 44 * s, rx = x + lw + gap, rw = w - lw - gap;
     const auto& all = themes::all();
     themes::Pack* sel = nullptr;
@@ -705,8 +843,8 @@ void tabThemes(UI& u, float x, float y, float w, float h) {
     if (!sel && !all.empty()) { sel = all[0].get(); a.packSel = sel->id; }
 
     // ---- left: every pack found
-    u.sectionLabel(x, y, "Theme packs found");
-    float yy = y + 28 * s;
+    u.sectionLabel(x, bodyY, "Theme packs found");
+    float yy = bodyY + 28 * s;
     if (all.empty()) {
         auto lines = g.wrap(F_LIGHT, 16.f * s, L"None yet. Drop a theme folder into the themes folder (button on the right) and it shows up here within a few seconds.", lw, 0, 4);
         for (auto& l : lines) { g.text(F_LIGHT, 16.f * s, x, yy + 16 * s, l, P.ink3); yy += 23 * s; }
@@ -714,7 +852,7 @@ void tabThemes(UI& u, float x, float y, float w, float h) {
     }
     int shown = 0;
     for (const auto& up : all) {
-        if (shown++ >= 5) break;
+        if (shown++ >= 4) break;
         themes::Pack* p = up.get();
         const float rowH = 74 * s, bh = rowH - 6 * s, mid = yy + bh * 0.5f;
         const bool cur = p == sel;
@@ -759,7 +897,7 @@ void tabThemes(UI& u, float x, float y, float w, float h) {
         }
         yy += rowH;
     }
-    if ((int)all.size() > 5) { g.text(F_LIGHT, 14.f * s, x, yy + 8 * s, Ws(fmt("and %d more in the themes folder", (int)all.size() - 5)), P.ink3); yy += 26 * s; }
+    if ((int)all.size() > 4) { g.text(F_LIGHT, 14.f * s, x, yy + 8 * s, Ws(fmt("and %d more in the themes folder", (int)all.size() - 4)), P.ink3); yy += 26 * s; }
 
     // ---- left, below: the weather changes the light on every tab
     yy += 10 * s; u.divider(x, yy, lw); yy += 18 * s;
@@ -772,8 +910,8 @@ void tabThemes(UI& u, float x, float y, float w, float h) {
                   [ap] { ap->st.moodStrength = std::min(1.5f, std::round((ap->st.moodStrength + 0.25f) * 4.f) / 4.f); ap->cmd(CMD_SAVE); });
 
     // ---- right: the chosen pack, then where packs live
-    g.line(rx - gap * 0.5f, y, rx - gap * 0.5f, y + h - 10 * s, P.line, std::max(1.f, s), false);
-    float ry = y;
+    g.line(rx - gap * 0.5f, bodyY, rx - gap * 0.5f, bodyY + bodyH - 10 * s, P.line, std::max(1.f, s), false);
+    float ry = bodyY;
     if (sel) {
         g.text(F_SERIF, 32.f * s, rx, ry + 30 * s, g.ellipsize(F_SERIF, 32.f * s, Ws(sel->name.empty() ? sel->id : sel->name), rw), P.ink);
         ry += 44 * s;
@@ -904,7 +1042,7 @@ void tabPanel(UI& u, float x, float y, float w, float h) {
         ry += h2;
     }
     ry += u.toggle(rx, ry, rw, "Pause while the pointer is on it", "So a card you are reading does not leave", st.panelHold);
-    ry += u.toggle(rx, ry, rw, "Page dots", nullptr, st.panelDots);
+    ry += u.toggle(rx, ry, rw, "Page buttons", "Previous and next buttons on Sky & Widgets", st.panelDots);
     (void)yy; (void)ry;
 }
 
@@ -1132,7 +1270,7 @@ void tabQuiet(UI& u, float x, float y, float w, float h) {
     }
     yy += 8 * s;
     u.sectionLabel(x, yy, "Named storms"); yy += 24 * s;
-    yy += u.toggle(x, yy, lw, "Show storms near me", "Cyclone, typhoon or hurricane name, distance, direction", st.stormWatch, [ap] { ap->cmd(CMD_STORM_CFG); });
+    yy += u.toggle(x, yy, lw, "Show storms near me", "Shared with World tab \xC2\xB7 off downloads no storm data", st.stormWatch, [ap] { ap->st.worldStorms = ap->st.stormWatch; ap->cmd(CMD_STORM_CFG); });
     {
         static const int steps[6] = {300, 500, 1000, 1500, 2500, 4000};
         auto idxOf = [](int km) { int b = 0; for (int i = 0; i < 6; ++i) if (std::abs(steps[i] - km) < std::abs(steps[b] - km)) b = i; return b; };
@@ -1154,8 +1292,8 @@ void tabQuiet(UI& u, float x, float y, float w, float h) {
         if (!st.stormWatch) note = "Off. No storm names are downloaded.";
         else if (!a.stormData.valid) note = "Waiting for the first storm report (GDACS, then NASA EONET).";
         else if (a.stormNear.empty()) note = fmt("No named storm within %d km. %d active in the world. Source: %s.", st.stormRadius, (int)a.stormData.list.size(), a.stormData.source.c_str());
-        else { note = storms::title(a.stormNear[0]) + ", " + storms::where(a.stormNear[0]); const std::string w = storms::winds(a.stormNear[0]); if (!w.empty()) note += ", " + w; note += ". Source: " + a.stormData.source + "."; }
-        auto lines = g.wrap(F_LIGHT, 14.5f * s, Ws(note), lw, 0, 3);
+        else note = storms::settingsNote(a.stormNear, a.stormData.source);
+        auto lines = g.wrap(F_LIGHT, 14.5f * s, Ws(note), lw, 0, 4);
         for (auto& l : lines) { g.text(F_LIGHT, 14.5f * s, x, yy + 14 * s, l, st.stormWatch && !a.stormNear.empty() ? u.acc() : P.ink3); yy += 21 * s; }
     }
 
@@ -1371,9 +1509,9 @@ void tabWeather(UI& u, float x, float y, float w, float h) {
     u.divider(rx, ry, rw); ry += 16 * s;
     u.sectionLabel(rx, ry, "Earthquake alerts (opt-in)"); ry += 24 * s;
     {
-        ry += u.toggle(rx, ry, rw, "Earthquake alerts near me", "Fast 60s USGS feed \xC2\xB7 filtered locally on this PC", st.quakeWatch, [ap] { ap->cmd(CMD_QUAKE_CFG); });
+        ry += u.toggle(rx, ry, rw, "Earthquake alerts near me", "Fast 60s USGS feed \xC2\xB7 shared with World tab, filtered locally", st.quakeWatch, [ap] { ap->st.worldQuakes = ap->st.quakeWatch; ap->cmd(CMD_QUAKE_CFG); });
         if (!st.quakeWatch) {
-            auto ls = g.wrap(F_LIGHT, 13.5f * s, L"Off by default — zero seismic data is downloaded while off. Turn on for live alerts within your chosen radius.", rw, 0, 2);
+            auto ls = g.wrap(F_LIGHT, 13.5f * s, L"Off by default — zero seismic data is downloaded while off (alerts & World map).", rw, 0, 2);
             for (auto& l : ls) { g.text(F_LIGHT, 13.5f * s, rx, ry + 12 * s, l, P.ink3); ry += 18 * s; }
             ry += 8 * s;
             u.buttonAuto(rx, ry, L"TEST ALERT", [ap] { ap->cmd(CMD_QUAKE_TEST); }, false, settingsGlassKey(a.settingsTab, "btn", "quake_test"));
@@ -1470,7 +1608,7 @@ void applyHomeEdit(App* ap) {
     ap->home.name = nm; ap->home.lat = la; ap->home.lon = lo;
     ap->homeCountry.clear(); ap->homeRegion.clear();       // a place typed by hand: its country is not known, the holidays work it out (Sri Lanka by position, else the Windows region)
     ++ap->locGen; ap->locBusy = false;                     // invalidate any in-flight lookup so a stale reply cannot overwrite this manual choice
-    ap->located = true; ap->locSource = "set by hand"; ap->locAcc = -1; ap->locAt = 0; ap->locErr.clear();
+    ap->located = true; ap->deferAutoLocate = false; ap->locSource = "set by hand"; ap->locAcc = -1; ap->locAt = 0; ap->locErr.clear();
     if (ap->placeIdx < 0) ap->cmd(CMD_GEO_SOON);
     ap->cmd(CMD_SAVE);
 }
@@ -1577,18 +1715,411 @@ void tabPlace(UI& u, float x, float y, float w, float h) {
     }, true);
 }
 
+// ---------------------------------------------------------------- ASCII tab settings
+void tabAscii(UI& u, float x, float y, float w, float h) {
+    App& a = u.a; Settings& st = a.st; Gfx& g = u.g; const Palette& P = u.P; const float s = u.s; App* ap = &a;
+    const float lw = w * 0.49f, gap = 44 * s, rx = x + lw + gap, rw = w - lw - gap;
+    float yy = y;
+
+    // ---- Left column: Clock, transitions, typography & style
+    u.sectionLabel(x, yy, "Clock & motion"); yy += 22 * s;
+    yy += u.toggle(x, yy, lw, "24-hour clock", "Applies to ASCII and every face in Meridian (key H)", st.h24, [ap] {
+        ap->minuteCacheAt = -1e9; ap->dayIndex = -1;
+    });
+    yy += u.toggle(x, yy, lw, "Hover chromatic wake", "Interactive RGB ripple when pointing at the digits", st.asciiHover);
+    yy += u.toggle(x, yy, lw, "ASCII sharks ocean", "Ambient sharks and fish drifting behind the clock", st.asciiSharks);
+    yy += u.toggle(x, yy, lw, "Debloat", "Hide all three bottom tiles on the ASCII tab", st.asciiDebloat);
+
+    yy += 8 * s;
+    u.sectionLabel(x, yy, "Digit transition"); yy += 22 * s;
+    u.segmented(x, yy, {L"ROLL", L"WAVE", L"BLUR", L"CIPHER", L"SONNET"}, std::max(0, std::min(4, st.asciiAnim)), [ap](int i) {
+        ap->st.asciiAnim = i; ap->cmd(CMD_SAVE);
+    });
+    yy += 46 * s;
+
+    yy += 6 * s;
+    u.sectionLabel(x, yy, "ASCII typeface"); yy += 22 * s;
+    u.segmented(x, yy, {L"DM MONO", L"SORA MED", L"SORA LIGHT", L"VECTOR"}, std::max(0, std::min(3, st.asciiFont)), [ap](int i) {
+        ap->st.asciiFont = i; ap->cmd(CMD_SAVE);
+    });
+    yy += 46 * s;
+
+    yy += 6 * s;
+    u.sectionLabel(x, yy, "Color harmony"); yy += 22 * s;
+    u.segmented(x, yy, {L"PEARL", L"AMBER", L"MINT"}, std::max(0, std::min(2, st.asciiMood)), [ap](int i) {
+        ap->st.asciiMood = i; ap->cmd(CMD_SAVE);
+    });
+    yy += 48 * s;
+
+    u.buttonAuto(x, yy, L"OPEN ASCII TAB", [ap] {
+        ap->st.face = FACE_ASCII;
+        ap->faceChangedAt = ap->now;
+        ap->showSettings = false;
+        ap->textTarget = nullptr;
+        ap->settingsFocus = -1;
+        ap->settingsFocusKey.clear();
+        ap->stopAboutScrollModes();
+        ap->glass.cancelHold();
+        ap->cmd(CMD_SAVE);
+    }, true, settingsGlassKey(a.settingsTab, "btn", "open_ascii"));
+
+    // ---- Right column: Reactive ASCII Weather & World Clock city
+    g.line(rx - gap * 0.5f, y, rx - gap * 0.5f, y + h - 10 * s, P.line, std::max(1.f, s), false);
+    float ry = y;
+    u.sectionLabel(rx, ry, "ASCII weather diorama"); ry += 24 * s;
+    ry += u.toggle(rx, ry, rw, "Fahrenheit (\xC2\xB0""F)", "Shared temperature unit across Meridian (key C)", st.useF);
+
+    ry += 8 * s;
+    u.sectionLabel(rx, ry, "Weather source / preview"); ry += 22 * s;
+    {
+        float cx = rx, cy = ry;
+        const float cfs = 9.8f * s, ch = 24 * s, cgap = 4.0f * s;
+        const int nWx = asciiWxPreviewCount();
+        for (int idx = 0; idx <= nWx; ++idx) {
+            const std::wstring label = Ws(asciiWxPreviewShortName(idx));
+            const bool on = st.asciiWxPreview == idx;
+            const float cw = g.textWidth(F_MONO_M, cfs, label, 0.05f) + 11.f * s;
+            if (cx + cw > rx + rw + 1.f && cx > rx) { cx = rx; cy += ch + cgap; }
+            const bool hv = u.over(cx, cy, cw, ch);
+            const uint64_t gkey = settingsGlassKey(a.settingsTab, "awx", "", (uint64_t)(idx + 1));
+            const glassfx::Pose gp = a.glass.pose(gkey, cx, cy, cw, ch, ch * 0.5f, s, hv, false);
+            if (on) {
+                g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, withA(u.acc(), 0.22f + 0.06f * gp.hoverT));
+                g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, std::max(1.f, gp.w - 1.f), std::max(1.f, gp.h - 1.f), std::max(0.5f, gp.r - 0.5f), withA(u.acc(), 0.82f), std::max(1.f, s));
+            } else {
+                g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, mulA(P.ink, 0.05f + 0.06f * gp.hoverT));
+            }
+            drawGlassEffects(u.c, gkey, gp, false, false);
+            g.text(F_MONO_M, cfs, gp.x + gp.w * 0.5f, u.capMid(F_MONO_M, cfs, gp.y + gp.h * 0.5f), label,
+                   on ? P.ink : lerp(P.ink2, P.ink, gp.hoverT), Align::Center, 0.05f);
+            u.act(cx, cy, cw, ch, [ap, idx] {
+                ap->st.asciiWxPreview = idx;
+                ap->cmd(CMD_SAVE);
+                ap->setToast(idx == 0 ? L"ASCII weather follows live weather" : L"Previewing ASCII weather on the ASCII tab (key 7)");
+            }, gkey);
+            cx += cw + cgap;
+        }
+        ry = cy + ch + 10 * s;
+    }
+    {
+        auto lines = g.wrap(F_LIGHT, 13.8f * s, L"Live follows Meridian's real multi-source weather and NOAA aurora automatically. Pick any condition to preview its cursor-reactive ASCII diorama.", rw, 0, 3);
+        for (auto& l : lines) { g.text(F_LIGHT, 13.8f * s, rx, ry + 11 * s, l, P.ink3); ry += 19 * s; }
+    }
+
+    ry += 10 * s;
+    u.divider(rx, ry, rw); ry += 14 * s;
+    u.sectionLabel(rx, ry, "World clock face"); ry += 22 * s;
+    u.segmented(rx, ry, {L"DIGITAL", L"ANALOG"}, std::max(0, std::min(1, st.asciiWorldFace)), [ap](int i) {
+        ap->st.asciiWorldFace = i; ap->cmd(CMD_SAVE);
+    });
+    ry += 48 * s;
+    u.sectionLabel(rx, ry, "World clock country"); ry += 22 * s;
+    {
+        const int nCities = asciiWorldCityCount();
+        float cx = rx, cy = ry;
+        const float cfs = 10.6f * s, ch = 26 * s, cgap = 4.5f * s;
+        for (int idx = 0; idx < nCities; ++idx) {
+            const std::wstring label = Ws(asciiWorldCityName(idx));
+            const bool on = st.asciiWorldCity == idx;
+            const float cw = g.textWidth(F_MONO_M, cfs, label, 0.05f) + 14.f * s;
+            if (cx + cw > rx + rw + 1.f && cx > rx) { cx = rx; cy += ch + cgap; }
+            const bool hv = u.over(cx, cy, cw, ch);
+            const uint64_t gkey = settingsGlassKey(a.settingsTab, "acity", "", (uint64_t)(idx + 1));
+            const glassfx::Pose gp = a.glass.pose(gkey, cx, cy, cw, ch, ch * 0.5f, s, hv, false);
+            if (on) {
+                g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, withA(u.acc(), 0.22f + 0.06f * gp.hoverT));
+                g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, std::max(1.f, gp.w - 1.f), std::max(1.f, gp.h - 1.f), std::max(0.5f, gp.r - 0.5f), withA(u.acc(), 0.82f), std::max(1.f, s));
+            } else {
+                g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, mulA(P.ink, 0.05f + 0.06f * gp.hoverT));
+            }
+            drawGlassEffects(u.c, gkey, gp, false, false);
+            g.text(F_MONO_M, cfs, gp.x + gp.w * 0.5f, u.capMid(F_MONO_M, cfs, gp.y + gp.h * 0.5f), label,
+                   on ? P.ink : lerp(P.ink2, P.ink, gp.hoverT), Align::Center, 0.05f);
+            u.act(cx, cy, cw, ch, [ap, idx] {
+                ap->st.asciiWorldCity = idx;
+                ap->cmd(CMD_SAVE);
+            }, gkey);
+            cx += cw + cgap;
+        }
+        ry = cy + ch + 10 * s;
+    }
+    {
+        auto lines = g.wrap(F_LIGHT, 13.8f * s, L"11 landmark countries with live Windows DST rules. Automatically hides the duplicate time and showcases full artwork when set to your own local time zone.", rw, 0, 3);
+        for (auto& l : lines) { g.text(F_LIGHT, 13.8f * s, rx, ry + 11 * s, l, P.ink3); ry += 19 * s; }
+    }
+}
+
+// ---------------------------------------------------------------- Focus tab settings (Studio vs Incense Focus)
+void tabFocus(UI& u, float x, float y, float w, float h) {
+    App& a = u.a; Settings& st = a.st; Gfx& g = u.g; const Palette& P = u.P; const float s = u.s; App* ap = &a;
+    const float lw = w * 0.50f, gap = 44 * s, rx = x + lw + gap, rw = w - lw - gap;
+    float yy = y;
+
+    // ---- Left column: mutually-exclusive Focus tab style selector
+    u.sectionLabel(x, yy, "Focus tab style"); yy += 26 * s;
+    struct StyleOpt {
+        int id;
+        const wchar_t* title;
+        const wchar_t* tag;
+        const wchar_t* desc;
+        const wchar_t* toastMsg;
+        const char* keyId;
+    };
+    static const StyleOpt opts[2] = {
+        {0, L"Focus Studio",  L"CLASSIC  \xB7  DEFAULT",
+         L"Countdown medallion ring, live clock, weather card, duration presets and 15 ambient backdrops.",
+         L"Focus tab \xB7 Focus Studio", "studio"},
+        {1, L"Incense Focus", L"BLIND FOCUS  \xB7  GPU SMOKE",
+         L"Minimalist obsidian incense stick with curling GPU smoke, drag wake, custom timer and gentle meditation bell.",
+         L"Focus tab \xB7 Incense Focus", "incense"},
+    };
+    const float cardH = 146.f * s, cardGap = 16.f * s, rad = 18.f * s;
+    for (const StyleOpt& opt : opts) {
+        const bool cur = (st.focusStyle == opt.id);
+        const bool hv = u.over(x, yy, lw, cardH);
+        const uint64_t gkey = settingsGlassKey(a.settingsTab, "focus_style", opt.keyId, (uint64_t)(opt.id + 1));
+        const glassfx::Pose gp = a.glass.pose(gkey, x, yy, lw, cardH, rad, s, hv, true);
+        if (cur || gp.hoverT > 0.02f) {
+            g.fillRoundRect(gp.x, gp.y + 3.f * s, gp.w, gp.h, gp.r, Color{0, 0, 0, (P.dark ? 0.28f : 0.10f) * (cur ? 0.85f : gp.hoverT)});
+        }
+        const Color bg = cur ? withA(u.acc(), P.dark ? 0.14f : 0.11f) : mulA(P.ink, 0.04f + 0.04f * gp.hoverT);
+        const Color rim = cur ? withA(u.acc(), 0.86f) : lerp(P.line, withA(u.acc(), 0.52f), gp.hoverT);
+        g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, bg);
+        g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, std::max(1.f, gp.w - 1.f), std::max(1.f, gp.h - 1.f), std::max(0.5f, gp.r - 0.5f),
+                          rim, std::max(1.f, (cur ? 1.8f : 1.0f) * s));
+        drawGlassEffects(u.c, gkey, gp, cur, true);
+
+        const float padX = 22.f * s;
+        // Radio indicator top-right
+        const float rcx = gp.x + gp.w - 26.f * s, rcy = gp.y + 28.f * s, rr = 9.5f * s;
+        g.strokeCircle(rcx, rcy, rr, cur ? u.acc() : mulA(P.ink, 0.28f), std::max(1.2f, 1.5f * s));
+        if (cur) {
+            g.glow(rcx, rcy, rr * 1.9f, u.acc(), 0.35f);
+            g.fillCircle(rcx, rcy, rr * 0.52f, u.acc());
+        }
+
+        // Tag & title
+        g.text(F_MONO_M, 11.f * s, gp.x + padX, gp.y + 28.f * s, opt.tag, cur ? u.acc() : P.ink3, Align::Left, 0.14f);
+        g.text(F_SERIF, 27.f * s, gp.x + padX, gp.y + 62.f * s, opt.title, P.ink);
+
+        // Description
+        auto lines = g.wrap(F_LIGHT, 14.5f * s, opt.desc, gp.w - padX * 2.f, 0, 3);
+        float ly = gp.y + 88.f * s;
+        for (const auto& l : lines) {
+            g.text(F_LIGHT, 14.5f * s, gp.x + padX, ly, l, P.ink2);
+            ly += 20.f * s;
+        }
+
+        const int id = opt.id;
+        const wchar_t* msg = opt.toastMsg;
+        u.act(x, yy, lw, cardH, [ap, id, msg] {
+            if (ap->st.focusStyle != id) {
+                ap->st.focusStyle = id;
+                ap->incenseCustomEdit = false;
+                ap->incenseCustomInput.clear();
+                ap->incensePeek = false;
+                ap->incenseDrag = false;
+                ap->cmd(CMD_SAVE);
+                ap->setToast(msg);
+            }
+        }, gkey);
+        yy += cardH + cardGap;
+    }
+
+    yy += 4.f * s;
+    {
+        auto lines = g.wrap(F_LIGHT, 14.f * s, L"Only one Focus tab style is active at a time. Switch back whenever you like \x2014 your focus session duration stays synced.", lw, 0, 3);
+        for (const auto& l : lines) { g.text(F_LIGHT, 14.f * s, x, yy + 11 * s, l, P.ink3); yy += 20 * s; }
+    }
+    yy += 16.f * s;
+    u.buttonAuto(x, yy, L"OPEN FOCUS TAB", [ap] {
+        ap->st.face = FACE_FOCUS;
+        ap->faceChangedAt = ap->now;
+        ap->showSettings = false;
+        ap->textTarget = nullptr;
+        ap->settingsFocus = -1;
+        ap->settingsFocusKey.clear();
+        ap->stopAboutScrollModes();
+        ap->glass.cancelHold();
+        ap->cmd(CMD_SAVE);
+    }, true, settingsGlassKey(a.settingsTab, "btn", "open_focus"));
+
+    // ---- Right column: contextual guide for the active Focus style
+    g.line(rx - gap * 0.5f, y, rx - gap * 0.5f, y + h - 10 * s, P.line, std::max(1.f, s), false);
+    float ry = y;
+    const bool isIncense = (st.focusStyle == 1);
+    u.sectionLabel(rx, ry, isIncense ? "How Incense Focus works" : "How Focus Studio works"); ry += 30 * s;
+    struct Row { const wchar_t* k; const wchar_t* d; };
+    static const Row kIncenseRows[] = {
+        {L"DURATION", L"Pick a preset (30s \x2013 60m), use \x2212 / +, or click the time / Custom to type MM:SS, HH:MM:SS, or plain minutes."},
+        {L"LIGHT",    L"Click Light Incense or press Enter. The timer softly dissolves and the ember burns smoothly from left to right."},
+        {L"SMOKE",    L"Drag across the rising plume with the left mouse button to swirl and part the smoke. Hovering leaves it undisturbed."},
+        {L"PEEK",     L"Hold Space at any time to softly peek at the remaining time and % burned. Press R to reset back to duration setup."},
+        {L"FINISH",   L"When the stick finishes burning, the ember cools out, lingering wisps drift away, and a gentle meditation bell sounds."},
+    };
+    static const Row kStudioRows[] = {
+        {L"TIMER",    L"Dedicated Focus timer kept separate from the Timer tab. Pick a 5m \x2013 1h preset or type digits directly."},
+        {L"CONTROLS", L"Press Space or Enter to start or pause, R to reset, and use the mouse wheel or +/\x2212 keys to adjust minutes."},
+        {L"AMBIENCE", L"Hover the studio orb on the Focus tab to switch between 15 live weather, rain, snow, starry and aurora backdrops."},
+        {L"CONTEXT",  L"Keeps a subtle live clock and weather card alongside the frosted countdown medallion."},
+    };
+    const Row* rows = isIncense ? kIncenseRows : kStudioRows;
+    const size_t rowCount = isIncense ? (sizeof(kIncenseRows) / sizeof(kIncenseRows[0])) : (sizeof(kStudioRows) / sizeof(kStudioRows[0]));
+    for (size_t i = 0; i < rowCount; ++i) {
+        g.text(F_MONO_M, 11.5f * s, rx, ry + 13 * s, rows[i].k, u.acc(), Align::Left, 0.12f);
+        auto lines = g.wrap(F_LIGHT, 15.f * s, rows[i].d, rw - 104 * s, 0, 4);
+        for (const auto& l : lines) {
+            g.text(F_LIGHT, 15.f * s, rx + 104 * s, ry + 13 * s, l, P.ink2);
+            ry += 21.f * s;
+        }
+        ry += 11.f * s;
+    }
+
+    // Active status summary pinned cleanly near the bottom of the right column
+    const int dSec = std::max(5, (int)std::lround(a.focus.durationSec));
+    const std::string durStr = dSec >= 3600
+        ? fmt("%d:%02d:%02d", dSec / 3600, (dSec % 3600) / 60, dSec % 60)
+        : fmt("%02d:%02d", dSec / 60, dSec % 60);
+    const std::wstring foot = Ws(std::string("ACTIVE  \xC2\xB7  ") + (isIncense ? "INCENSE FOCUS" : "FOCUS STUDIO") + "  \xC2\xB7  SESSION " + durStr);
+    const float fy = std::max(ry + 18.f * s, y + h - 22.f * s);
+    g.text(F_MONO, 11.5f * s, rx, fy, g.ellipsize(F_MONO, 11.5f * s, foot, rw, 0.10f), P.ink3, Align::Left, 0.10f);
+}
+
+// ---------------------------------------------------------------- world tab
+void tabWorld(UI& u, float x, float y, float w, float h) {
+    App& a = u.a; Gfx& g = u.g; const Palette& P = u.P; const float s = u.s; App* ap = &a;
+    Settings& st = a.st;
+    const float lw = w * 0.49f, gap = 38.f * s, rx = x + lw + gap, rw = w - lw - gap;
+
+    // Compact 54px two-line toggle tailored for World's 21 controls so both columns fit cleanly without scrolling
+    auto wtog = [&](float tx, float ty, float tw, const char* label, const char* hint, bool& v, bool notifyWorld) -> float {
+        const float rh = 52.f * s;
+        const bool hv = u.over(tx - 10 * s, ty, tw + 20 * s, rh);
+        if (hv) g.fillRoundRect(tx - 10 * s, ty + 2 * s, tw + 20 * s, rh - 4 * s, 12 * s, mulA(P.ink, 0.05f));
+        const float mid = ty + rh * 0.5f;
+        const float lwid = tw - 62 * s;
+        g.text(F_LIGHT, 17.5f * s, tx, mid - 3.f * s, g.ellipsize(F_LIGHT, 17.5f * s, Ws(label), lwid), P.ink);
+        g.text(F_LIGHT, 13.f * s, tx, mid + 15.f * s, g.ellipsize(F_LIGHT, 13.f * s, Ws(hint), lwid), P.ink3);
+        const uint64_t gkey = settingsGlassKey(a.settingsTab, "wtog", label);
+        u.drawSwitch(tx + tw, mid, v, gkey, hv);
+        bool* vp = &v;
+        u.act(tx - 10 * s, ty, tw + 20 * s, rh, [vp, ap, notifyWorld] {
+            *vp = !*vp;
+            if (notifyWorld) ap->cmd(CMD_WORLD_CFG);
+            ap->cmd(CMD_SAVE);
+        }, gkey);
+        return rh;
+    };
+
+    // ---- Left column: individual satellites + live Earth & space feeds
+    float yy = y;
+    u.sectionLabel(x, yy, "Satellites in orbit"); yy += 24.f * s;
+    {
+        float cx = x, cy = yy;
+        auto satChip = [&](const char* name, bool& flag) {
+            bool* fp = &flag;
+            u.chip(cx, cy, x, x + lw, name, flag, [fp, ap] {
+                *fp = !*fp;
+                ap->cmd(CMD_WORLD_CFG);
+                ap->cmd(CMD_SAVE);
+            }, 11.5f);
+        };
+        satChip("ISS",      st.worldSatIss);
+        satChip("Tiangong", st.worldSatCss);
+        satChip("Hubble",   st.worldSatHubble);
+        satChip("NOAA-20",  st.worldSatNoaa20);
+        satChip("Terra",    st.worldSatTerra);
+        yy = cy + 34.f * s + 12.f * s;
+    }
+    yy += wtog(x, yy, lw, "People in space & next pass", "Live orbit crew count and next local ISS pass.", st.worldCrew, true);
+    yy += wtog(x, yy, lw, "ISS flyover chime", "Soft harmonic bell when ISS crosses your sky.", st.worldIssChime, true);
+    yy += 12.f * s;
+    u.sectionLabel(x, yy, "Live earth & space feeds"); yy += 24.f * s;
+    yy += u.toggle(x, yy, lw, "Live tropical storms", "Shared with Show storms near me \xC2\xB7 off downloads none.", st.stormWatch, [ap] {
+        ap->st.worldStorms = ap->st.stormWatch;
+        ap->cmd(CMD_STORM_CFG);
+        ap->cmd(CMD_SAVE);
+    });
+    yy += u.toggle(x, yy, lw, "Live earthquakes", "Shared with Earthquake alerts near me \xC2\xB7 off downloads none.", st.quakeWatch, [ap] {
+        ap->st.worldQuakes = ap->st.quakeWatch;
+        ap->cmd(CMD_QUAKE_CFG);
+        ap->cmd(CMD_SAVE);
+    });
+    yy += wtog(x, yy, lw, "Live aurora glow", "NOAA Kp & OVATION emerald-violet polar halos.", st.worldAurora, true);
+    yy += wtog(x, yy, lw, "Real Earth night-lights", "Opt-in NASA VIIRS Black Marble satellite backdrop.", st.worldEarthImg, true);
+    yy += 16.f * s;
+
+    float bx = x;
+    bx += u.buttonAuto(bx, yy, L"OPEN WORLD TAB", [ap] {
+        ap->st.face = FACE_WORLD;
+        ap->faceChangedAt = ap->now;
+        ap->showSettings = false;
+        ap->textTarget = nullptr;
+        ap->settingsFocus = -1;
+        ap->settingsFocusKey.clear();
+        ap->stopAboutScrollModes();
+        ap->glass.cancelHold();
+        ap->cmd(CMD_SAVE);
+    }, true, settingsGlassKey(a.settingsTab, "btn", "open_world")) + 12.f * s;
+    (void)bx;
+
+    // Live feed telemetry caption pinned cleanly under left column
+    {
+        std::string stLine = std::string("ORBITS ") + (a.worldData.satsFetched > 0.0 ? "LIVE" : "OFFLINE")
+            + fmt("  \xC2\xB7  CREW %d", a.worldData.crewCount);
+        if (st.quakeWatch && a.quakeData.valid) {
+            int qCnt = 0;
+            for (const auto& q : a.quakeData.list) if (q.mag >= 4.5) ++qCnt;
+            stLine += fmt("  \xC2\xB7  QUAKES %d", qCnt);
+        }
+        if (a.spaceWx.valid) stLine += fmt("  \xC2\xB7  KP %.1f", a.spaceWx.kp);
+        const float fy = std::max(yy + 50.f * s, y + h - 20.f * s);
+        g.text(F_MONO, 11.f * s, x, fy, g.ellipsize(F_MONO, 11.f * s, Ws(stLine), lw, 0.10f), P.ink3, Align::Left, 0.10f);
+    }
+
+    // ---- Right column: offline sky, daylight & contemplative layers
+    g.line(rx - gap * 0.5f, y, rx - gap * 0.5f, y + h - 10 * s, P.line, std::max(1.f, s), false);
+    float ry = y;
+    u.sectionLabel(rx, ry, "Offline sky & earth layers"); ry += 24.f * s;
+    ry += wtog(rx, ry, rw, "Where the day is breaking", "Day/night sunlight glow, twilight horizon & night city lights.", st.worldTerminator, false);
+    ry += wtog(rx, ry, rw, "Midnight sun & polar night", "Glowing summer pole & shadowed winter pole caps.", st.worldPolarCaps, false);
+    ry += wtog(rx, ry, rw, "Days growing longer", "Subsolar marker & calm solstice daylight caption.", st.worldSolstice, false);
+    ry += wtog(rx, ry, rw, "Eclipse shadow", "Moon's dark umbra crossing Earth during an eclipse.", st.worldEclipse, false);
+    ry += wtog(rx, ry, rw, "Shooting stars", "Faint night-side meteors, denser during showers.", st.worldMeteors, false);
+    ry += wtog(rx, ry, rw, "Tide strength & Moon", "Sublunar tidal ring & spring/neap tide note.", st.worldTides, false);
+    ry += wtog(rx, ry, rw, "On this day, pinned", "Calm historical milestone pinned where it happened.", st.worldOnThisDay, false);
+    ry += wtog(rx, ry, rw, "Seasonal migration trails", "Drifting whale & bird routes for the current month.", st.worldMigrations, false);
+    ry += wtog(rx, ry, rw, "Breathing ring", "Slow 5s-in / 5s-out luminous halo around the clock.", st.worldBreathing, false);
+
+    {
+        const float fy = std::max(ry + 12.f * s, y + h - 20.f * s);
+        g.text(F_MONO, 11.f * s, rx, fy, g.ellipsize(F_MONO, 11.f * s, L"NATURAL EARTH 1:50M TOPOGRAPHY  \xB7  ALL LAYERS TOGGLEABLE", rw, 0.10f), P.ink3, Align::Left, 0.10f);
+    }
+}
+
 // ---------------------------------------------------------------- about
 // WHAT'S NEW: edit this list when you make a new version (and change MERIDIAN_VERSION in app.h). Newest first. Give each version its release date too.
 // date: the day the version came out, as "15 Nov 2026". Leave it "" (or leave it off) when you do not know it and nothing is shown.
 struct Release { const char* version; const char* name; std::vector<const char*> notes; const char* date = ""; };
 const std::vector<Release>& releaseNotes() {
     static const std::vector<Release> r = {
+        {"3.0.5.4", "Atlas", {
+            "Atlas. Introduces a brand-new high-detail architectural World orbital & cartographic tab (replacing the standalone Widgets face while keeping Sky's rotating widgets panel intact) and a switchable Incense Focus blind-focus mode with GPU curl-noise smoke inside Settings > Focus.",
+            "World Tab — Live Orbital & Cartographic Earth Monitor (Key 5, Settings > World): built on embedded Natural Earth 1:50m cartography (1,443 land polygons, 338 major lakes, 358 country borders, 3-tier coastal bathymetry, 6-tier interior topographic contours, and continent/ocean geography labels) with true aspect-locked responsive layouts across fullscreen, ultrawide, half-screen windowed, compact 4:3, and portrait views, bold horological typography, external longitude scale bar, and open dock puller clearance. Individually toggle 5 live satellites (ISS in +XVV attitude with unbroken edge-to-edge golden orbital track, Tiangong, Hubble, NOAA-20, and Terra via CelesTrak GP + J2 propagator with offline fallback), People in space count & next local ISS pass (plus optional ISS flyover chime), active tropical storms, compact global M4.5+ USGS seismic ripple rings, live NOAA Kp & OVATION emerald-violet aurora curtains, opt-in NASA VIIRS Black Marble night-lights backdrop, and 9 offline calm layers (smooth sunlit Day/Night terminator & night city lights, Midnight sun & polar night caps, solstice days-growing-longer note, real solar eclipse umbra shadow, night shooting stars, lunar tide strength ring, On This Day location pin, seasonal bird/whale migration trails, and a 5s-in/5s-out clock Breathing ring).",
+            "Switchable Focus Tab (Focus Studio or Incense Focus) & Dedicated Settings > Focus Page (Key 6): choose either the classic Focus Studio or the new obsidian Incense Focus blind-focus mode in Settings > Focus (mutually exclusive, with your session duration synced). Incense Focus lets you pick a preset (30s – 60m) or click the time / Custom to enter any MM:SS or HH:MM:SS duration, softly dissolves the timer when lit, burns a horizontal incense stick from left to right leaving organic ash, drives 131,072 GPU curl-noise smoke particles (adapted from zlollo/realistic-webgl-smoke and ashima/webgl-noise, MIT) with strictly left-mouse drag-only wake interaction, lets you hold Space to softly peek remaining time and % burned, and finishes with a gentle synthesized meditation bell.",
+        }, "20 Dec 2026"},
         {"3.0.5.3", "Beacon", {
-            "Beacon. Authentic Wireless Emergency Alert (WEA / ShakeAlert) earthquake siren plus an engineering-review hardening pass closing every remaining installer ACID, recovery, migration, parser, overlay, and poller edge case.",
+            "Beacon. Brings a brand-new year-round architectural ASCII tab with dedicated Settings > ASCII controls and 16 live-integrated cursor-reactive ASCII weather dioramas, a remodeled New Year countdown & Expanded Global Map with 11 high-resolution LED landmark artworks, the bundled Christmas · Winter Nocturne seasonal theme pack, 16 curated 3-stop color palettes + 6 minimalist clock fonts with a visual swatch gallery in Settings > Themes, a flat Liquid Glass Live Timer widget on Sky and Quiet plus a Quiet weather card, full multi-storm display, Setup Place & Alerts onboarding with instant preloaded weather, Away Sleep or Shut down choice, authentic CC0 WEA earthquake siren, and a full installer, windowing, and parser hardening pass.",
+            "Year-Round ASCII Tab & Dedicated Settings > ASCII Page (Key 7): introduces a built-in architectural Obsidian & Gold typographic ASCII clock face with interactive cursor-reactive RGB chromatic hover wake, 5 silky 60 FPS digit transitions (Sonnet default with right-to-left staggered carry ripple & glowing scan seam, Vertical Roll, Liquid Wave, Blur Dissolve, and Clean Cipher), 4 ASCII typefaces (DM Mono, Sora Medium, Sora Light, and monoline Vector SDF with embossed highlights), 3 color harmonies (Abyssal Pearl, Champagne Amber, Aurora Mint), optional ASCII sharks backdrop, a Debloat toggle to hide all three bottom tiles and center the clock, a remodeled 11-country LED landmark World Clock with switchable no-seconds Digital (5x9 micro-LED) or Analog (23x23 pixel dial) clock faces (automatically hiding the duplicate time to showcase full panoramic artwork on your own local timezone), a live-integrated 16-condition cursor-reactive ASCII Weather & AQI card (Sunny, Clear Night, Partly Cloudy, Partly Night, Overcast, Fog/Mist, Light Drizzle, Rain Showers, Heavy Rain, Sleet, Hail, Snowfall, Blizzard, Thunderstorm, Windy/Gales, and Aurora Borealis — driven directly by Meridian's live weather, AQI, wind gusts, and NOAA Kp aurora), and a live astronomical Day/Night solar terminator + Current Midnight meridian map — all configured in Settings > ASCII.",
+            "Seasonal New Year Architectural ASCII Tab & Bundled Christmas Theme Pack: upgrades the seasonal New Year countdown (1 Dec – 7 Jan) with typographic ASCII numerals, interactive hover wake, ASCII sharks & schooling fish ocean (ported from stackedlol/ascii-sharks, MIT), explicit LOCAL (system time) vs. UTC (live DST-aware time of the selected map country) segmented toggle, crisp 5x9 LED + pixel-art live clock, 48-segment year progress bar, live Day/Night solar terminator + Current Midnight meridian map, an overhauled full-screen Expanded Global Map (Esc collapses) with responsive 2-row narrow/square dock, CITY TIME readout, collision-guarded UTC ruler, Day/Night/Midnight legend, 11 high-resolution LED landmark artworks, and Jan 1 fireworks; and bundles the Christmas · Winter Nocturne seasonal theme pack (1 Nov – 10 Jan) directly in Setup and portable ZIPs — featuring 12 Advent starlight nights, alpine village decorations, snowfall, aurora, and a 14-zone Santa World Tracker (selectable in Setup, /NoChristmas).",
+            "16 Curated Color Palettes & 6 Minimalist Clock Fonts: expands Settings > Themes with a live visual Liquid Glass swatch gallery featuring all 11 classic sky themes plus 16 smooth 3-stop palettes with custom-tuned typography colors (7 light & glass: Serene Mist, Mint Breeze, Arctic Bloom, Aurora Blend, Matcha Latte, Rose Gold, Ivory Taupe; 9 dark & vivid: Aurora Night, Peacock, Forest Glow, Abyss, Midnight Bloom, Afterglow, Neon Tokyo, Cherry Cola, Steel Slate), paired with 6 selectable minimalist clock typefaces (Sora, Outfit, Plus Jakarta Sans, Space Grotesk, Instrument Serif, and DM Mono) plus an exclusive modern minimalist Japanese-inspired display font (Viaoda Libre) automatically applied only on Neon Tokyo — all bundled SIL OFL 1.1.",
+            "Flat Liquid Glass Live Timer Widget, Quiet Weather Card & Multi-Storm Display: whenever you start a timer, run the stopwatch, or arm an alarm, a sleek flat hairline-bordered Liquid Glass info card appears on both Sky and Quiet showing strictly the active item(s) (1, 2, or all 3 side-by-side) with live remaining/elapsed time, progress rings, hover sheen, and tactile click ripples without navigating away — paired right next to a minimalist clock icon button that raises the bottom menu selector and physically glides across to the Timer tab. Quiet also gains a matching Focus-style flat Liquid Glass weather & AQI card centered beneath the date, and multiple nearby tropical storms now display every active storm name cleanly instead of collapsing to +1 MORE.",
+            "Setup Place & Alerts + Instant Weather on Launch: Setup adds a dedicated Place & alerts page where you can optionally find your place (with an opt-in Windows GPS toggle), opt in to Earthquake alerts (radius + WEA siren), and opt in to Named tropical storm tracking with your chosen radius — preloading local weather and air quality during install so Meridian opens straight onto live weather with zero first-run setup.",
+            "Away Sleep or Shut Down Choice: While you're away (in both Setup and Settings > Away) now lets you pick either Sleep (default) or a graceful Shut down (Windows still prompts for unsaved work) if nobody returns after your chosen away timer, plus /Shutdown and /PowerAction=sleep|shutdown script switches.",
             "Authentic Earthquake Alert Sound: replaces the melodic ringtone alarm with a real CC0 1.0 Public Domain Cell Broadcast / Wireless Emergency Alert attention tone (FCC 47 CFR 10.520 dual-tone 853 Hz + 960 Hz cadence, decoded from embedded M4A via Media Foundation with exact dual-tone fallback) and bundles its license in licenses\\QuakeAlert-CC0.txt.",
             "Bulletproof Installer ACID, Crash Recovery & Uninstall: distinguishes registry read errors from missing keys during commit convergence, persists empty V2 manifests before deleting uninstall.exe so locked-file retries never fall back to legacy deletion, journals crash-durable fallback registry undo snapshots (.meridian-reg-undo), resumes interrupted folder moves cleanly across retries, upgrades V1-manifest Meridian.scr copies safely, shrinks staging/backup prefixes for 140+ char install paths, verifies settings and Uninstall-key removal before reporting success, matches screen savers strictly by resolved path, and never deletes user-created .old/.new files.",
-            "Error UI, Help Overlay, Parsers & Pollers: Setup's Error page now shows a full wrapped scrollable details box alongside always-visible recovery advice; real urgent earthquakes render and remain dismissible on top of the Help overlay; wttr.in disambiguates Pacific date-line offsets (such as Samoa UTC+13); WAQI checks time.iso and time.s without fabricating fresh timestamps on undated readings; and background space-weather/earthquake pollers own shared state safely across detached teardown.",
-        }, "30 Nov 2026"},
+            "Error UI, Help Overlay, Parsers, Pollers & Smooth Windowing: Setup's Error page now shows a full wrapped scrollable details box alongside always-visible recovery advice; real urgent earthquakes render and remain dismissible on top of the Help overlay; windowed dragging and resizing now glide natively via WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE with deferred GPU resize, cached sprite reuse, and auto-healed non-maximized window bounds; minimizing Meridian releases Keep the screen awake so the Windows screen saver activates reliably; wttr.in disambiguates Pacific date-line offsets (such as Samoa UTC+13); WAQI checks time.iso and time.s without fabricating fresh timestamps on undated readings; and background space-weather/earthquake pollers own shared state safely across detached teardown.",
+        }, "15 Dec 2026"},
         {"3.0.5.2", "Lodestar", {
             "Lodestar. Deep adversarial reliability pass across the installer engine, Setup UI and silent CLI, real-time earthquake alerting, System GPS consent and cancellation, weather/storm parsers, and overlay input handling.",
             "Bulletproof Installer ACID & Ownership: fails closed on locked or corrupt .meridian-manifest files (never falling back to legacy mode), gates forward journal convergence strictly on STATE COMMITTING with LastInstallOpId written last inside KTM registration, preserves backups until journal cleanup succeeds, checks FAT32/exFAT/SMB directory identity, rejects Windows DOS device names and malformed MPK payloads before allocation, cleans version-retired manifest files, and safely sweeps windowless or elevated Meridian processes.",
@@ -1787,8 +2318,9 @@ const std::vector<Release>& releaseNotes() {
 
 // "VERSION 2.9.4  ·  VISITOR  ·  SONNET EDITION  ·  21 NOV 2026": the line under the name on the About page
 static std::string versionLine() {
+    std::string ver = MERIDIAN_VERSION; for (char& c : ver) c = (char)std::toupper((unsigned char)c);
     std::string cn = MERIDIAN_CODENAME; for (char& c : cn) c = (char)std::toupper((unsigned char)c);
-    std::string o = std::string("VERSION ") + MERIDIAN_VERSION + "  \xC2\xB7  " + cn + "  \xC2\xB7  " + MERIDIAN_EDITION;
+    std::string o = std::string("VERSION ") + ver + "  \xC2\xB7  " + cn + "  \xC2\xB7  " + MERIDIAN_EDITION;
     const auto& rel = releaseNotes();
     if (!rel.empty() && rel[0].date && *rel[0].date) { std::string d = rel[0].date; for (char& c : d) c = (char)std::toupper((unsigned char)c); o += "  \xC2\xB7  " + d; }
     return o;
@@ -1808,8 +2340,8 @@ void tabAbout(UI& u, float x, float y, float w, float h) {
             {L"QUIET", L"The big clock with the weather behind it: clouds, fog, drizzle, rain, sleet, hail, snow, blizzard, gale and storms."},
             {L"TIMER", L"Timer, stopwatch and alarm."},
             {L"ALMANAC", L"The Moon, Golden and Blue Hour, the day and the year, and what is special today."},
-            {L"WIDGETS", L"World clocks, a month calendar, a countdown and a note."},
-            {L"FOCUS", L"Lo-fi focus timer with smaller live clock, weather and ambient backdrops."},
+            {L"WORLD", L"High-detail 1:50m topographic world map with live satellites (ISS, Tiangong, Hubble, NOAA-20, Terra), storms, earthquakes, NOAA aurora, sunrise greetings, tides, migrations and breathing ring in Settings > World."},
+            {L"FOCUS", L"Choose Focus Studio (medallion timer with live clock, weather and ambient backdrops) or Incense Focus (minimalist blind-focus burning stick with GPU smoke) in Settings > Focus."},
             {L"THEMES", L"Auto, Day, Sunlit, Sunlit II, Dawn, Sunset, Dusk, Night, Midnight, Galaxy and Ember, plus theme packs you drop in."},
         };
         for (const F& f : fs) {
@@ -1959,7 +2491,7 @@ void tabAbout(UI& u, float x, float y, float w, float h) {
     u.divider(x, yy, w); yy += 24 * s;
     struct K { const wchar_t* k; const wchar_t* d; };
     static const K ks[] = {
-        {L"Comma", L"Open and close these settings"}, {L"?", L"Every keyboard shortcut"}, {L"1  2  3  4  5  6", L"Sky, Quiet, Timer, Almanac, Widgets, Focus (then theme packs)"},
+        {L"Comma", L"Open and close these settings"}, {L"?", L"Every keyboard shortcut"}, {L"1  2  3  4  5  6", L"Sky, Quiet, Timer, Almanac, World, Focus (then ASCII & theme packs)"},
         {L"T", L"Cycle the theme"}, {L"F", L"Fullscreen"}, {L"G", L"Open settings.ini for your places and dates"},
     };
     for (const K& k : ks) {
@@ -1969,7 +2501,7 @@ void tabAbout(UI& u, float x, float y, float w, float h) {
     }
     yy += 12 * s;
     u.divider(x, yy, w); yy += 26 * s;
-    auto lines = g.wrap(F_LIGHT, 15.5f * s, L"The Sun, Moon, planets, eclipses and meteor showers are worked out on this PC. Weather uses up to eight sources (Open-Meteo, MET Norway, wttr.in, 7Timer, NWS, WeatherAPI, OpenWeatherMap and Bright Sky), plus optional NOAA space weather, GDACS/EONET storms and local-filtered USGS earthquakes. Everything you change here is saved automatically to settings.ini.", w, 0, 5);
+    auto lines = g.wrap(F_LIGHT, 15.5f * s, L"The Sun, Moon, planets, eclipses and meteor showers are worked out on this PC. Weather uses up to eight sources (Open-Meteo, MET Norway, wttr.in, 7Timer, NWS, WeatherAPI, OpenWeatherMap and Bright Sky), plus optional NOAA space weather & OVATION aurora, CelesTrak orbits, GDACS/EONET storms, USGS earthquakes and opt-in NASA GIBS imagery (1:50m map via Natural Earth, Public Domain). Everything you change here is saved automatically to settings.ini.", w, 0, 6);
     for (auto& l : lines) { g.text(F_LIGHT, 15.5f * s, x, yy + 12 * s, l, P.ink3); yy += 23 * s; }
     (void)h;
 }
@@ -2014,22 +2546,69 @@ void tabAway(UI& u, float x, float y, float w, float h) {
         yy += u.stepper(x, yy, lw, "After no use for", fmt("%d min", v.cur.minutes),
                         [ap] { gAway.cur.minutes = awayStep(gAway.cur.minutes, -1); saver::setAwayMinutes(gAway.cur.minutes); gAway.readAt = std::chrono::steady_clock::now(); },
                         [ap] { gAway.cur.minutes = awayStep(gAway.cur.minutes, +1); saver::setAwayMinutes(gAway.cur.minutes); gAway.readAt = std::chrono::steady_clock::now(); });
+        yy += u.toggleFn(x, yy, lw, "Let Windows sleep timers override",
+                         "Off by default — Meridian keeps the PC awake while showing.",
+                         !a.st.saverKeepAwake, [ap] { ap->st.saverKeepAwake = !ap->st.saverKeepAwake; ap->cmd(CMD_SAVE_NOW); });
     }
     yy += 14 * s;
-    u.sectionLabel(x, yy, "Then put the PC to sleep"); yy += 28 * s;
+    const bool shut = (v.cur.idleAction == saver::IdleAction::Shutdown);
+    u.sectionLabel(x, yy, "Then sleep or shut down"); yy += 28 * s;
     if (v.cur.on) {
-        yy += u.toggle(x, yy, lw, "Put the PC to sleep afterwards", "Meridian closes and the PC sleeps if nobody is back.", v.sleepOn, [ap] {
-            gAway.cur.sleepMinutes = gAway.sleepOn ? gAway.lastSleep : 0;
-            saver::setSleepAfter(gAway.cur.sleepMinutes);
+        yy += u.toggle(x, yy, lw, "Sleep or shut down afterwards",
+                       shut ? "Meridian closes and the PC shuts down if nobody is back." : "Meridian closes and the PC sleeps if nobody is back.",
+                       v.sleepOn, [ap] {
+            const int wantMin = gAway.sleepOn ? gAway.lastSleep : 0;
+            if (!saver::setIdlePolicy(wantMin, gAway.cur.idleAction)) {
+                gAway.cur = saver::readAway();
+                ap->setToast(L"Windows rejected saving the idle power setting.", 5.0);
+            } else {
+                gAway.cur.sleepMinutes = wantMin;
+            }
             gAway.readAt = std::chrono::steady_clock::now();
         });
         if (v.sleepOn) {
-            yy += u.stepper(x, yy, lw, "Sleep after another", fmt("%d min", v.cur.sleepMinutes),
-                            [ap] { gAway.cur.sleepMinutes = gAway.lastSleep = sleepStep(gAway.cur.sleepMinutes, -1); saver::setSleepAfter(gAway.cur.sleepMinutes); gAway.readAt = std::chrono::steady_clock::now(); },
-                            [ap] { gAway.cur.sleepMinutes = gAway.lastSleep = sleepStep(gAway.cur.sleepMinutes, +1); saver::setSleepAfter(gAway.cur.sleepMinutes); gAway.readAt = std::chrono::steady_clock::now(); });
+            // Action selector: Sleep (default) or Shut down
+            const float rowH = 48 * s, mid = yy + rowH * 0.5f;
+            g.text(F_LIGHT, 19.5f * s, x, u.capMid(F_LIGHT, 19.5f * s, mid), L"Action", P.ink);
+            const std::vector<std::wstring> acts = {L"SLEEP", L"SHUT DOWN"};
+            const float segPad = 12 * s, segFs = 12.5f * s;
+            float segW = 0;
+            for (const auto& t : acts) segW += g.textWidth(F_MONO_M, segFs, t, 0.1f) + 2 * segPad;
+            u.segmented(x + lw - segW, yy + 5 * s, acts, shut ? 1 : 0, [ap](int idx) {
+                const saver::IdleAction nextAct = (idx == 1) ? saver::IdleAction::Shutdown : saver::IdleAction::Sleep;
+                if (!saver::setIdlePolicy(gAway.cur.sleepMinutes, nextAct)) {
+                    gAway.cur = saver::readAway();
+                    ap->setToast(L"Windows rejected saving the idle power action.", 5.0);
+                } else {
+                    gAway.cur.idleAction = nextAct;
+                }
+                gAway.readAt = std::chrono::steady_clock::now();
+            });
+            yy += rowH;
+            yy += u.stepper(x, yy, lw, "After another", fmt("%d min", v.cur.sleepMinutes),
+                            [ap] {
+                                const int nextMin = sleepStep(gAway.cur.sleepMinutes, -1);
+                                if (!saver::setIdlePolicy(nextMin, gAway.cur.idleAction)) {
+                                    gAway.cur = saver::readAway();
+                                    ap->setToast(L"Windows rejected saving the idle timer.", 5.0);
+                                } else {
+                                    gAway.cur.sleepMinutes = gAway.lastSleep = nextMin;
+                                }
+                                gAway.readAt = std::chrono::steady_clock::now();
+                            },
+                            [ap] {
+                                const int nextMin = sleepStep(gAway.cur.sleepMinutes, +1);
+                                if (!saver::setIdlePolicy(nextMin, gAway.cur.idleAction)) {
+                                    gAway.cur = saver::readAway();
+                                    ap->setToast(L"Windows rejected saving the idle timer.", 5.0);
+                                } else {
+                                    gAway.cur.sleepMinutes = gAway.lastSleep = nextMin;
+                                }
+                                gAway.readAt = std::chrono::steady_clock::now();
+                            });
         }
     } else {
-        auto lines = g.wrap(F_LIGHT, 15.f * s, L"Switch Meridian on above first: the PC can only be put to sleep while Meridian is the screen saver.", lw, 0, 3);
+        auto lines = g.wrap(F_LIGHT, 15.f * s, L"Switch Meridian on above first: the PC can only sleep or shut down while Meridian is the screen saver.", lw, 0, 3);
         for (auto& l : lines) { g.text(F_LIGHT, 15.f * s, x, yy + 14 * s, l, P.ink3); yy += 22 * s; }
     }
 
@@ -2051,7 +2630,9 @@ void tabAway(UI& u, float x, float y, float w, float h) {
             g.text(F_MONO_M, 12.f * s, std::max(bx, std::min(bx + bw - tw, x1 - tw * 0.5f)), by - 16 * s, on, P.ink, Align::Left, 0.12f);
             if (sleepOn) {
                 g.fillCircle(bx + bw - bh * 0.5f, by + bh * 0.5f, 8 * s, P.ink2);
-                g.text(F_MONO_M, 12.f * s, bx + bw, by + bh + 28 * s, Ws(fmt("PC SLEEPS  \xC2\xB7  %d MIN IN ALL", m1 + m2)), P.ink2, Align::Right, 0.12f);
+                g.text(F_MONO_M, 12.f * s, bx + bw, by + bh + 28 * s,
+                       Ws(fmt(shut ? "PC SHUTS DOWN  \xC2\xB7  %d MIN IN ALL" : "PC SLEEPS  \xC2\xB7  %d MIN IN ALL", m1 + m2)),
+                       P.ink2, Align::Right, 0.12f);
             }
         }
         g.text(F_MONO, 11.5f * s, bx, by + bh + 28 * s, L"NO ONE AT THE PC", P.ink3, Align::Left, 0.12f);
@@ -2060,12 +2641,20 @@ void tabAway(UI& u, float x, float y, float w, float h) {
     {
         std::wstring t;
         if (!saverOn) t = L"Meridian stays an ordinary window. Switch on the first option and Windows starts Meridian full screen once the PC has not been used for the time you choose.";
-        else if (!sleepOn) t = Ws(fmt("After %d minute%s without touching the PC, Meridian takes over the screen. Any key, click or mouse move gives it back. The PC stays awake until Windows' own power settings say otherwise.", m1, m1 == 1 ? "" : "s"));
+        else if (!sleepOn) t = Ws(fmt("After %d minute%s without touching the PC, Meridian takes over the screen. Any key, click or mouse move gives it back. %s",
+                                      m1, m1 == 1 ? "" : "s",
+                                      a.st.saverKeepAwake ? "Meridian keeps the display and PC awake until you return." : "The PC stays awake until Windows' own power settings say otherwise."));
+        else if (shut) t = Ws(fmt("After %d minute%s without touching the PC, Meridian takes over the screen. If nobody comes back within another %d minutes (%d in all), Meridian closes and the PC shuts down (Windows still prompts for unsaved work).", m1, m1 == 1 ? "" : "s", m2, m1 + m2));
         else t = Ws(fmt("After %d minute%s without touching the PC, Meridian takes over the screen. If nobody comes back within another %d minutes (%d in all), Meridian closes and the PC goes to sleep.", m1, m1 == 1 ? "" : "s", m2, m1 + m2));
         auto lines = g.wrap(F_LIGHT, 16.f * s, t, rw, 0, 6);
         for (auto& l : lines) { g.text(F_LIGHT, 16.f * s, rx, ry + 14 * s, l, P.ink2); ry += 24 * s; }
         ry += 10 * s;
-        auto note = g.wrap(F_LIGHT, 14.f * s, L"Windows' own screen and sleep timers (Settings > System > Power) still apply: if one of them is shorter, it comes first. Meridian keeps a copy of itself called Meridian.scr next to Meridian.exe, because Windows only starts files with that name.", rw, 0, 5);
+        const wchar_t* noteText = a.st.saverKeepAwake
+            ? (sleepOn
+                ? L"By default, Meridian keeps the display and PC awake while on screen until your timer finishes. Turn on 'Let Windows sleep timers override' on the left if you want shorter Windows sleep timers to cut in first. Meridian keeps a copy called Meridian.scr next to Meridian.exe."
+                : L"By default, Meridian keeps the display and PC awake while on screen until you return. Turn on 'Let Windows sleep timers override' on the left if you want Windows' own display or sleep timers to take over instead. Meridian keeps a copy called Meridian.scr next to Meridian.exe.")
+            : L"Opt-in override active: Windows' own screen and sleep timers (Settings > System > Power) take priority if one is shorter. Meridian keeps a copy of itself called Meridian.scr next to Meridian.exe, because Windows only starts files with that name.";
+        auto note = g.wrap(F_LIGHT, 14.f * s, noteText, rw, 0, 5);
         for (auto& l : note) { g.text(F_LIGHT, 14.f * s, rx, ry + 12 * s, l, P.ink3); ry += 20 * s; }
         ry += 14 * s;
         u.buttonAuto(rx, ry, L"WINDOWS SCREEN SAVER SETTINGS", [] { ShellExecuteW(nullptr, L"open", L"control.exe", L"desk.cpl,,1", nullptr, SW_SHOWNORMAL); });
@@ -2170,7 +2759,7 @@ void App::renderSettings(Gfx& g, int w, int h) {
     g.line(cx + sw, cy + 34 * s, cx + sw, cy + ch - 34 * s, P.line, std::max(1.f, s), false);
     float ty = cy + 122 * s;
     for (int i = 0; i < NTABS; ++i) {
-        const float th = 41 * s;
+        const float th = 39 * s;
         const bool cur = i == settingsTab;
         const float tx = cx + 22 * s, tw = sw - 44 * s;
         const bool hv = u.over(tx, ty, tw, th);
@@ -2215,6 +2804,9 @@ void App::renderSettings(Gfx& g, int w, int h) {
         case 8: tabPlace(u, x0, y0, cwid, hh); break;
         case 9: tabHolidays(u, x0, y0, cwid, hh); break;
         case 10: tabAway(u, x0, y0, cwid, hh); break;
+        case 11: tabAscii(u, x0, y0, cwid, hh); break;
+        case 12: tabFocus(u, x0, y0, cwid, hh); break;
+        case 13: tabWorld(u, x0, y0, cwid, hh); break;
         default: tabAbout(u, x0, y0, cwid, hh); break;
     }
     g.popClip();

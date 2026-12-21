@@ -32,6 +32,8 @@ inline float smoothstep(float a, float b, float x) { float t = clamp01((x - a) /
 
 struct Palette {
     Color bgTop, bgBottom;
+    Color bgMid{};    // optional middle vertical gradient stop (used when bgMidMix > 0 for rich 3-stop palettes)
+    float bgMidMix = 0.f;
     Color ink, ink2, ink3;
     Color line;       // hairlines
     Color accent;     // sun / warmth
@@ -40,7 +42,7 @@ struct Palette {
     Color plate;      // colour used to occlude shapes behind icons
     float starVis = 1;
     float ember = 0;  // 0..1: how far toward the red night palette
-    float neon = 0;   // 0..1: neon bloom around the big time digits (the GTA VI theme)
+    float neon = 0;   // 0..1: neon bloom around the big time digits (the GTA VI & Neon Tokyo themes)
     // How the light of the weather treats this palette (moodPalette). Night and the twilights do not go grey under cloud and fog:
     float nightness = 0;   // 0..1: how much of a night sky this is. Under cloud and fog it turns deeper and darker, blue-black, never grey
     float twilight = 0;    // 0..1: how much of a dusk or dawn sky this is. Under cloud and fog it turns richer, more purple and orange, never grey
@@ -55,6 +57,8 @@ struct Palette {
     bool dark = true;
 };
 extern const Palette PAL_DAY, PAL_SUNLIT, PAL_SUNLIT2, PAL_DAWN, PAL_SUNSET, PAL_DUSK, PAL_NIGHT, PAL_MIDNIGHT, PAL_GALAXY, PAL_EMBER;
+extern const Palette PAL_SERENE_MIST, PAL_MINT_BREEZE, PAL_ARCTIC_BLOOM, PAL_AURORA_BLEND, PAL_MATCHA_LATTE, PAL_ROSE_GOLD, PAL_IVORY_TAUPE;
+extern const Palette PAL_AURORA_NIGHT, PAL_PEACOCK, PAL_FOREST_GLOW, PAL_ABYSS, PAL_MIDNIGHT_BLOOM, PAL_AFTERGLOW, PAL_NEON_TOKYO, PAL_CHERRY_COLA, PAL_STEEL_SLATE;
 Palette lerpPalette(const Palette& a, const Palette& b, float t);
 // The light of the day under weather: gloom (0..1) is heavy cloud or storm, haze (0..1) is fog. Darkens, cools and flattens a palette.
 Palette moodPalette(const Palette& in, float gloom, float haze);
@@ -101,6 +105,7 @@ public:
     void fillRoundRect(float x, float y, float w, float h, float r, const Color& c);
     void strokeRoundRect(float x, float y, float w, float h, float r, const Color& c, float width);
     void vGradientRect(float x, float y, float w, float h, const Color& top, const Color& bottom);
+    void vGradient3Rect(float x, float y, float w, float h, const Color& top, const Color& mid, const Color& bottom, float midPos = 0.5f);
     void fillCircle(float cx, float cy, float r, const Color& c);
     void strokeCircle(float cx, float cy, float r, const Color& c, float width);
     void strokeEllipse(float cx, float cy, float rx, float ry, const Color& c, float width);
@@ -139,9 +144,12 @@ public:
     void timeText(FontId f, float size, float x, float baseline, const std::wstring& s, const Color& top, const Color& bottom, Align al = Align::Left, float colonScale = 0.42f, float track = 0.f);
     std::wstring ellipsize(FontId f, float size, const std::wstring& s, float maxWidth, float tracking = 0);
     std::vector<std::wstring> wrap(FontId f, float size, const std::wstring& s, float maxWidth, float tracking = 0, int maxLines = 99);
+    // Rasterizes a single centered codepoint from a loaded font face into a cellW x cellH grayscale alpha mask (0..255).
+    bool rasterizeGlyphMask(FontId id, float size, uint32_t cp, int cellW, int cellH, std::vector<uint8_t>& outAlpha);
 
     // bitmaps
     Bitmap makeBitmap(const uint8_t* bgraPremul, int w, int h);
+    bool updateBitmap(Bitmap& b, const uint8_t* bgraPremul, int w, int h);
     void drawBitmap(const Bitmap& b, float cx, float cy, float size, float rotationDeg, float opacity = 1.f);
     void drawBitmapRect(const Bitmap& b, float x, float y, float w, float h, float opacity = 1.f);
     // draws a rectangle (sx,sy,sw,sh, in the bitmap's own pixels) of a bitmap at (dx,dy) at its own size. On whole pixels this copies pixel for pixel, so thin lines stay crisp.
@@ -154,6 +162,10 @@ public:
     // theme packs can bring their own fonts: use this font file for a role instead of the built-in one (the data must stay alive)
     bool setFontOverride(FontId id, const uint8_t* data, size_t size);
     void clearFontOverride(FontId id);
+    // Optional built-in minimalist clock display font style: 0 Sora, 1 Outfit, 2 Plus Jakarta Sans, 3 Space Grotesk, 4 Instrument Serif, 5 DM Mono
+    void setClockFont(int style) { clockFontStyle_ = style; }
+    // Modern minimalist Japanese-inspired display typeface activated exclusively for the Neon Tokyo theme
+    void setTokyoFont(bool on) { tokyoFontOn_ = on; }
     // draw soft shapes once into a bitmap: beginSprite, use the normal calls (origin at the top left of the sprite), endSprite
     bool beginSprite(int w, int h);
     Bitmap endSprite();    void freeBitmap(Bitmap& b);
@@ -174,9 +186,23 @@ private:
         std::unordered_map<uint32_t, Glyph> cache;
         size_t blobKey = (size_t)-1;                // index of the font data in the loader (theme fonts)
     };
+    bool loadFontFace(Face& f, int resId);
     bool loadFont(FontId id, int resId);
     bool loadFontData(Face& f, const uint8_t* data, size_t size);
-    Face& fc(FontId id) { return useOver_[id] ? over_[id] : faces_[id]; }       // the font in use for a role: the theme's, else the built-in
+    Face& fc(FontId id) {
+        if (useOver_[id]) return over_[id];
+        if (tokyoFontOn_ && tokyoFont_.face && (id == F_DISPLAY || id == F_SERIF || id == F_SERIF_I)) {
+            return tokyoFont_;
+        }
+        if (id == F_DISPLAY) {
+            if (clockFontStyle_ == 1 && altClock_[0].face) return altClock_[0];
+            if (clockFontStyle_ == 2 && altClock_[1].face) return altClock_[1];
+            if (clockFontStyle_ == 3 && altClock_[2].face) return altClock_[2];
+            if (clockFontStyle_ == 4 && faces_[F_SERIF].face) return faces_[F_SERIF];
+            if (clockFontStyle_ == 5 && faces_[F_MONO].face) return faces_[F_MONO];
+        }
+        return faces_[id];
+    }
     const Glyph& glyph(Face& f, uint32_t cp);
     void shape(FontId id, float size, const std::wstring& s, float tracking, std::vector<UINT16>& idx, std::vector<float>& adv, float* total);
     ID2D1GradientStopCollection* stops(const std::vector<Stop>& s);
@@ -206,6 +232,10 @@ private:
     ID2D1SolidColorBrush* brush_ = nullptr;
     ID2D1StrokeStyle* roundStroke_ = nullptr;
     Face faces_[F_COUNT];
+    Face altClock_[3];                              // optional minimalist clock display faces (Outfit, Plus Jakarta Sans, Space Grotesk)
+    Face tokyoFont_;                                // modern minimalist Japanese-inspired display face (Viaoda Libre, exclusively for Neon Tokyo)
+    int clockFontStyle_ = 0;
+    bool tokyoFontOn_ = false;
     Face over_[F_COUNT];                            // fonts brought by the active theme pack
     bool useOver_[F_COUNT] = {false, false, false, false, false, false, false};
     int w_ = 0, h_ = 0;

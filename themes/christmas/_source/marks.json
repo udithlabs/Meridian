@@ -1,0 +1,13 @@
+[
+  {"kind":"star","x":0.140625,"y":0.0819444,"color":"#FFE49E","rate":1.1},
+  {"kind":"hearth","x":0.140625,"y":0.611111,"color":"#FFC86E","rate":0.9},
+  {"kind":"lamp","x":0.423177,"y":0.797222,"color":"#FFCA6E","rate":0.6},
+  {"kind":"lamp","x":0.5,"y":0.797222,"color":"#FFCA6E","rate":1.2},
+  {"kind":"lamp","x":0.576823,"y":0.797222,"color":"#FFCA6E","rate":1.8},
+  {"kind":"hearth","x":0.841797,"y":0.869444,"color":"#FFB85C","rate":1.39786},
+  {"kind":"lamp","x":0.886719,"y":0.645833,"color":"#FFD682","rate":0.8},
+  {"kind":"treestar","x":0.766927,"y":0.301389,"color":"#FFE9A8","rate":1.8},
+  {"kind":"tree","x":0.751823,"y":0.795833,"color":"#FF4458","rate":1.5},
+  {"kind":"tree","x":0.778906,"y":0.7125,"color":"#FFE498","rate":1.9},
+  {"kind":"tree","x":0.758073,"y":0.601389,"color":"#48F0C4","rate":1.7}
+]

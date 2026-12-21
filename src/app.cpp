@@ -39,10 +39,56 @@ void App::skySpinChanged() {
     else { st.skyHeading = (float)std::round(skyHeadingCur); skyHeadingCur = st.skyHeading; gSkyHeading = st.skyHeading; }
 }
 
+const char* App::builtinThemeName(int theme) {
+    static const char* const n[THEME_COUNT] = {
+        "Auto", "Day", "Dusk", "Night", "Ember", "Dawn", "Sunset", "Sunlit", "Sunlit II", "Galaxy", "Midnight",
+        "Serene Mist", "Mint Breeze", "Arctic Bloom", "Aurora Blend", "Matcha Latte", "Rose Gold", "Ivory Taupe",
+        "Aurora Night", "Peacock", "Forest Glow", "Abyss", "Midnight Bloom", "Afterglow", "Neon Tokyo", "Cherry Cola", "Steel Slate"
+    };
+    return n[(theme >= 0 && theme < THEME_COUNT) ? theme : 0];
+}
+
+gfx::Palette App::builtinThemePalette(int theme) {
+    using namespace gfx;
+    switch (theme) {
+        case THEME_DAY: return PAL_DAY;
+        case THEME_DUSK: return PAL_DUSK;
+        case THEME_DAWN: return PAL_DAWN;
+        case THEME_SUNSET: return PAL_SUNSET;
+        case THEME_SUNLIT: return PAL_SUNLIT;
+        case THEME_SUNLIT2: return PAL_SUNLIT2;
+        case THEME_GALAXY: return PAL_GALAXY;
+        case THEME_MIDNIGHT: return PAL_MIDNIGHT;
+        case THEME_NIGHT: return PAL_NIGHT;
+        case THEME_EMBER: return PAL_EMBER;
+        case THEME_SERENE_MIST: return PAL_SERENE_MIST;
+        case THEME_MINT_BREEZE: return PAL_MINT_BREEZE;
+        case THEME_ARCTIC_BLOOM: return PAL_ARCTIC_BLOOM;
+        case THEME_AURORA_BLEND: return PAL_AURORA_BLEND;
+        case THEME_MATCHA_LATTE: return PAL_MATCHA_LATTE;
+        case THEME_ROSE_GOLD: return PAL_ROSE_GOLD;
+        case THEME_IVORY_TAUPE: return PAL_IVORY_TAUPE;
+        case THEME_AURORA_NIGHT: return PAL_AURORA_NIGHT;
+        case THEME_PEACOCK: return PAL_PEACOCK;
+        case THEME_FOREST_GLOW: return PAL_FOREST_GLOW;
+        case THEME_ABYSS: return PAL_ABYSS;
+        case THEME_MIDNIGHT_BLOOM: return PAL_MIDNIGHT_BLOOM;
+        case THEME_AFTERGLOW: return PAL_AFTERGLOW;
+        case THEME_NEON_TOKYO: return PAL_NEON_TOKYO;
+        case THEME_CHERRY_COLA: return PAL_CHERRY_COLA;
+        case THEME_STEEL_SLATE: return PAL_STEEL_SLATE;
+        default: {
+            // Auto swatch preview: rich day-sky to golden horizon twilight blend
+            Palette p = PAL_DAWN;
+            p.bgTop = rgb(0x2B5CA8); p.bgMid = rgb(0x7B6AA6); p.bgBottom = rgb(0xE89B74); p.bgMidMix = 1.f;
+            return p;
+        }
+    }
+}
+
 const char* App::themeName() const {
-    static const char* n[THEME_COUNT] = {"Auto", "Day", "Dusk", "Night", "Ember", "Dawn", "Sunset", "Sunlit", "Sunlit II", "Galaxy", "Midnight"};
     if (themes::Pack* p = packTheme()) return p->name.c_str();                      // a theme pack is in use: its name
-    return n[st.theme % THEME_COUNT];
+    return builtinThemeName(st.theme);
 }
 
 int App::effectiveThemeForDisplay() const { return st.theme; }
@@ -62,19 +108,8 @@ gfx::Palette App::basePalette() const {
         if (st.face == FACE_PACK && packFace(p, f)) return p->pal;
         if ((p = packTheme())) return p->pal;
     }
-    switch (st.theme) {
-        case THEME_DAY: return PAL_DAY;
-        case THEME_DUSK: return PAL_DUSK;
-        case THEME_DAWN: return PAL_DAWN;
-        case THEME_SUNSET: return PAL_SUNSET;
-        case THEME_SUNLIT: return PAL_SUNLIT;
-        case THEME_SUNLIT2: return PAL_SUNLIT2;
-        case THEME_GALAXY: return PAL_GALAXY;
-        case THEME_MIDNIGHT: return PAL_MIDNIGHT;
-        case THEME_NIGHT: return bed ? PAL_EMBER : PAL_NIGHT;
-        case THEME_EMBER: return PAL_EMBER;
-        default: break;
-    }
+    if (st.theme == THEME_NIGHT) return bed ? PAL_EMBER : PAL_NIGHT;
+    if (st.theme != THEME_AUTO && st.theme > 0 && st.theme < THEME_COUNT) return builtinThemePalette(st.theme);
     if (bed) { Palette e = PAL_EMBER; e.skyOwn = 0; return e; }                       // Auto: the sky map keeps following the real Sun
     float alt = (float)sun.hor.alt;
     float t1 = smoothstep(14.f, 2.f, alt);
@@ -304,6 +339,10 @@ void App::releaseDeviceResources(gfx::Gfx& g) {
     quietFxRelease(g);
     spaceRelease(g);
     orreryRelease(g);
+    dotmatrixRelease(g);
+    asciiRelease(g);
+    incenseRelease(g);
+    worldRelease(g);
     themes::release(g);
     g.freeBitmap(moonSmall); g.freeBitmap(moonLarge);
     moonSmallKey = moonLargeKey = -1;

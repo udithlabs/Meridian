@@ -36,6 +36,10 @@ std::vector<Storm> within(const std::vector<Storm>& v, double radiusKm);
 std::string title(const Storm& s);                            // "Cyclone Montha"
 std::string where(const Storm& s);                            // "820 km NE"
 std::string winds(const Storm& s);                            // "winds 100 km/h" or ""
+std::string summary(const Storm& s);                          // "Cyclone Montha  ·  820 km NE  ·  winds 100 km/h"
+std::vector<std::string> quietLines(const std::vector<Storm>& near);                  // 1 row per storm (up to 3); 4+ lists remaining storm names on row 3
+std::string headerLine(const std::vector<Storm>& near, bool compact = false);         // Sky meta row: single storm with distance, or all active storm names
+std::string settingsNote(const std::vector<Storm>& near, const std::string& source);  // Settings summary listing every active nearby storm
 
 #ifdef _WIN32
 bool fetch(double now, Data& out, std::string& err);

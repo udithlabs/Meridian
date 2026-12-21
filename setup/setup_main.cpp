@@ -11,15 +11,21 @@
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #include <map>
 #include <algorithm>
 #include "../src/gfx.h"
 #include "../src/astro.h"
+#include "../src/locate.h"
+#include "../src/weather.h"
 #include "../src/moonsprite.h"
 #include "../src/glassfx.h"
 #include "install.h"
@@ -29,8 +35,8 @@
 using gfx::Color; using gfx::rgb; using gfx::Align;
 using gfx::F_DISPLAY; using gfx::F_LIGHT; using gfx::F_MEDIUM; using gfx::F_SERIF; using gfx::F_SERIF_I; using gfx::F_MONO; using gfx::F_MONO_M;
 
-static const wchar_t* VERSION_W  = L"3.0.5.3";
-static const wchar_t* CODENAME_W = L"Beacon";
+static const wchar_t* VERSION_W  = L"3.0.5.4";
+static const wchar_t* CODENAME_W = L"Atlas";
 
 // ------------------------------------------------------------------ look
 static const int   W = 860, H = 540;                  // the window, in 96-dpi units (it is scaled for the screen)
@@ -75,12 +81,14 @@ private:
 };
 
 enum class Mode { Install, Uninstall };
-enum class Page { Welcome, Customise, Away, Notes, Working, Done, Error };
-enum Id { I_NONE = 0, I_PRIMARY, I_SECOND, I_BACK, I_LINK_NOTES, I_CHANGE, I_T_START, I_T_DESK, I_T_RUN, I_T_SAVER, I_T_GTA, I_T_HAL,
+enum class Page { Welcome, Customise, Away, Prefs, Notes, Working, Done, Error };
+enum Id { I_NONE = 0, I_PRIMARY, I_SECOND, I_BACK, I_LINK_NOTES, I_CHANGE, I_T_START, I_T_DESK, I_T_RUN, I_T_SAVER, I_T_GTA, I_T_HAL, I_T_NY, I_T_XMAS,
           I_T_DELSET, I_T_LAUNCH, I_MINUS, I_PLUS, I_CHIP0, I_CHIP1, I_CHIP2, I_CHIP3, I_UNINSTALL, I_LINK_CUSTOM,
-          I_T_SLEEP, I_MINUS2, I_PLUS2, I_CHIP4, I_CHIP5, I_CHIP6, I_CHIP7, I_SONG, I_MUTE, I_CLEANUP_OLD, I_COUNT };
-static bool isStepper(int id) { return id == I_MINUS || id == I_PLUS || id == I_MINUS2 || id == I_PLUS2; }
-static bool inSleepGroup(int id) { return id == I_T_SLEEP || id == I_MINUS2 || id == I_PLUS2 || (id >= I_CHIP4 && id <= I_CHIP7); }
+          I_T_SLEEP, I_ACT_SLEEP, I_ACT_SHUTDOWN, I_MINUS2, I_PLUS2, I_CHIP4, I_CHIP5, I_CHIP6, I_CHIP7, I_SONG, I_MUTE, I_CLEANUP_OLD,
+          I_T_GPS, I_FIND_LOC, I_T_QUAKE, I_T_QSOUND, I_QCHIP0, I_QCHIP1, I_QCHIP2, I_QCHIP3,
+          I_T_STORM, I_SMINUS, I_SPLUS, I_SCHIP0, I_SCHIP1, I_SCHIP2, I_SCHIP3, I_COUNT };
+static bool isStepper(int id) { return id == I_MINUS || id == I_PLUS || id == I_MINUS2 || id == I_PLUS2 || id == I_SMINUS || id == I_SPLUS; }
+static bool inSleepGroup(int id) { return id == I_T_SLEEP || id == I_ACT_SLEEP || id == I_ACT_SHUTDOWN || id == I_MINUS2 || id == I_PLUS2 || (id >= I_CHIP4 && id <= I_CHIP7); }
 
 // defined near WinMain; the "Uninstall" button needs them too
 static std::wstring selfPath();
@@ -125,7 +133,7 @@ struct App {
     double progTarget = 0, progShown = 0;
     double workStart = 0, workDoneAt = 0;                     // graceful musical pacing for GUI wizard (silent /S never waits)
     std::vector<std::pair<double, std::wstring>> progLog;     // what the real work said, and how far along it was when it said it (the words follow the bar, not the work)
-    bool songOpen = false; float songK = 0, toastT = 0; std::wstring toast;    // the hidden song panel, and the little note after pressing M
+    bool songOpen = false; float songK = 0, toastT = 0; std::wstring toast;    // @hidden the hidden song panel, and the little note after pressing M
     bool workDone = false, errRunning = false; std::wstring errMsg;
     std::vector<std::wstring> warnMsgs;
     inst::InstallResult lastInstallRes;
@@ -169,6 +177,172 @@ struct App {
     float errThumbY = 0, errThumbH = 0;
     bool errScrollDrag = false;
     float errScrollDragOff = 0;
+
+    // Place & Alerts page: opt-in GPS/IP location lookup + pre-launch weather preload + storm/earthquake options
+    struct SetupLocJob {
+        std::mutex mu;
+        bool done = false;
+        uint64_t gen = 0;
+        locate::Found res;
+        std::atomic<bool> cancelled{false};
+        std::atomic<bool> exited{false};
+    };
+    struct SetupLocSlot {
+        std::thread th;
+        std::shared_ptr<SetupLocJob> job;
+    };
+    std::shared_ptr<SetupLocJob> activeLoc;
+    std::vector<SetupLocSlot> locWorkers;
+    uint64_t locGen = 0;
+    bool locBusy = false, locConsentActive = false, locCancelReq = false;
+    std::wstring locErr;
+    bool weatherPreloaded = false;
+    bool prefsVisited = false, awayFromCustomise = false;
+    Rect stormStepArea{0, 0, 0, 0};
+
+    void reapLocWorkers() {
+        for (auto it = locWorkers.begin(); it != locWorkers.end();) {
+            if (!it->job || it->job->exited.load(std::memory_order_acquire)) {
+                if (it->th.joinable()) it->th.join();
+                it = locWorkers.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    void cancelSetupLocate() {
+        locCancelReq = true;
+        ++locGen;
+        locBusy = false;
+        if (activeLoc) activeLoc->cancelled.store(true, std::memory_order_release);
+        for (auto& w : locWorkers) if (w.job) w.job->cancelled.store(true, std::memory_order_release);
+        activeLoc.reset();
+        reapLocWorkers();
+    }
+    void shutdownLocate() {
+        cancelSetupLocate();
+        weather::cancelRequests();
+        const ULONGLONG t0w = GetTickCount64();
+        while (!locWorkers.empty() && GetTickCount64() - t0w < 450ULL) {
+            reapLocWorkers();
+            if (!locWorkers.empty()) Sleep(10);
+        }
+        for (auto& w : locWorkers) {
+            if (w.th.joinable()) w.th.detach();
+        }
+        locWorkers.clear();
+    }
+    void startSetupLocate() {
+        // B14: Process Cancel BEFORE the consent re-entry guard so the visible Cancel button always cancels during Windows GPS consent!
+        if (locBusy) {
+            cancelSetupLocate();
+            locErr.clear();
+            toast = L"LOCATION CANCELLED";
+            toastT = 1.6f;
+            return;
+        }
+        if (locConsentActive) return;
+        cancelSetupLocate();
+        locCancelReq = false;
+        const uint64_t myGen = ++locGen;
+        locBusy = true;
+        locErr.clear();
+        activeUntil = nowSec() + 1.0;
+
+        locate::GpsMode mode = locate::GpsMode::NetworkIp;
+        if (opt.prefs.useGps) {
+            locConsentActive = true;
+            std::string detail;
+            const auto access = locate::requestSystemGpsAccess(
+                detail,
+                [this, myGen]() { return locCancelReq || locGen != myGen || (hwnd && !IsWindow(hwnd)); },
+                [this]() {
+                    MSG msg;
+                    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                        if (msg.message == WM_QUIT) { locCancelReq = true; PostQuitMessage((int)msg.wParam); return; }
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    if (hwnd && IsWindow(hwnd) && !IsIconic(hwnd)) draw();
+                }
+            );
+            locConsentActive = false;
+            if (locCancelReq || locGen != myGen || (hwnd && !IsWindow(hwnd))) {
+                locBusy = false;
+                return;
+            }
+            if (access == locate::GpsAccess::Denied) {
+                locBusy = false;
+                locErr = L"Windows Location access is denied. Enable it in Settings > Privacy > Location, or turn GPS off for IP lookup.";
+                return;
+            }
+            if (access == locate::GpsAccess::Unspecified) {
+                locBusy = false;
+                locErr = detail.empty()
+                    ? L"Windows Location is unavailable right now. Check Privacy > Location, or turn GPS off for IP lookup."
+                    : inst::widen(detail);
+                return;
+            }
+            mode = (access == locate::GpsAccess::Allowed) ? locate::GpsMode::SystemGpsWinRt : locate::GpsMode::SystemGpsLegacyOnly;
+        }
+
+        auto job = std::make_shared<SetupLocJob>();
+        job->gen = myGen;
+        activeLoc = job;
+        std::thread th([job, mode]() {
+            struct ExitGuard {
+                std::shared_ptr<SetupLocJob> j;
+                ~ExitGuard() { j->exited.store(true, std::memory_order_release); }
+            } guard{job};
+            locate::Found f = locate::findEx("Meridian-Setup/3.0.5.4", mode, &job->cancelled);
+            std::lock_guard<std::mutex> l(job->mu);
+            job->res = std::move(f);
+            job->done = true;
+        });
+        locWorkers.push_back({std::move(th), std::move(job)});
+    }
+    void pollSetupLocate() {
+        reapLocWorkers();
+        if (!activeLoc) return;
+        locate::Found r;
+        uint64_t gId = 0;
+        {
+            std::lock_guard<std::mutex> l(activeLoc->mu);
+            if (!activeLoc->done) return;
+            r = activeLoc->res;
+            gId = activeLoc->gen;
+        }
+        activeLoc.reset();
+        if (gId != locGen) return;
+        locBusy = false;
+        activeUntil = nowSec() + 0.8;
+        if (r.ok && std::isfinite(r.lat) && std::isfinite(r.lon)) {
+            opt.prefs.apply = true;
+            opt.prefs.setUseGps = true;
+            opt.prefs.hasLocation = true;
+            opt.prefs.locationUpdated = true;
+            opt.prefs.deferLocation = false;
+            opt.prefs.locName = r.name.empty() ? "My location" : r.name;
+            opt.prefs.locCountry = r.country;
+            opt.prefs.locRegion = r.region;
+            opt.prefs.locSource = r.source.empty() ? (opt.prefs.useGps ? "Windows location" : "IP address") : r.source;
+            opt.prefs.locLat = std::max(-89.0, std::min(89.0, r.lat));
+            opt.prefs.locLon = std::max(-180.0, std::min(180.0, r.lon));
+            opt.prefs.locAccM = r.accuracyM;
+            opt.prefs.locFoundAt = (double)time(nullptr);
+            locErr.clear();
+            toast = L"LOCATION READY";
+            toastT = 1.8f;
+        } else {
+            locErr = inst::widen(r.err.empty() ? "Could not determine your location. You can try again or skip." : r.err);
+        }
+    }
+
+    // B03 + B12: Weather preload delegates to inst::prefetchWeatherForSetup (respects user-disabled providers & protects active saved city cache).
+    static bool prefetchInitialWeatherCache(double lat, double lon) {
+        return inst::prefetchWeatherForSetup(lat, lon);
+    }
+
     void stopNotesScrollModes() { notesScrollDrag = false; doneScrollDrag = false; errScrollDrag = false; midScrollActive = false; midScrollHold = false; midScrollMoved = false; }
 
     // Path- and token-aware wrapper that breaks on spaces, directory separators ('\\', '/'), and UTF-16 codepoints
@@ -308,7 +482,7 @@ struct App {
         if (opt.dir.empty()) opt.dir = ex.found ? ex.dir : inst::defaultDir();
         stepAnim = opt.saver ? 1.f : 0.f; stepAnim2 = (opt.saver && opt.sleep) ? 1.f : 0.f;
         tog[I_T_START] = opt.startMenu; tog[I_T_DESK] = opt.desktop; tog[I_T_RUN] = opt.runAtLogon; tog[I_T_SAVER] = opt.saver; tog[I_T_SLEEP] = opt.sleep;
-        tog[I_T_GTA] = opt.gta; tog[I_T_HAL] = opt.halloween; tog[I_T_LAUNCH] = 1;
+        tog[I_T_GTA] = opt.gta; tog[I_T_HAL] = opt.halloween; tog[I_T_NY] = opt.newyear; tog[I_T_XMAS] = opt.christmas; tog[I_T_LAUNCH] = 1;
         moonsprite::prewarm();
     }
 
@@ -515,9 +689,10 @@ struct App {
 
         g.line(32, 452, LPW - 32, 452, {0.7f, 0.76f, 1.f, 0.14f}, 1.f, false);
         T(F_SERIF, 38.f, 30, 488, L"Sonnet", INK);
-        std::wstring cnUp = CODENAME_W;
+        std::wstring verUp = VERSION_W, cnUp = CODENAME_W;
+        for (wchar_t& ch : verUp) ch = (wchar_t)towupper(ch);
         for (wchar_t& ch : cnUp) ch = (wchar_t)towupper(ch);
-        T(F_MONO_M, 10.f, 32, 510, g.ellipsize(F_MONO_M, 10.f, std::wstring(L"EDITION  \xB7  ") + VERSION_W + L"  \xB7  " + cnUp, LPW - 56.f, 0.10f), GOLD, Align::Left, 0.10f);
+        T(F_MONO_M, 9.5f, 32, 510, g.ellipsize(F_MONO_M, 9.5f, std::wstring(L"EDITION  \xB7  ") + verUp + L"  \xB7  " + cnUp, LPW - 56.f, 0.08f), GOLD, Align::Left, 0.08f);
     }
 
     // ---------------------------------------------------------------- the song's hidden corner
@@ -563,11 +738,13 @@ struct App {
 
     // ---------------------------------------------------------------- pages
     void go(Page p) {
+        if (page == Page::Prefs && p != Page::Prefs && locBusy) cancelSetupLocate();
         prevPage = page; page = p; pageT = 0; hits.clear(); hover = down = focus = 0; songOpen = false;
         stopNotesScrollModes();
         glass.cancelHold();
         if (p == Page::Notes) scrollTarget = scrollShown = 0;
         if (p == Page::Error) { errScrollTarget = errScrollShown = errScrollMax = 0; }
+        if (p == Page::Prefs) prefsVisited = true;
     }
     void buttonsRow(const wchar_t* secondLabel, int secondId, const wchar_t* primLabel) {
         const float y = 476, h = 44;
@@ -681,13 +858,13 @@ struct App {
             : same ? std::wstring(L"Meridian ") + VERSION_W + L" (" + CODENAME_W + L") is already on this PC. Update restores its files and keeps your settings, places and notes."
                    : std::wstring(L"Meridian ") + (ex.version.empty() ? L"is" : ex.version + L" is") + L" installed on this PC. Update upgrades to " + VERSION_W + L" (" + CODENAME_W + L") while keeping your settings, places and notes.";
         float y = paragraph(F_LIGHT, 14.5f, RX, 214, RW, 22, lead, INK2, 4);
-        y = paragraph(F_LIGHT, 13.f, RX, y + 6, RW, 19, up ? L"Customise changes the folder, shortcuts and screen saver. Uninstall removes Meridian from this PC."
-                                                           : L"Installs just for you with no admin rights. Next, choose whether Meridian keeps watch while you are away.", INK3, 3);
+        y = paragraph(F_LIGHT, 13.f, RX, y + 6, RW, 19, up ? L"Customise changes the folder, shortcuts, away action, location and alerts. Uninstall removes Meridian."
+                                                           : L"Installs just for you with no admin rights. Next, set away sleep/shut-down, optional location and alerts.", INK3, 3);
         const float metaY = std::min(402.f, std::max(y + 14.f, 382.f));
         T(F_MONO, 10.5f, RX, metaY, up ? L"INSTALLED IN" : L"INSTALLS TO", INK3, Align::Left, 0.14f);
         T(F_MONO, 11.2f, RX + 104, metaY, g.ellipsize(F_MONO, 11.2f, opt.dir, RW - 104), INK2);
         T(F_MONO, 10.f, RX, metaY + 24.f, L"MERIDIAN  \xB7  SONNET EDITION", INK3, Align::Left, 0.10f);
-        T(F_MONO, 10.f, RX, metaY + 41.f, g.ellipsize(F_MONO, 10.f, L"UNSIGNED RELEASE — WINDOWS MAY ASK YOU TO CONFIRM", RW, 0.08f), INK3, Align::Left, 0.08f);
+        T(F_MONO, 10.f, RX, metaY + 41.f, g.ellipsize(F_MONO, 10.f, L"UNSIGNED — WINDOWS MAY ASK TO CONFIRM", RW, 0.07f), INK3, Align::Left, 0.07f);
         if (up) {                                                        // already installed: Update and Uninstall, the other two as links
             button(I_PRIMARY, L"Update", {RX + RW - 150, 476, 150, 44}, true);
             button(I_UNINSTALL, L"Uninstall", {RX + RW - 150 - 12 - 124, 476, 124, 44}, false);
@@ -719,10 +896,12 @@ struct App {
         toggleRow(I_T_START, y, L"Start menu shortcut", L"Find Meridian in the Start menu.", opt.startMenu, dt); y += 38;
         toggleRow(I_T_DESK, y, L"Desktop shortcut", L"A Meridian icon on your desktop.", opt.desktop, dt); y += 38;
         toggleRow(I_T_RUN, y, L"Open when I sign in", L"Starts with Windows. Switch it off any time in Meridian's right-click menu.", opt.runAtLogon, dt); y += 38;
-        y += 22;
-        T(F_MEDIUM, 14.f, RX, y + 24, L"Extra tabs", INK);
-        chip(I_T_GTA, {RX + 150, y + 6, 104, 28}, L"GTA VI", opt.gta, dt);
-        chip(I_T_HAL, {RX + 262, y + 6, 128, 28}, L"Halloween", opt.halloween, dt);
+        y += 20;
+        T(F_MEDIUM, 14.f, RX, y + 20, L"Extra tabs", INK);
+        chip(I_T_GTA,  {RX + 124, y + 2,  178, 28}, L"GTA VI",    opt.gta,       dt);
+        chip(I_T_HAL,  {RX + 314, y + 2,  178, 28}, L"Halloween", opt.halloween, dt);
+        chip(I_T_XMAS, {RX + 124, y + 38, 178, 28}, L"Christmas", opt.christmas, dt);
+        chip(I_T_NY,   {RX + 314, y + 38, 178, 28}, L"New Year",  opt.newyear,   dt);
         buttonsRow(L"Back", I_BACK, L"Next");
         songCorner(dt);
     }
@@ -800,15 +979,16 @@ struct App {
     }
     static std::wstring minutesText(int m) { return std::to_wstring(m) + (m == 1 ? L" minute" : L" minutes"); }
 
-    // - the little picture of what happens when (generous 150px modern frosted glass card)
+    // - the little picture of what happens when (modern frosted glass card, fits cleanly above buttonsRow)
     void timeline(float py, float dt) {
-        const Rect pr{RX, py, RW, 150};
+        const Rect pr{RX, py, RW, 138};
         g.fillRoundRect(pr.x, pr.y, pr.w, pr.h, 16, C(PANEL));
         g.strokeRoundRect(pr.x + 0.5f, pr.y + 0.5f, pr.w - 1, pr.h - 1, 16, C(LINEC), 1.f);
-        T(F_MONO, 10.f, RX + 20, py + 21, L"HOW IT PLAYS OUT", INK3, Align::Left, 0.16f);
-        const bool on = opt.saver, sl = opt.saver && opt.sleep;
+        T(F_MONO, 10.f, RX + 20, py + 20, L"HOW IT PLAYS OUT", INK3, Align::Left, 0.16f);
+        const bool on = opt.saver, sl = opt.saver && opt.sleep, shut = sl && opt.sleepShutdown;
         const int n1 = opt.saverMinutes, n2 = opt.sleepMinutes, total = n1 + n2;
-        const float x0 = RX + 22, x1 = RX + RW - 22, bw = x1 - x0, by = py + 50, bh = 6;
+        const float x0 = RX + 22, x1 = RX + RW - 22, bw = x1 - x0, by = py + 47, bh = 6;
+        const Color endCol = shut ? rgb(0xFF9F7A) : LILAC;
         float f1 = sl ? std::max(0.22f, std::min(0.78f, (float)n1 / (float)total)) : 0.45f;
         if (tlF < 0) tlF = f1;
         animTo(tlF, f1, dt, 9.f); animTo(tlEnd, sl ? 1.f : 0.f, dt, 9.f);
@@ -817,42 +997,259 @@ struct App {
         if (on) {
             float gx = px, gw = x1 - px;
             g.fillRoundRect(x0, by, px - x0, bh, 3, C({0.7f, 0.76f, 0.95f, 0.22f}));
-            g.fillRoundRect(gx, by, gw, bh, 3, C(gfx::lerp(GOLD2, GOLD, 0.5f)));
+            g.fillRoundRect(gx, by, gw, bh, 3, C(gfx::lerp(GOLD2, shut ? rgb(0xFF9F7A) : GOLD, 0.5f)));
             g.glow(px, by + bh / 2, 15, GOLD, 0.55f * alpha);
             g.fillCircle(px, by + bh / 2, 5.5f, C(GOLD)); g.fillCircle(px, by + bh / 2, 2.2f, C(DARKINK));
-            if (tlEnd > 0.01f) { float s0 = alpha; alpha = s0 * tlEnd; g.fillCircle(x1, by + bh / 2, 6.5f, C(rgb(0x1E2150))); g.strokeCircle(x1, by + bh / 2, 6.5f, C(LILAC), 1.6f); alpha = s0; }
+            if (tlEnd > 0.01f) { float s0 = alpha; alpha = s0 * tlEnd; g.fillCircle(x1, by + bh / 2, 6.5f, C(rgb(0x1E2150))); g.strokeCircle(x1, by + bh / 2, 6.5f, C(endCol), 1.6f); alpha = s0; }
             if (tlEnd < 0.99f) { float s0 = alpha; alpha = s0 * (1 - tlEnd); g.polyline({{x1 - 7, by + bh / 2 - 5}, {x1, by + bh / 2}, {x1 - 7, by + bh / 2 + 5}}, false, C(GOLD), 1.6f); alpha = s0; }
             std::wstring a = L"MERIDIAN ON  \xB7  " + std::to_wstring(n1) + L" MIN";
             float hw = g.textWidth(F_MONO_M, 10.f, a, 0.12f) / 2, cx = std::max(x0 + hw, std::min(x1 - hw, px));
-            T(F_MONO_M, 10.f, cx, by - 11, a, GOLD, Align::Center, 0.12f);
-            T(F_MONO, 10.f, x0, by + 23, L"NO ONE AT THE PC", INK3, Align::Left, 0.1f);
-            if (sl) { float s0 = alpha; alpha = s0 * tlEnd; T(F_MONO, 10.f, x1, by + 23, L"PC SLEEPS  \xB7  " + std::to_wstring(total) + L" MIN IN ALL", LILAC, Align::Right, 0.1f); alpha = s0; }
-            else { float s0 = alpha; alpha = s0 * (1 - tlEnd); T(F_MONO, 10.f, x1, by + 23, L"UNTIL YOU ARE BACK", INK3, Align::Right, 0.1f); alpha = s0; }
+            T(F_MONO_M, 10.f, cx, by - 10, a, GOLD, Align::Center, 0.12f);
+            T(F_MONO, 10.f, x0, by + 22, L"NO ONE AT THE PC", INK3, Align::Left, 0.1f);
+            if (sl) {
+                float s0 = alpha; alpha = s0 * tlEnd;
+                const std::wstring endTxt = (shut ? L"PC SHUTS DOWN  \xB7  " : L"PC SLEEPS  \xB7  ") + std::to_wstring(total) + L" MIN IN ALL";
+                T(F_MONO, 10.f, x1, by + 22, endTxt, endCol, Align::Right, 0.1f);
+                alpha = s0;
+            } else {
+                float s0 = alpha; alpha = s0 * (1 - tlEnd);
+                T(F_MONO, 10.f, x1, by + 22, L"UNTIL YOU ARE BACK", INK3, Align::Right, 0.1f);
+                alpha = s0;
+            }
         } else {
-            T(F_MONO, 10.f, x0, by + 23, L"NOTHING HAPPENS ON ITS OWN", INK3, Align::Left, 0.1f);
+            T(F_MONO, 10.f, x0, by + 22, L"NOTHING HAPPENS ON ITS OWN", INK3, Align::Left, 0.1f);
         }
         std::wstring s;
         if (!on) s = L"Meridian only opens when you start it. Turn the first switch on to have it appear by itself when you are away.";
+        else if (shut) s = L"Meridian turns on after " + minutesText(n1) + L" without use. If nobody is back within " + std::to_wstring(n2) + L" more (" + std::to_wstring(total) + L" in all), it closes and the PC shuts down.";
         else if (sl) s = L"Meridian turns on after " + minutesText(n1) + L" without use. If nobody is back within " + std::to_wstring(n2) + L" more (" + std::to_wstring(total) + L" in all), it closes and the PC goes to sleep.";
         else s = L"Meridian turns on after " + minutesText(n1) + L" without use and stays on until you press a key or move the mouse.";
-        paragraph(F_LIGHT, 11.8f, RX + 20, py + 96, RW - 40, 16, s, INK2, 3);
+        paragraph(F_LIGHT, 11.6f, RX + 20, py + 89, RW - 40, 15.5f, s, INK2, 3);
     }
 
     void pageAway(float dt) {
         eyebrow(L"WHILE YOU ARE AWAY");
-        T(F_SERIF, 40.f, RX, 106, L"While you're away.", INK);
-        T(F_LIGHT, 13.8f, RX, 132, g.ellipsize(F_LIGHT, 13.8f, L"Let Meridian keep watch, then let the PC rest if nobody comes back.", RW), INK2);
-        float y = 148;
+        T(F_SERIF, 38.f, RX, 102, L"While you're away.", INK);
+        T(F_LIGHT, 13.2f, RX, 126, g.ellipsize(F_LIGHT, 13.2f, L"Let Meridian keep watch, then sleep or shut down if nobody returns.", RW), INK2);
+        float y = 140;
         toggleRow(I_T_SAVER, y, L"Turn Meridian on when I am away", L"It becomes your screen saver. Any key or click closes it.", opt.saver, dt); y += 38;
         static const int presetsA[4] = {5, 10, 15, 30}, presetsB[4] = {30, 60, 90, 120};
         float sa1 = easeOut(stepAnim), sa2 = easeOut(stepAnim2);
-        if (sa1 > 0.01f) stepperRow(I_MINUS, I_PLUS, I_CHIP0, y + 19, L"After no use for", opt.saverMinutes, presetsA, sa1, dt, stepArea1); else stepArea1 = {0, 0, 0, 0};
-        y += 38 * sa1;
-        toggleRow(I_T_SLEEP, y, L"Then put the PC to sleep", opt.saver ? L"Meridian closes and the PC sleeps if nobody comes back." : L"Switch the first one on first: the sleep timer starts when Meridian appears.",
-                  opt.sleep && opt.saver, dt, opt.saver); y += 38;
-        if (sa2 > 0.01f) stepperRow(I_MINUS2, I_PLUS2, I_CHIP4, y + 19, L"Sleep after", opt.sleepMinutes, presetsB, sa2, dt, stepArea2); else stepArea2 = {0, 0, 0, 0};
-        timeline(308, dt);
+        if (sa1 > 0.01f) stepperRow(I_MINUS, I_PLUS, I_CHIP0, y + 18, L"After no use for", opt.saverMinutes, presetsA, sa1, dt, stepArea1); else stepArea1 = {0, 0, 0, 0};
+        y += 36 * sa1;
+        const wchar_t* sleepSub = !opt.saver
+            ? L"Switch the first one on first: the timer starts when Meridian appears."
+            : (opt.sleepShutdown ? L"Meridian closes and the PC shuts down if nobody comes back." : L"Meridian closes and the PC sleeps if nobody comes back.");
+        toggleRow(I_T_SLEEP, y, L"Then sleep or shut down the PC", sleepSub, opt.sleep && opt.saver, dt, opt.saver); y += 38;
+        if (sa2 > 0.01f) {
+            // Compact Sleep (default) / Shut down pill row
+            const float keepA = alpha;
+            alpha = keepA * sa2;
+            const float ay = y + 14.f;
+            T(F_LIGHT, 12.2f, RX, ay + 4.f, L"When time is up", INK2);
+            auto actionPill = [&](int id, float px, float pw, const wchar_t* lbl, bool active, Color accentC) {
+                Rect r{px, ay - 12.f, pw, 25.f};
+                const bool hv = sa2 > 0.9f ? hotspot(id, r) : false;
+                const uint64_t gk = (uint64_t)id + 100ULL;
+                const glassfx::Pose gp = glass.pose(gk, r.x, r.y, r.w, r.h, 12.5f, 1.f, hv, false);
+                g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C(active ? gfx::withA(accentC, 0.22f) : gfx::lerp(PANEL, {1, 1, 1, 0.11f}, gp.hoverT)));
+                g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, gp.w - 1.f, gp.h - 1.f, gp.r, C(active ? gfx::withA(accentC, 0.85f) : LINEC), 1.f);
+                drawSetupGlass(gk, gp, active);
+                T(F_MEDIUM, 12.0f, gp.x + gp.w * 0.5f, gp.y + gp.h * 0.5f + g.capHeight(F_MEDIUM, 12.0f) * 0.5f,
+                  lbl, active ? accentC : gfx::lerp(INK2, INK, gp.hoverT * 0.75f), Align::Center);
+                if (focus == id) g.strokeRoundRect(gp.x - 3.f, gp.y - 3.f, gp.w + 6.f, gp.h + 6.f, 15.f, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+            };
+            actionPill(I_ACT_SLEEP, RX + 128.f, 82.f, L"Sleep", !opt.sleepShutdown, GOLD);
+            actionPill(I_ACT_SHUTDOWN, RX + 218.f, 102.f, L"Shut down", opt.sleepShutdown, rgb(0xFF9F7A));
+            T(F_LIGHT, 10.8f, RX + RW, ay + 3.5f,
+              opt.sleepShutdown ? L"Asks to save open apps" : L"Default",
+              INK3, Align::Right);
+            alpha = keepA;
+            y += 30.f * sa2;
+            stepperRow(I_MINUS2, I_PLUS2, I_CHIP4, y + 18, opt.sleepShutdown ? L"Shut down after" : L"Sleep after", opt.sleepMinutes, presetsB, sa2, dt, stepArea2);
+        } else {
+            stepArea2 = {0, 0, 0, 0};
+        }
+        timeline(324, dt);
+        buttonsRow(L"Back", I_BACK, L"Next");
+        songCorner(dt);
+    }
+
+    static int stormStepNext(int cur, int dir) {
+        static const int kSteps[6] = {300, 500, 1000, 1500, 2500, 4000};
+        int best = 0;
+        for (int i = 0; i < 6; ++i) if (std::abs(kSteps[i] - cur) < std::abs(kSteps[best] - cur)) best = i;
+        return kSteps[std::max(0, std::min(5, best + dir))];
+    }
+
+    // Opt-in Location / System GPS, Earthquake Alerts, and Named Tropical Storms + radius
+    void pagePrefs(float dt) {
+        eyebrow(L"LOCATION & ALERTS");
+        T(F_SERIF, 38.f, RX, 104, L"Place & alerts.", INK);
+        T(F_LIGHT, 13.0f, RX, 128, g.ellipsize(F_LIGHT, 13.0f, L"Optional. Everything stays on this PC; change anytime in Settings.", RW), INK2);
+
+        // ---- Card A: Opt-in Location / Windows GPS (y = 142..246)
+        {
+            const Rect cr{RX, 142.f, RW, 104.f};
+            g.fillRoundRect(cr.x, cr.y, cr.w, cr.h, 14.f, C(PANEL));
+            g.strokeRoundRect(cr.x + 0.5f, cr.y + 0.5f, cr.w - 1.f, cr.h - 1.f, 14.f, C(LINEC), 1.f);
+
+            // Top inline toggle: Use Windows GPS (off by default)
+            const Rect gpsR{RX + 14.f, 146.f, RW - 28.f, 38.f};
+            const bool gpsHv = !locBusy ? hotspot(I_T_GPS, gpsR) : false;
+            const uint64_t gkey = (uint64_t)I_T_GPS + 100ULL;
+            const float tx = gpsR.x + gpsR.w - 42.f, ty = gpsR.y + 8.f;
+            const glassfx::Pose gp = !locBusy ? glass.pose(gkey, tx, ty, 42.f, 22.f, 11.f, 1.f, gpsHv, false)
+                                              : glassfx::Pose{tx, ty, 42.f, 22.f, 11.f, 0, 0, 0, 0, 0, false};
+            const glassfx::TogglePose tp = glass.stepToggle(gkey, opt.prefs.useGps);
+            if (!locBusy && gp.hoverT > 0.01f) g.fillRoundRect(gpsR.x - 6.f, gpsR.y, gpsR.w + 12.f, gpsR.h, 10.f, C({1, 1, 1, 0.045f * gp.hoverT}));
+            T(F_MEDIUM, 13.4f, gpsR.x, gpsR.y + 15.5f, g.ellipsize(F_MEDIUM, 13.4f, L"Use Windows GPS for location", gpsR.w - 54.f), INK);
+            T(F_LIGHT, 11.0f, gpsR.x, gpsR.y + 30.5f, g.ellipsize(F_LIGHT, 11.0f, L"High-accuracy GPS / Wi-Fi (off = quick IP lookup, or skip)", gpsR.w - 54.f), INK3);
+            const Color trackC = gfx::lerp({1, 1, 1, 0.12f + 0.05f * gp.hoverT}, GOLD, tp.pos);
+            g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C(trackC));
+            if (tp.pos < 0.99f) g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, gp.w - 1.f, gp.h - 1.f, gp.r, C(gfx::mulA(LINEC, 1.f - tp.pos)), 1.f);
+            drawSetupGlass(gkey, gp, tp.pos > 0.5f);
+            const float rBase = std::max(4.f, gp.h * 0.5f - 2.5f);
+            const float travel = std::max(0.f, gp.w - gp.h);
+            const float kcx = gp.x + gp.h * 0.5f + travel * tp.pos, kcy = gp.y + gp.h * 0.5f;
+            const float kw = std::min(gp.w - 5.f, 2.f * rBase + 5.5f * tp.stretch + 1.5f * gp.holdT);
+            const float kh = std::max(6.f, 2.f * rBase - 1.4f * tp.stretch);
+            const float kx = std::max(gp.x + 2.5f, std::min(gp.x + gp.w - 2.5f - kw, kcx - kw * 0.5f));
+            g.fillRoundRect(kx, kcy - kh * 0.5f, kw, kh, kh * 0.5f, C(gfx::lerp(gfx::lerp(INK2, INK, gp.hoverT), DARKINK, tp.pos)));
+            if (focus == I_T_GPS) g.strokeRoundRect(gpsR.x - 6.f, gpsR.y, gpsR.w + 12.f, gpsR.h, 10.f, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+
+            g.line(RX + 14.f, 187.f, RX + RW - 14.f, 187.f, C({0.6f, 0.67f, 0.88f, 0.10f}), 1.f, false);
+
+            // Bottom row: current place status + Find location button
+            const float btnW = 122.f, btnH = 34.f;
+            const float statusMaxW = RW - 28.f - btnW - 14.f;
+            T(F_MONO_M, 9.5f, RX + 14.f, 204.f, L"YOUR PLACE  \xB7  INSTANT WEATHER ON LAUNCH", INK3, Align::Left, 0.10f);
+            if (locBusy) {
+                const int dots = ((int)(nowSec() * 3.0)) % 4;
+                std::wstring msg = opt.prefs.useGps ? L"Asking Windows Location" : L"Finding your place";
+                for (int i = 0; i < dots; ++i) msg += L".";
+                T(F_MEDIUM, 12.6f, RX + 14.f, 226.f, g.ellipsize(F_MEDIUM, 12.6f, msg, statusMaxW), GOLD);
+            } else if (!locErr.empty()) {
+                T(F_LIGHT, 11.4f, RX + 14.f, 226.f, g.ellipsize(F_LIGHT, 11.4f, locErr, statusMaxW), rgb(0xFF9F7A));
+            } else if (opt.prefs.hasLocation && !opt.prefs.locName.empty()) {
+                std::wstring place = inst::widen(opt.prefs.locName);
+                if (!opt.prefs.locCountry.empty()) place += L", " + inst::widen(opt.prefs.locCountry);
+                if (!opt.prefs.locSource.empty()) place += L"  \xB7  " + inst::widen(opt.prefs.locSource);
+                checkMark(RX + 20.f, 222.f, GOLD);
+                T(F_MEDIUM, 12.6f, RX + 34.f, 226.f, g.ellipsize(F_MEDIUM, 12.6f, place, statusMaxW - 20.f), INK);
+            } else {
+                T(F_LIGHT, 12.0f, RX + 14.f, 226.f, g.ellipsize(F_LIGHT, 12.0f, L"Not set yet — press Find location, or skip to set later", statusMaxW), INK3);
+            }
+            const std::wstring btnLabel = locBusy ? L"Cancel" : (opt.prefs.hasLocation ? L"Re-detect" : L"Find location");
+            button(I_FIND_LOC, btnLabel, {RX + RW - 14.f - btnW, 198.f, btnW, btnH}, !locBusy && !opt.prefs.hasLocation);
+        }
+
+        // ---- Section B: Opt-in Earthquake Alerts (y = 258..330)
+        toggleRow(I_T_QUAKE, 258.f, L"Earthquake alert service", L"Fast 60s USGS feed, filtered locally on this PC. Off by default.", opt.prefs.quakeWatch, dt);
+        {
+            const float keepA = alpha;
+            const bool qOn = opt.prefs.quakeWatch;
+            if (!qOn) alpha = keepA * 0.42f;
+            const float cy = 314.f;
+            T(F_LIGHT, 12.2f, RX, cy + 4.f, L"Radius (km)", INK2);
+            static const int qRad[4] = {250, 500, 1000, 2000};
+            const float cw = 48.f, cgap = 6.f;
+            float cx = RX + 84.f;
+            for (int i = 0; i < 4; ++i) {
+                const int id = I_QCHIP0 + i;
+                Rect r{cx, cy - 12.f, cw, 25.f};
+                const bool hv = qOn ? hotspot(id, r) : false;
+                const bool act = opt.prefs.quakeRadiusKm == qRad[i];
+                const uint64_t gk = (uint64_t)id + 100ULL;
+                const glassfx::Pose gp = qOn ? glass.pose(gk, r.x, r.y, r.w, r.h, 12.5f, 1.f, hv, false)
+                                             : glassfx::Pose{r.x, r.y, r.w, r.h, 12.5f, 0, 0, 0, 0, 0, false};
+                g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C(act ? gfx::withA(GOLD, 0.20f) : gfx::lerp(PANEL, {1, 1, 1, 0.11f}, gp.hoverT)));
+                g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, gp.w - 1.f, gp.h - 1.f, gp.r, C(act ? gfx::withA(GOLD, 0.80f) : LINEC), 1.f);
+                if (qOn) drawSetupGlass(gk, gp, act);
+                T(F_MEDIUM, 11.8f, gp.x + gp.w * 0.5f, gp.y + gp.h * 0.5f + g.capHeight(F_MEDIUM, 11.8f) * 0.5f,
+                  std::to_wstring(qRad[i]), act ? GOLD : gfx::lerp(INK2, INK, gp.hoverT * 0.75f), Align::Center);
+                if (qOn && focus == id) g.strokeRoundRect(gp.x - 3.f, gp.y - 3.f, gp.w + 6.f, gp.h + 6.f, 15.f, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+                cx += cw + cgap;
+            }
+            // Right-aligned WEA siren chip
+            const Rect sChip{RX + RW - 114.f, cy - 13.f, 114.f, 27.f};
+            if (qOn) {
+                chip(I_T_QSOUND, sChip, L"Alert siren", opt.prefs.quakeSound, dt);
+            } else {
+                g.fillRoundRect(sChip.x, sChip.y, sChip.w, sChip.h, 13.5f, C(PANEL));
+                g.strokeRoundRect(sChip.x + 0.5f, sChip.y + 0.5f, sChip.w - 1.f, sChip.h - 1.f, 13.5f, C(LINEC), 1.f);
+                g.strokeCircle(sChip.x + 15.f, sChip.y + sChip.h * 0.5f, 5.5f, C(INK3), 1.3f);
+                if (opt.prefs.quakeSound) g.fillCircle(sChip.x + 15.f, sChip.y + sChip.h * 0.5f, 3.0f, C(GOLD));
+                T(F_MEDIUM, 12.2f, sChip.x + 28.f, sChip.y + sChip.h * 0.5f + g.capHeight(F_MEDIUM, 12.2f) * 0.5f, L"Alert siren", INK2);
+            }
+            alpha = keepA;
+        }
+
+        // ---- Section C: Opt-in Named Tropical Storms + Radius (y = 344..456)
+        toggleRow(I_T_STORM, 344.f, L"Track named storms near me", L"Cyclone, typhoon or hurricane name, distance and direction.", opt.prefs.stormWatch, dt);
+        {
+            const float keepA = alpha;
+            const bool sOn = opt.prefs.stormWatch;
+            if (!sOn) alpha = keepA * 0.42f;
+            const float cy = 404.f;
+            stormStepArea = sOn ? Rect{RX, cy - 18.f, RW, 36.f} : Rect{0, 0, 0, 0};
+            T(F_LIGHT, 12.2f, RX, cy + 4.f, L"Storm radius", INK2);
+            auto roundBtn = [&](int id, float cx, bool plus) {
+                Rect r{cx - 13.f, cy - 13.f, 26.f, 26.f};
+                const bool hv = sOn ? hotspot(id, r) : false;
+                const uint64_t gk = (uint64_t)id + 100ULL;
+                const glassfx::Pose gp = sOn ? glass.pose(gk, r.x, r.y, r.w, r.h, 13.f, 1.f, hv, false)
+                                             : glassfx::Pose{r.x, r.y, r.w, r.h, 13.f, 0, 0, 0, 0, 0, false};
+                const float gcx = gp.x + gp.w * 0.5f, gcy = gp.y + gp.h * 0.5f;
+                g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C({1, 1, 1, 0.065f + 0.09f * gp.hoverT}));
+                g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, gp.w - 1.f, gp.h - 1.f, gp.r, C(gfx::lerp({0.7f, 0.76f, 0.95f, 0.25f}, gfx::withA(GOLD, 0.80f), gp.rimBoost * 0.75f)), 1.f);
+                if (sOn) drawSetupGlass(gk, gp, false);
+                g.line(gcx - 4.5f, gcy, gcx + 4.5f, gcy, C(INK), 1.5f);
+                if (plus) g.line(gcx, gcy - 4.5f, gcx, gcy + 4.5f, C(INK), 1.5f);
+                if (sOn && focus == id) g.strokeCircle(gcx, gcy, 16.f, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+            };
+            roundBtn(I_SMINUS, RX + 114.f, false);
+            roundBtn(I_SPLUS, RX + 204.f, true);
+            T(F_SERIF, 22.f, RX + 159.f, cy + 7.5f, std::to_wstring(opt.prefs.stormRadiusKm), INK, Align::Center);
+            T(F_LIGHT, 11.5f, RX + 224.f, cy + 4.f, L"km", INK3);
+
+            static const int sPresets[4] = {500, 1000, 1500, 2500};
+            const float cw = 50.f, cgap = 6.f;
+            float cx = RX + RW - (4.f * cw + 3.f * cgap);
+            for (int i = 0; i < 4; ++i) {
+                const int id = I_SCHIP0 + i;
+                Rect r{cx, cy - 12.f, cw, 25.f};
+                const bool hv = sOn ? hotspot(id, r) : false;
+                const bool act = opt.prefs.stormRadiusKm == sPresets[i];
+                const uint64_t gk = (uint64_t)id + 100ULL;
+                const glassfx::Pose gp = sOn ? glass.pose(gk, r.x, r.y, r.w, r.h, 12.5f, 1.f, hv, false)
+                                             : glassfx::Pose{r.x, r.y, r.w, r.h, 12.5f, 0, 0, 0, 0, 0, false};
+                g.fillRoundRect(gp.x, gp.y, gp.w, gp.h, gp.r, C(act ? gfx::withA(GOLD, 0.20f) : gfx::lerp(PANEL, {1, 1, 1, 0.11f}, gp.hoverT)));
+                g.strokeRoundRect(gp.x + 0.5f, gp.y + 0.5f, gp.w - 1.f, gp.h - 1.f, gp.r, C(act ? gfx::withA(GOLD, 0.80f) : LINEC), 1.f);
+                if (sOn) drawSetupGlass(gk, gp, act);
+                T(F_MEDIUM, 11.8f, gp.x + gp.w * 0.5f, gp.y + gp.h * 0.5f + g.capHeight(F_MEDIUM, 11.8f) * 0.5f,
+                  std::to_wstring(sPresets[i]), act ? GOLD : gfx::lerp(INK2, INK, gp.hoverT * 0.75f), Align::Center);
+                if (sOn && focus == id) g.strokeRoundRect(gp.x - 3.f, gp.y - 3.f, gp.w + 6.f, gp.h + 6.f, 15.f, C(gfx::withA(LILAC, 0.9f)), 1.6f);
+                cx += cw + cgap;
+            }
+            alpha = keepA;
+        }
+
+        // Dynamic concise summary line above buttons
+        std::wstring note;
+        if (opt.prefs.quakeWatch && opt.prefs.stormWatch) {
+            note = L"Watching earthquakes within " + std::to_wstring(opt.prefs.quakeRadiusKm) + L" km and named storms within " + std::to_wstring(opt.prefs.stormRadiusKm) + L" km.";
+        } else if (opt.prefs.quakeWatch) {
+            note = L"Watching M4.5+ earthquakes within " + std::to_wstring(opt.prefs.quakeRadiusKm) + L" km (USGS, filtered locally).";
+        } else if (opt.prefs.stormWatch) {
+            note = L"Watching named cyclones, typhoons and hurricanes within " + std::to_wstring(opt.prefs.stormRadiusKm) + L" km.";
+        } else {
+            note = L"Optional alert services stay off until you switch them on here or in Meridian Settings.";
+        }
+        T(F_LIGHT, 11.5f, RX, 448.f, g.ellipsize(F_LIGHT, 11.5f, note, RW), INK3);
+
         buttonsRow(L"Back", I_BACK, ex.found ? L"Update" : L"Install");
+        songCorner(dt);
     }
 
     void layoutNotes() {
@@ -952,6 +1349,8 @@ struct App {
             L"Alarms and timers keep working while Meridian is minimised, and the taskbar button flashes when one goes off.",
             L"As a screen saver, any key, click or mouse move closes Meridian again.",
             L"The Halloween tab appears by itself from 1 October to 3 November, every year.",
+            L"The Christmas tab appears by itself from 1 November to 10 January, every year.",
+            L"The New Year Dot Matrix tab appears by itself from 1 December to 7 January, every year.",
             L"On the Galaxy theme, keep an eye on the evening sky — and your speakers. Press U if you do not feel like waiting.",
             L"Use the arrows beside the page dots — or press Tab — to glide between rotating panels and widget pages.",
         };
@@ -994,10 +1393,40 @@ struct App {
             }
             if (runOk) summary.push_back(L"Opens by itself when you sign in");
             if (svOk) summary.push_back(L"Turns on by itself after " + minutesText(opt.saverMinutes) + L" of no use");
-            if (svOk && slOk) summary.push_back(L"Then the PC sleeps after another " + minutesText(opt.sleepMinutes) + L" (" + std::to_wstring(opt.saverMinutes + opt.sleepMinutes) + L" in all)");
-            if (opt.gta && opt.halloween) summary.push_back(L"Extra tabs: GTA VI and Halloween");
-            else if (opt.gta) summary.push_back(L"An extra tab: GTA VI");
-            else if (opt.halloween) summary.push_back(L"An extra tab: Halloween");
+            if (svOk && slOk) summary.push_back((opt.sleepShutdown ? L"Then the PC shuts down after another " : L"Then the PC sleeps after another ") +
+                                                minutesText(opt.sleepMinutes) + L" (" + std::to_wstring(opt.saverMinutes + opt.sleepMinutes) + L" in all)");
+            {
+                std::vector<std::wstring> tabs;
+                if (opt.gta) tabs.push_back(L"GTA VI");
+                if (opt.halloween) tabs.push_back(L"Halloween");
+                if (opt.christmas) tabs.push_back(L"Christmas");
+                if (opt.newyear) tabs.push_back(L"New Year");
+                if (tabs.size() == 1) summary.push_back(L"An extra tab: " + tabs[0]);
+                else if (tabs.size() >= 2) {
+                    std::wstring joined;
+                    for (size_t ti = 0; ti < tabs.size(); ++ti) {
+                        if (ti > 0) joined += (ti + 1 == tabs.size()) ? L" and " : L", ";
+                        joined += tabs[ti];
+                    }
+                    summary.push_back(L"Extra tabs: " + joined);
+                }
+            }
+            if (opt.prefs.apply && ir.prefsApplied) {
+                if (opt.prefs.hasLocation && !opt.prefs.locName.empty()) {
+                    std::wstring locLabel = inst::widen(opt.prefs.locName);
+                    if (!opt.prefs.locCountry.empty()) locLabel += L", " + inst::widen(opt.prefs.locCountry);
+                    summary.push_back((weatherPreloaded ? L"Weather preloaded for " : L"Location set to ") + locLabel);
+                } else if (opt.prefs.setUseGps && opt.prefs.useGps) {
+                    summary.push_back(L"Windows GPS enabled for location");
+                }
+                if (opt.prefs.setQuakes && opt.prefs.quakeWatch) {
+                    summary.push_back(L"Earthquake alerts on (within " + std::to_wstring(opt.prefs.quakeRadiusKm) + L" km" +
+                                      (opt.prefs.quakeSound ? L", siren on)" : L")"));
+                }
+                if (opt.prefs.setStorms && opt.prefs.stormWatch) {
+                    summary.push_back(L"Named storm tracking on (within " + std::to_wstring(opt.prefs.stormRadiusKm) + L" km)");
+                }
+            }
             summary.push_back(L"Added to Settings, Apps, so Windows can remove it");
             fullNotes = warns;
         } else if (cleaningOldFolder) {
@@ -1031,7 +1460,7 @@ struct App {
         const float rowH = std::min(hasNotes ? 18.f : 25.f, maxListH / std::max(1.f, (float)summary.size()));
         const float fs = hasNotes ? (rowH < 15.f ? 10.6f : 12.f) : (rowH < 21.f ? 12.8f : 13.5f);
         for (auto& s : summary) {
-            if (y > 204.f + maxListH) break;
+            if (y > 204.f + maxListH + 2.f) break;
             checkMark(RX + 7, y - 4.5f, GOLD);
             T(F_LIGHT, fs, RX + 26, y, g.ellipsize(F_LIGHT, fs, s, RW - 28.f), INK2);
             y += rowH;
@@ -1176,6 +1605,7 @@ struct App {
             case Page::Welcome: pageWelcome(dtLast); break;
             case Page::Customise: pageCustomise(dtLast); break;
             case Page::Away: pageAway(dtLast); break;
+            case Page::Prefs: pagePrefs(dtLast); break;
             case Page::Notes: pageNotes(dtLast); break;
             case Page::Working: pageWorking(t); break;
             case Page::Done: pageDone(dtLast); break;
@@ -1194,20 +1624,26 @@ struct App {
         inst::UninstallResult ur;
         auto cb = [a](double f, const std::wstring& t) { EnterCriticalSection(&a->cs); a->progTarget = f; a->progLog.push_back({f, t}); LeaveCriticalSection(&a->cs); };
         SetupOperation operation;
+        bool wxPre = false;
         if (!operation.acquired()) err = operation.message();
         else if (a->mode == Mode::Install) {
             ir = inst::installEx(a->pl, a->opt, cb);
             err = ir.error; warns = ir.warnings; running = ir.stillRunning;
+            if (ir.installed && ir.prefsApplied && a->opt.prefs.apply && a->opt.prefs.hasLocation && a->opt.prefs.locationUpdated) {
+                cb(0.96, a->opt.prefs.locName.empty() ? L"Preloading local weather" : (L"Preloading weather for " + inst::widen(a->opt.prefs.locName)));
+                wxPre = prefetchInitialWeatherCache(a->opt.prefs.locLat, a->opt.prefs.locLon);
+            }
         } else {
             ur = inst::uninstallEx(a->pl, a->targetDir, a->deleteSettings, cb);
             err = ur.error; running = ur.stillRunning;
         }
-        EnterCriticalSection(&a->cs); a->lastInstallRes = ir; a->lastUninstRes = ur; a->errMsg = err; a->warnMsgs = warns; a->errRunning = running; a->workDone = true; LeaveCriticalSection(&a->cs);
+        EnterCriticalSection(&a->cs); a->lastInstallRes = ir; a->lastUninstRes = ur; a->weatherPreloaded = wxPre; a->errMsg = err; a->warnMsgs = warns; a->errRunning = running; a->workDone = true; LeaveCriticalSection(&a->cs);
         return 0;
     }
     void startWork() {
+        if (locBusy) cancelSetupLocate();
         if (worker) { WaitForSingleObject(worker, INFINITE); CloseHandle(worker); worker = nullptr; }
-        EnterCriticalSection(&cs); progTarget = 0; progShown = 0; workStart = nowSec(); workDoneAt = 0; progLog.clear(); progLog.push_back({0.0, L"Getting ready"}); workDone = false; errMsg.clear(); warnMsgs.clear(); lastInstallRes = inst::InstallResult{}; lastUninstRes = inst::UninstallResult{}; LeaveCriticalSection(&cs);
+        EnterCriticalSection(&cs); progTarget = 0; progShown = 0; workStart = nowSec(); workDoneAt = 0; progLog.clear(); progLog.push_back({0.0, L"Getting ready"}); workDone = false; weatherPreloaded = false; errMsg.clear(); warnMsgs.clear(); lastInstallRes = inst::InstallResult{}; lastUninstRes = inst::UninstallResult{}; LeaveCriticalSection(&cs);
         song::start();
         go(Page::Working);
         worker = CreateThread(nullptr, 0, workerProc, this, 0, nullptr);
@@ -1219,8 +1655,9 @@ struct App {
         }
     }
     void tick() {
+        pollSetupLocate();
         double t = nowSec(); float dt = (float)std::min(0.1, t - lastT); lastT = t; dtLast = std::max(0.001f, dt);
-        bool anim = page == Page::Working || pageT < 1.f || toastT > 0.f || t < activeUntil || glass.busy() || midScrollActive || notesScrollDrag || doneScrollDrag || errScrollDrag;
+        bool anim = page == Page::Working || locBusy || pageT < 1.f || toastT > 0.f || t < activeUntil || glass.busy() || midScrollActive || notesScrollDrag || doneScrollDrag || errScrollDrag;
         for (int i = 0; i < I_COUNT; ++i) {
             float prev = hov[i]; animTo(hov[i], hover == i ? 1.f : 0.f, dt, 16.f);
             if (hov[i] != prev) anim = true;
@@ -1308,10 +1745,19 @@ struct App {
         activeUntil = nowSec() + 0.8;
         switch (id) {
             case I_PRIMARY:
-                if (page == Page::Welcome && mode == Mode::Install && !ex.found) go(Page::Away);           // a first install asks about the away options on the way
-                else if (page == Page::Notes && mode == Mode::Install && !ex.found) go(Page::Away);
-                else if (page == Page::Customise) go(Page::Away);
-                else if (page == Page::Welcome || page == Page::Away || page == Page::Notes || page == Page::Error) startWork();
+                if (page == Page::Welcome && mode == Mode::Install && !ex.found) { awayFromCustomise = false; go(Page::Away); }           // a first install asks about away & place/alerts options on the way
+                else if (page == Page::Notes && mode == Mode::Install && !ex.found) { awayFromCustomise = false; go(Page::Away); }
+                else if (page == Page::Customise) { awayFromCustomise = true; go(Page::Away); }
+                else if (page == Page::Away) go(Page::Prefs);
+                else if (page == Page::Prefs) {
+                    opt.prefs.apply = true;
+                    opt.prefs.setUseGps = true;
+                    opt.prefs.setQuakes = true;
+                    opt.prefs.setStorms = true;
+                    opt.prefs.deferLocation = !opt.prefs.hasLocation;
+                    startWork();
+                }
+                else if (page == Page::Welcome || page == Page::Notes || page == Page::Error) startWork();
                 else if (page == Page::Done) finish();
                 break;
             case I_SECOND:
@@ -1345,7 +1791,12 @@ struct App {
             case I_LINK_CUSTOM: if (page == Page::Welcome && mode == Mode::Install) go(Page::Customise); break;
             case I_SONG: songOpen = !songOpen; break;
             case I_MUTE: song::setMuted(!song::muted()); break;
-            case I_BACK: if (page == Page::Customise) go(Page::Welcome); else if (page == Page::Away) go(prevPage == Page::Customise ? Page::Customise : Page::Welcome); else if (page == Page::Notes) go(prevPage == Page::Customise ? Page::Customise : Page::Welcome); break;
+            case I_BACK:
+                if (page == Page::Customise) go(Page::Welcome);
+                else if (page == Page::Away) go(awayFromCustomise ? Page::Customise : Page::Welcome);
+                else if (page == Page::Prefs) go(Page::Away);
+                else if (page == Page::Notes) go(prevPage == Page::Customise ? Page::Customise : Page::Welcome);
+                break;
             case I_LINK_NOTES: go(Page::Notes); break;
             case I_CHANGE: pickFolder(); break;
             case I_T_START: opt.startMenu = !opt.startMenu; break;
@@ -1354,15 +1805,44 @@ struct App {
             case I_T_SAVER: opt.saver = !opt.saver; break;
             case I_T_GTA: opt.gta = !opt.gta; break;
             case I_T_HAL: opt.halloween = !opt.halloween; break;
+            case I_T_NY: opt.newyear = !opt.newyear; break;
+            case I_T_XMAS: opt.christmas = !opt.christmas; break;
             case I_T_DELSET: deleteSettings = !deleteSettings; break;
             case I_T_LAUNCH: launchAfter = !launchAfter; break;
             case I_T_SLEEP: if (opt.saver) opt.sleep = !opt.sleep; break;
+            case I_ACT_SLEEP: if (opt.saver && opt.sleep) opt.sleepShutdown = false; break;
+            case I_ACT_SHUTDOWN: if (opt.saver && opt.sleep) opt.sleepShutdown = true; break;
             case I_MINUS: setMinutes(awayDown(opt.saverMinutes)); break;
             case I_PLUS: setMinutes(awayUp(opt.saverMinutes)); break;
             case I_MINUS2: setSleep(sleepDown(opt.sleepMinutes)); break;
             case I_PLUS2: setSleep(sleepUp(opt.sleepMinutes)); break;
             case I_CHIP0: setMinutes(5); break; case I_CHIP1: setMinutes(10); break; case I_CHIP2: setMinutes(15); break; case I_CHIP3: setMinutes(30); break;
             case I_CHIP4: setSleep(30); break; case I_CHIP5: setSleep(60); break; case I_CHIP6: setSleep(90); break; case I_CHIP7: setSleep(120); break;
+            case I_T_GPS:
+                if (!locBusy) { opt.prefs.useGps = !opt.prefs.useGps; opt.prefs.setUseGps = true; opt.prefs.apply = true; locErr.clear(); }
+                break;
+            case I_FIND_LOC:
+                startSetupLocate();
+                break;
+            case I_T_QUAKE:
+                opt.prefs.quakeWatch = !opt.prefs.quakeWatch; opt.prefs.setQuakes = true; opt.prefs.apply = true;
+                break;
+            case I_T_QSOUND:
+                if (opt.prefs.quakeWatch) { opt.prefs.quakeSound = !opt.prefs.quakeSound; opt.prefs.setQuakes = true; opt.prefs.apply = true; }
+                break;
+            case I_QCHIP0: if (opt.prefs.quakeWatch) { opt.prefs.quakeRadiusKm = 250;  opt.prefs.setQuakes = true; opt.prefs.apply = true; } break;
+            case I_QCHIP1: if (opt.prefs.quakeWatch) { opt.prefs.quakeRadiusKm = 500;  opt.prefs.setQuakes = true; opt.prefs.apply = true; } break;
+            case I_QCHIP2: if (opt.prefs.quakeWatch) { opt.prefs.quakeRadiusKm = 1000; opt.prefs.setQuakes = true; opt.prefs.apply = true; } break;
+            case I_QCHIP3: if (opt.prefs.quakeWatch) { opt.prefs.quakeRadiusKm = 2000; opt.prefs.setQuakes = true; opt.prefs.apply = true; } break;
+            case I_T_STORM:
+                opt.prefs.stormWatch = !opt.prefs.stormWatch; opt.prefs.setStorms = true; opt.prefs.apply = true;
+                break;
+            case I_SMINUS: if (opt.prefs.stormWatch) { opt.prefs.stormRadiusKm = stormStepNext(opt.prefs.stormRadiusKm, -1); opt.prefs.setStorms = true; opt.prefs.apply = true; } break;
+            case I_SPLUS:  if (opt.prefs.stormWatch) { opt.prefs.stormRadiusKm = stormStepNext(opt.prefs.stormRadiusKm, +1); opt.prefs.setStorms = true; opt.prefs.apply = true; } break;
+            case I_SCHIP0: if (opt.prefs.stormWatch) { opt.prefs.stormRadiusKm = 500;  opt.prefs.setStorms = true; opt.prefs.apply = true; } break;
+            case I_SCHIP1: if (opt.prefs.stormWatch) { opt.prefs.stormRadiusKm = 1000; opt.prefs.setStorms = true; opt.prefs.apply = true; } break;
+            case I_SCHIP2: if (opt.prefs.stormWatch) { opt.prefs.stormRadiusKm = 1500; opt.prefs.setStorms = true; opt.prefs.apply = true; } break;
+            case I_SCHIP3: if (opt.prefs.stormWatch) { opt.prefs.stormRadiusKm = 2500; opt.prefs.setStorms = true; opt.prefs.apply = true; } break;
         }
     }
     void mouseMove(int px, int py) {
@@ -1397,7 +1877,8 @@ struct App {
         }
         else if (vk == VK_ESCAPE) {
             if (midScrollActive || notesScrollDrag || doneScrollDrag || errScrollDrag) { stopNotesScrollModes(); ReleaseCapture(); return; }
-            if (page == Page::Customise || page == Page::Away || page == Page::Notes) click(I_BACK);
+            if (page == Page::Prefs && locBusy) { cancelSetupLocate(); return; }
+            if (page == Page::Customise || page == Page::Away || page == Page::Prefs || page == Page::Notes) click(I_BACK);
             else if (page == Page::Welcome && (uninstallFromSetup || cleanupFromDone)) cancelUninstall();
             else DestroyWindow(hwnd);
         } else if (page == Page::Notes) {
@@ -1422,6 +1903,10 @@ struct App {
             bool up = vk == VK_UP || vk == VK_RIGHT;
             if (inSleepGroup(focus) && opt.sleep) setSleep(up ? sleepUp(opt.sleepMinutes) : sleepDown(opt.sleepMinutes));
             else setMinutes(up ? awayUp(opt.saverMinutes) : awayDown(opt.saverMinutes));
+        } else if (page == Page::Prefs && opt.prefs.stormWatch && (vk == VK_UP || vk == VK_RIGHT || vk == VK_DOWN || vk == VK_LEFT)) {
+            const bool up = vk == VK_UP || vk == VK_RIGHT;
+            opt.prefs.stormRadiusKm = stormStepNext(opt.prefs.stormRadiusKm, up ? +1 : -1);
+            opt.prefs.setStorms = true; opt.prefs.apply = true;
         }
     }
     void wheel(int delta) {
@@ -1431,6 +1916,9 @@ struct App {
             doneScrollTarget = std::max(0.f, std::min(doneScrollMax, doneScrollTarget - delta / 120.f * 42.f));
         } else if (page == Page::Error && errScrollMax > 0.5f && errView.has(mx, my)) {
             errScrollTarget = std::max(0.f, std::min(errScrollMax, errScrollTarget - delta / 120.f * 42.f));
+        } else if (page == Page::Prefs && opt.prefs.stormWatch && stormStepArea.h > 0 && stormStepArea.has(mx, my)) {
+            opt.prefs.stormRadiusKm = stormStepNext(opt.prefs.stormRadiusKm, delta > 0 ? +1 : -1);
+            opt.prefs.setStorms = true; opt.prefs.apply = true;
         }
         else if (page == Page::Away && opt.saver) {
             bool up = delta > 0;
@@ -1615,7 +2103,14 @@ struct Args {
     bool silent = false, uninstall = false, fromTemp = false, deleteSettings = false;
     bool hasDir = false; std::wstring dir, targetDir, syncName;
     DWORD parentPid = 0;
-    int saverMin = 0, sleepMin = 0; bool noSleep = false, run = false, noDesk = false, noStart = false, noGta = false, noHal = false;
+    int saverMin = 0, sleepMin = 0;
+    bool noSleep = false, run = false, noDesk = false, noStart = false, noGta = false, noHal = false, noNy = false, noXmas = false;
+    bool sleepActionSet = false, shutdown = false;
+    bool setUseGps = false, useGps = false;
+    bool quakeWatchSet = false, quakeWatch = false, quakeSoundSet = false, quakeSound = true;
+    int quakeRadiusKm = 0;
+    bool stormWatchSet = false, stormWatch = false;
+    int stormRadiusKm = 0;
 };
 static bool startsWithI(const std::wstring& s, const wchar_t* p) { size_t n = wcslen(p); return s.size() >= n && _wcsnicmp(s.c_str(), p, n) == 0; }
 static Args parseArgsFromLine(const std::wstring& raw) {
@@ -1711,11 +2206,34 @@ static Args parseArgsFromLine(const std::wstring& raw) {
         else if (startsWithI(s, L"/ScreenSaver=")) { int m = _wtoi(s.c_str() + 13); if (m >= 1) a.saverMin = m; }
         else if (startsWithI(s, L"/SleepAfter=")) { int m = _wtoi(s.c_str() + 12); if (m >= 1) a.sleepMin = m; }
         else if (!_wcsicmp(s.c_str(), L"/NoSleep")) a.noSleep = true;
+        else if (!_wcsicmp(s.c_str(), L"/Shutdown")) { a.sleepActionSet = true; a.shutdown = true; }
+        else if (startsWithI(s, L"/PowerAction=")) {
+            const wchar_t* v = s.c_str() + 13;
+            if (!_wcsicmp(v, L"shutdown") || !_wcsicmp(v, L"poweroff")) { a.sleepActionSet = true; a.shutdown = true; }
+            else if (!_wcsicmp(v, L"sleep")) { a.sleepActionSet = true; a.shutdown = false; }
+        }
         else if (!_wcsicmp(s.c_str(), L"/StartWithWindows")) a.run = true;
         else if (!_wcsicmp(s.c_str(), L"/NoDesktop")) a.noDesk = true;
         else if (!_wcsicmp(s.c_str(), L"/NoStartMenu")) a.noStart = true;
         else if (!_wcsicmp(s.c_str(), L"/NoGTA")) a.noGta = true;
         else if (!_wcsicmp(s.c_str(), L"/NoHalloween")) a.noHal = true;
+        else if (!_wcsicmp(s.c_str(), L"/NoNewYear")) a.noNy = true;
+        else if (!_wcsicmp(s.c_str(), L"/NoChristmas")) a.noXmas = true;
+        else if (!_wcsicmp(s.c_str(), L"/UseGPS")) { a.setUseGps = true; a.useGps = true; }
+        else if (!_wcsicmp(s.c_str(), L"/NoGPS")) { a.setUseGps = true; a.useGps = false; }
+        else if (!_wcsicmp(s.c_str(), L"/Earthquakes")) { a.quakeWatchSet = true; a.quakeWatch = true; }
+        else if (startsWithI(s, L"/Earthquakes=")) {
+            a.quakeWatchSet = true; a.quakeWatch = true;
+            int km = _wtoi(s.c_str() + 13); if (km >= 100) a.quakeRadiusKm = km;
+        }
+        else if (!_wcsicmp(s.c_str(), L"/NoEarthquakes")) { a.quakeWatchSet = true; a.quakeWatch = false; }
+        else if (!_wcsicmp(s.c_str(), L"/NoQuakeSound")) { a.quakeSoundSet = true; a.quakeSound = false; }
+        else if (!_wcsicmp(s.c_str(), L"/Storms")) { a.stormWatchSet = true; a.stormWatch = true; }
+        else if (startsWithI(s, L"/Storms=")) {
+            a.stormWatchSet = true; a.stormWatch = true;
+            int km = _wtoi(s.c_str() + 8); if (km >= 100) a.stormRadiusKm = km;
+        }
+        else if (!_wcsicmp(s.c_str(), L"/NoStorms")) { a.stormWatchSet = true; a.stormWatch = false; }
     }
     return a;
 }
@@ -1794,13 +2312,31 @@ static bool startTempUninstaller(const std::wstring& self, const std::wstring& d
 static void applyArgs(const Args& a, inst::Options& o) {
     if (a.hasDir) o.dir = a.dir;
     if (a.saverMin) { o.saver = true; o.saverMinutes = std::max(inst::kAwayMin, std::min(inst::kAwayMax, a.saverMin)); }
-    if (a.sleepMin) { o.saver = true; o.sleep = true; o.sleepMinutes = std::max(inst::kSleepMin, std::min(inst::kSleepMax, a.sleepMin)); }       // sleep only happens after Meridian has turned on, so it needs the screen saver
+    if (a.sleepMin) { o.saver = true; o.sleep = true; o.sleepMinutes = std::max(inst::kSleepMin, std::min(inst::kSleepMax, a.sleepMin)); }       // sleep or shut down only happens after Meridian has turned on, so it needs the screen saver
+    if (a.sleepActionSet) {
+        o.sleepShutdown = a.shutdown;
+        if (a.shutdown && !a.noSleep && !o.sleep) { o.saver = true; o.sleep = true; }
+    }
     if (a.noSleep) o.sleep = false;
     if (a.run) o.runAtLogon = true;
     if (a.noDesk) o.desktop = false;
     if (a.noStart) o.startMenu = false;
     if (a.noGta) o.gta = false;
     if (a.noHal) o.halloween = false;
+    if (a.noNy) o.newyear = false;
+    if (a.noXmas) o.christmas = false;
+    if (a.setUseGps) { o.prefs.apply = true; o.prefs.setUseGps = true; o.prefs.useGps = a.useGps; }
+    if (a.quakeWatchSet || a.quakeSoundSet || a.quakeRadiusKm >= 100) {
+        o.prefs.apply = true; o.prefs.setQuakes = true;
+        if (a.quakeWatchSet) o.prefs.quakeWatch = a.quakeWatch;
+        if (a.quakeSoundSet) o.prefs.quakeSound = a.quakeSound;
+        if (a.quakeRadiusKm >= 100) o.prefs.quakeRadiusKm = std::max(100, std::min(5000, a.quakeRadiusKm));
+    }
+    if (a.stormWatchSet || a.stormRadiusKm >= 100) {
+        o.prefs.apply = true; o.prefs.setStorms = true;
+        if (a.stormWatchSet) o.prefs.stormWatch = a.stormWatch;
+        if (a.stormRadiusKm >= 100) o.prefs.stormRadiusKm = std::max(100, std::min(6000, a.stormRadiusKm));
+    }
 }
 // the uninstaller runs from a copy in %TEMP%, so that the original uninstall.exe can be deleted with the rest of the folder
 static void deleteSelfLater(const std::wstring& exe) {
@@ -1907,8 +2443,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     }
     app.opt.dir = app.ex.found ? app.ex.dir : inst::defaultDir();
     if (app.ex.found) { app.opt.startMenu = app.ex.startMenu; app.opt.desktop = app.ex.desktop; app.opt.runAtLogon = app.ex.runAtLogon; app.opt.saver = app.ex.saver;
-                        app.opt.saverMinutes = app.ex.saverMinutes; app.opt.gta = app.ex.gta; app.opt.halloween = app.ex.halloween;
-                        app.opt.sleep = app.ex.sleep; app.opt.sleepMinutes = app.ex.sleepMinutes; }
+                        app.opt.saverMinutes = app.ex.saverMinutes; app.opt.gta = app.ex.gta; app.opt.halloween = app.ex.halloween; app.opt.newyear = app.ex.newyear; app.opt.christmas = app.ex.christmas;
+                        app.opt.sleep = app.ex.sleep; app.opt.sleepMinutes = app.ex.sleepMinutes; app.opt.sleepShutdown = app.ex.sleepShutdown; }
+    inst::loadSetupPrefs(app.opt.prefs);
     applyArgs(args, app.opt);
 
     // ---- silent: no window at all, the exit code says how it went
@@ -1968,7 +2505,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
             app.stepAnim2 = 1.f;
             auto snap = [&](const wchar_t* name) {
                 app.pageT = 1.f;
-                for (int k = 0; k < 2; ++k) app.draw();
+                app.dtLast = 0.08f;
+                for (int k = 0; k < 18; ++k) app.draw();
+                app.dtLast = 0.016f;
                 app.g.savePng((shotDir + L"\\" + name + L".png").c_str());
             };
             // 1. Fresh Welcome
@@ -1992,13 +2531,32 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
             app.mode = Mode::Install; app.ex.found = false; app.uninstallFromSetup = false;
             app.opt.dir = L"C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian";
             app.opt.startMenu = true; app.opt.desktop = true; app.opt.runAtLogon = false;
-            app.opt.gta = true; app.opt.halloween = true;
+            app.opt.gta = true; app.opt.halloween = true; app.opt.christmas = true; app.opt.newyear = true;
             app.page = Page::Customise;
             snap(L"setup_customise");
-            // 5. Away (with sleep enabled)
-            app.opt.saver = true; app.opt.saverMinutes = 10; app.opt.sleep = true; app.opt.sleepMinutes = 60;
+            // 5. Away (with Sleep default enabled)
+            app.opt.saver = true; app.opt.saverMinutes = 10; app.opt.sleep = true; app.opt.sleepMinutes = 60; app.opt.sleepShutdown = false;
             app.page = Page::Away;
             snap(L"setup_away");
+            // 5b. Away (with Shut down selected)
+            app.opt.sleepShutdown = true;
+            snap(L"setup_away_shutdown");
+            app.opt.sleepShutdown = false;
+            // 5c. Place & alerts (clean opt-in defaults)
+            app.opt.prefs = inst::SetupPrefs{};
+            app.locBusy = false; app.locErr.clear();
+            app.page = Page::Prefs;
+            snap(L"setup_prefs_default");
+            // 5d. Place & alerts (opted-in GPS place + Earthquakes + Storms)
+            app.opt.prefs.apply = true;
+            app.opt.prefs.setUseGps = true; app.opt.prefs.useGps = true;
+            app.opt.prefs.hasLocation = true;
+            app.opt.prefs.locName = "London"; app.opt.prefs.locCountry = "GB";
+            app.opt.prefs.locSource = "Windows location";
+            app.opt.prefs.locLat = 51.5074; app.opt.prefs.locLon = -0.1278;
+            app.opt.prefs.setQuakes = true; app.opt.prefs.quakeWatch = true; app.opt.prefs.quakeSound = true; app.opt.prefs.quakeRadiusKm = 1000;
+            app.opt.prefs.setStorms = true; app.opt.prefs.stormWatch = true; app.opt.prefs.stormRadiusKm = 1500;
+            snap(L"setup_prefs");
             // 6. Notes (scrolled + middle-mouse reticle)
             app.page = Page::Notes; app.draw();
             app.scrollTarget = app.scrollShown = std::min(app.scrollMax, 140.f);
@@ -2009,12 +2567,26 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
             // 7. Working (progress)
             app.page = Page::Working; app.progShown = 0.62;
             EnterCriticalSection(&app.cs);
-            app.progLog = {{0.0, L"Getting ready"}, {0.25, L"Installing Meridian 3.0.5.3"}, {0.62, L"Setting up Start menu and screen saver"}};
+            app.progLog = {{0.0, L"Getting ready"}, {0.25, L"Installing Meridian 3.0.5.4"}, {0.62, L"Setting up Start menu and screen saver"}};
             LeaveCriticalSection(&app.cs);
             snap(L"setup_working");
-            // 8. Done
+            // 8. Done (with preloaded weather + alerts + Shut down summary)
+            EnterCriticalSection(&app.cs);
+            app.lastInstallRes = inst::InstallResult{};
+            app.lastInstallRes.installed = true;
+            app.lastInstallRes.startMenuApplied = true;
+            app.lastInstallRes.desktopApplied = true;
+            app.lastInstallRes.saverApplied = true;
+            app.lastInstallRes.sleepApplied = true;
+            app.lastInstallRes.prefsApplied = true;
+            app.weatherPreloaded = true;
+            LeaveCriticalSection(&app.cs);
+            app.opt.sleepShutdown = true;
             app.page = Page::Done; app.progShown = 1.0; app.buildSummary();
             snap(L"setup_done");
+            app.opt.sleepShutdown = false;
+            app.opt.prefs = inst::SetupPrefs{};
+            EnterCriticalSection(&app.cs); app.lastInstallRes = inst::InstallResult{}; app.weatherPreloaded = false; LeaveCriticalSection(&app.cs);
             // 8b. Done with multiple warnings + partial-move cleanup button + scrollable notes box (F02, F13)
             EnterCriticalSection(&app.cs);
             app.lastInstallRes = inst::InstallResult{};
@@ -2100,7 +2672,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
                     SendMessageW(th, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
                     if (app.errScrollTarget >= beforeW - 1.f) failStep = 24;
                 }
-                app.mode = Mode::Install; app.ex.found = true; app.ex.version = L"3.0.5.3"; app.ex.dir = L"C:\\MeridianNonExistentTestDir";
+                app.mode = Mode::Install; app.ex.found = true; app.ex.version = L"3.0.5.4"; app.ex.dir = L"C:\\MeridianNonExistentTestDir";
                 app.opt.dir = app.ex.dir; app.uninstallFromSetup = false; app.cleanupFromDone = false;
                 app.go(Page::Welcome);
                 // Click Customise link on Update screen
@@ -2110,8 +2682,26 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
                     const bool prevDesk = app.opt.desktop;
                     if (!clickId(I_T_DESK) || app.opt.desktop == prevDesk) failStep = 12;
                 }
-                // Click Next -> Away -> Back -> Customise -> Back -> Welcome
+                // Click Next -> Away -> test Sleep/Shut down pills -> Next -> Prefs -> test GPS/Quakes/Storms -> Back -> Away -> Back -> Customise -> Back -> Welcome
                 if (!failStep && (!clickId(I_PRIMARY) || app.page != Page::Away)) failStep = 13;
+                if (!failStep) {
+                    app.opt.saver = true; app.opt.sleep = true; app.opt.sleepShutdown = false;
+                    app.stepAnim = 1.f; app.stepAnim2 = 1.f;
+                    if (!clickId(I_ACT_SHUTDOWN) || !app.opt.sleepShutdown) failStep = 25;
+                }
+                if (!failStep && (!clickId(I_ACT_SLEEP) || app.opt.sleepShutdown)) failStep = 26;
+                if (!failStep && (!clickId(I_PRIMARY) || app.page != Page::Prefs)) failStep = 27;
+                if (!failStep) {
+                    app.opt.prefs = inst::SetupPrefs{};
+                    if (!clickId(I_T_GPS) || !app.opt.prefs.useGps) failStep = 28;
+                }
+                if (!failStep && (!clickId(I_T_QUAKE) || !app.opt.prefs.quakeWatch)) failStep = 29;
+                if (!failStep && (!clickId(I_QCHIP2) || app.opt.prefs.quakeRadiusKm != 1000)) failStep = 30;
+                if (!failStep && (!clickId(I_T_QSOUND) || app.opt.prefs.quakeSound)) failStep = 31;
+                if (!failStep && (!clickId(I_T_STORM) || !app.opt.prefs.stormWatch)) failStep = 32;
+                if (!failStep && (!clickId(I_SPLUS) || app.opt.prefs.stormRadiusKm != 2500)) failStep = 33;
+                if (!failStep && (!clickId(I_SCHIP1) || app.opt.prefs.stormRadiusKm != 1000)) failStep = 34;
+                if (!failStep && (!clickId(I_BACK) || app.page != Page::Away)) failStep = 35;
                 if (!failStep && (!clickId(I_BACK) || app.page != Page::Customise)) failStep = 14;
                 if (!failStep && (!clickId(I_BACK) || app.page != Page::Welcome)) failStep = 15;
                 // Click What's new link on Update screen -> Notes -> Back -> Welcome
@@ -2157,6 +2747,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     const wchar_t* title = args.uninstall ? L"Uninstall Meridian" : L"Meridian Setup  ·  Sonnet Edition";
     song::start();                                         // the song starts with the setup window (it decodes on its own thread while the window opens)
     auto earlyCleanup = [&]() {
+        app.shutdownLocate();
         song::shutdown();
         moonsprite::shutdown();
         app.g.freeBitmap(app.moonBmp);
@@ -2181,6 +2772,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    app.shutdownLocate();
     song::shutdown();
     moonsprite::shutdown();
     if (app.worker) { WaitForSingleObject(app.worker, INFINITE); CloseHandle(app.worker); app.worker = nullptr; }

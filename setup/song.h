@@ -1,3 +1,4 @@
+// @hidden
 // The song the setup plays while it installs, updates and uninstalls (see song_engine.h for how it is kept and why it cannot just be cut out).
 // The player works on its own thread; nothing here ever blocks the window, and if the PC has no sound device it is simply silent.
 #pragma once

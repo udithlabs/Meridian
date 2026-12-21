@@ -33,6 +33,8 @@ void drawHourly(Ctx& c, float x, float y, float w, float h);
 void drawWeatherBlock(Ctx& c, float x, float y, float w, float h);
 void drawTodayList(Ctx& c, float x, float y, float w, float h);
 void drawSunMoonLines(Ctx& c, float x, float y, float w);
+// Floating Liquid Glass mini-widget on Sky & Quiet (renders only active Timer / Stopwatch / Alarm items; returns height or 0)
+float drawLiveTimerWidget(Ctx& c, float x, float y, float maxW, bool centered);
 
 // weather behind the clock on the Quiet face (scene_quiet.cpp)
 void drawQuietFx(Ctx& c);
@@ -55,6 +57,10 @@ std::string quietFxDescribe(const App& a);
 // theme packs (scene_theme.cpp): the scene behind the faces, and the extra tabs a pack brings. mul fades the scene (0..1)
 void drawThemeBackdrop(Ctx& c, themes::Pack& p, bool full, float mul);
 void drawThemeFace(Ctx& c, themes::Pack& p, themes::Face& face);
+// hardware-accurate discrete LED dot-matrix New Year countdown renderer (scene_dotmatrix.cpp)
+void drawDotMatrixNewYear(Ctx& c, const themes::Pack& pk, float opacity);
+void dotmatrixRelease(gfx::Gfx& g);
+void asciiRelease(gfx::Gfx& g);
 
 // widgets (scene_widgets.cpp)
 void drawWidgetTile(Ctx& c, int id, float x, float y, float w, float h);
@@ -87,5 +93,33 @@ gfx::Color eventKindColor(int kind);
 std::string eventWhenShort(const App& a, const skyev::Event& e);
 void addEventRowHit(App& a, float x, float y, float w, float h, int idx);
 bool eventNamesPlanet(const App& a, int planetId);                       // a conjunction label already names this planet         // expands {t:..}, {d:..}, {dt:..}
+
+// Shared 11-country LED landmark showcase & 72x32 mini-map mask (scene_dotmatrix.cpp)
+bool worldLandMini72x32(int col72, int row32);
+int landmarkCountryCount();
+const char* landmarkCountryCode3(int idx);
+const char* landmarkCountryIso2(int idx);
+const char* landmarkCountryName(int idx);
+const char* landmarkCountryChipName(int idx);
+const char* landmarkCityName(int idx);
+int landmarkCountryLiveTzSec(int idx, double unixSec);
+void drawAsciiWorldLandmark(gfx::Gfx& g, float x, float y, float w, float h, int countryIdx, double now, float emb, float op = 1.f);
+void asciiWorldLandmarkRelease(gfx::Gfx& g);
+
+// ASCII tab metadata helpers for Settings > ASCII (scene_ascii.cpp)
+int asciiWorldCityCount();
+const char* asciiWorldCityName(int idx);
+int asciiWxPreviewCount();
+const char* asciiWxPreviewShortName(int idx);
+
+// Incense Focus tab renderer & interaction helpers (scene_focus_incense.h via scene_faces.cpp)
+void renderFocusIncense(App& a, gfx::Gfx& g, int w, int h);
+bool incenseParseCustomDuration(const std::wstring& s, int& outSeconds);
+bool incenseCommitCustom(App& a);
+void incenseLight(App& a);
+void incensePushDrag(const App& a, float x0, float y0, float x1, float y1, int w, int h);
+bool incenseHasActiveSmoke();
+bool incenseNeedsAnim(const App& a);
+void incensePlayChime(bool softIgnite);
 
 } // namespace app

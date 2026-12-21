@@ -1,19 +1,21 @@
-MERIDIAN 3.0.5.3 "Beacon"  -  Sonnet Edition  -  an always-on clock for Windows
-===============================================================================
+MERIDIAN 3.0.5.4 "Atlas"  -  Sonnet Edition  -  an always-on clock for Windows
+==============================================================================
 
-Source code. Build with build.bat (Windows, MinGW-w64) or build.sh (Linux cross-compile). The result is one
-Meridian.exe; put the "themes" folder next to it to use theme packs.
-The setup wizard (Meridian-Setup-3.0.5.3.exe) is built from setup\ (a small C++ program, no installer framework): see setup\BUILD.txt.
+Run Meridian.exe to start (keep the "themes" folder next to it to use theme packs), or install via
+Meridian-Setup-3.0.5.4.exe.
+Building from source: run build.bat (Windows, MinGW-w64) or build.sh (Linux cross-compile) to produce
+Meridian.exe; the setup wizard is built from setup\ (a small C++ program, no installer framework): see setup\BUILD.txt.
 
-Faces (Left/Right arrows, or 1-6; theme packs add more after Focus)
+Faces (Left/Right arrows, or 1-7; theme packs add more after ASCII)
   Sky      big clock, a rotating left panel (what is special today, sky events, holidays,
            world clocks), a live sky map with the Sun, Moon, planets and constellations in their real
            positions, day/night band, hourly weather and air quality badge
   Quiet    just the time and date, with artistic weather drifting behind them (clouds, fog, wind, gale, drizzle, rain, sleet, hail, snow, blizzard, thunder, tornado)
   Timer    countdown, stopwatch with laps, alarm
   Almanac  Moon close-up and phase dates, full sun table with Golden & Blue Hour, planets, 7-day forecast, what is special today
-  Widgets  pages of tiles that take turns, like the rotating panel on the Sky face (see below)
-  Focus    lo-fi focus sanctuary with an independent focus timer (25m default), smaller live clock, live weather card and ambient backdrops
+  World    high-detail 1:50m Natural Earth topographic world map with individually toggleable live satellites (ISS, Tiangong, Hubble, NOAA-20, Terra), crew count & next ISS pass (+ optional flyover chime), storms, global USGS seismic rings, NOAA OVATION aurora, opt-in NASA VIIRS night-lights, and 10 offline calm layers (golden sunrise/sunset & night city lights, local dawn greetings, Midnight sun & polar night, solstice daylight note, solar eclipse shadow, shooting stars, lunar tide strength, On This Day pin, seasonal wildlife migrations, and 5s-in/5s-out clock breathing ring — all toggleable in Settings > World; Sky's rotating widgets panel remains available)
+  Focus    switchable in Settings > Focus between Focus Studio (medallion timer with live clock, weather card and 15 ambient backdrops) and Incense Focus (obsidian blind-focus burning stick with 131,072-particle GPU curl-noise smoke, drag wake, custom MM:SS timer, hold-Space peek and singing-bowl chime)
+  ASCII    year-round typographic ASCII live clock with interactive RGB hover wake, 5 digit transitions (including Sonnet), 4 typefaces (including Vector SDF), optional ASCII sharks ocean, Debloat toggle, 11-country LED landmark world clock with switchable no-seconds Digital/Analog pixel faces (full artwork on your own local timezone), live 16-condition reactive ASCII weather & AQI card, and astronomical Day/Night solar terminator map (configure in Settings > ASCII)
 
 Themes (T)
   Auto, Day, Sunlit, Sunlit II, Dawn, Sunset, Dusk, Night, Midnight, Galaxy, Ember. Dawn is the pre-sunrise counterpart of Dusk: deep blue at the top,
@@ -287,58 +289,121 @@ Screen saver (new in 2.6.0)
   the screen saver: Meridian.exe started by hand opens as before. (src/reveal.h has the numbers; a test build can freeze them for a picture with
   --reveal 0.4 and --leave 0.4.)
 
-Away: Meridian on, then sleep (new in 2.8.0)
+Away: Meridian on, then sleep or shut down (updated in 3.0.5.3)
   Two switches, in Settings > Away and on the setup's "While you're away" page (both change the same things):
     Turn Meridian on when I am away   After 1-60 minutes of not touching the keyboard or mouse, Meridian starts full screen as your screen
                                       saver (see above). Any key, click or mouse move closes it. Switching it on does what Install-ScreenSaver.bat
                                       does for the folder Meridian.exe is in (a copy called Meridian.scr, Windows told to use it, your earlier
                                       screen saver remembered); switching it off puts the earlier one back.
-    Then put the PC to sleep          If nobody comes back within another 20-120 minutes, Meridian closes and Windows goes to sleep. For example
-                                      10 and 60: the PC sleeps after 70 minutes without use. The sleep timer does not count time the PC itself
-                                      spent asleep. It only runs while Meridian is the screen saver, so it needs the first switch. If the PC
-                                      cannot sleep (switched off by a policy or a driver), Meridian just closes.
-  The two times are Windows' own screen saver wait (Control Panel\Desktop, ScreenSaveTimeOut) and, for the sleep, a value Meridian reads when it
-  runs as the screen saver: HKCU\Software\Meridian\Saver, SleepAfterMinutes (0 or missing = no sleep). It is in the registry rather than in
-  settings.ini so that the setup can set it without creating a settings file.
+    Then sleep or shut down           If nobody comes back within another 20-120 minutes, Meridian closes and the PC either goes to sleep
+                                      (default) or performs a graceful Windows shut down (open apps with unsaved work still get Windows' normal
+                                      prompt to save). For example 10 and 60: the PC sleeps or shuts down after 70 minutes without use. The timer
+                                      does not count time the PC itself spent asleep, and only runs while Meridian is the screen saver.
+  The settings are Windows' own screen saver wait (Control Panel\Desktop, ScreenSaveTimeOut) plus two DWORD values Meridian reads when it
+  runs as the screen saver: HKCU\Software\Meridian\Saver, SleepAfterMinutes (0 or missing = off) and IdleAction (0 or missing = Sleep, 1 = Shut down).
+  They live in the registry rather than in settings.ini so that Setup can configure them independently.
   Good to know: Windows' own timers (Settings > System > Power) still apply, so if Windows turns the screen off or sleeps sooner than your
   times, it wins; Meridian does not keep the PC awake while it is the screen saver. If you put a newer Meridian.exe in the folder, switch Away
-  off and on again (or run the setup) so that Meridian.scr is the new version too. Remove-ScreenSaver.bat forgets the sleep time as well.
-  Not tried on a real PC by the author: the sleep itself (Windows' SetSuspendState) was only checked with a test hook, so tell me if a PC does
-  not go to sleep.
+  off and on again (or run the setup) so that Meridian.scr is the new version too. Remove-ScreenSaver.bat clears both Away values as well.
 
-Setup file (Meridian-Setup-3.0.5.3.exe, a separate download next to this zip)
-  If you would rather have a real installer than a folder, run Meridian-Setup-3.0.5.3.exe. It is a 64-bit graphical wizard drawn by Meridian's own
+Setup file (Meridian-Setup-3.0.5.4.exe, a separate download next to this zip)
+  If you would rather have a real installer than a folder, run Meridian-Setup-3.0.5.4.exe. It is a 64-bit graphical wizard drawn by Meridian's own
   code (same fonts, same Moon), one file with nothing unpacked beside it, and it needs NO administrator rights: it installs for you alone into
   %LOCALAPPDATA%\Programs\Meridian (or a folder you pick). The pages:
     Welcome        greets you by name, with tonight's real Moon (phase and all) drawn from the same astronomy code as the app
-    Make it yours  the folder, a Start menu shortcut, a Desktop shortcut, open Meridian when I sign in; the GTA VI and Halloween theme
-                   packs are two chips you can untick (Customise, optional: Welcome's Next goes straight to the next page)
+    Make it yours  the folder, a Start menu shortcut, a Desktop shortcut, open Meridian when I sign in; the GTA VI, Halloween, Christmas
+                   and New Year theme packs are four chips you can untick (Customise, optional: Welcome's Next goes straight to the next page)
     While you're away   two switches: turn Meridian on when the PC is not used (1-60 minutes; it does exactly what Install-ScreenSaver.bat
-                   does, and your old screen saver is remembered), and then put the PC to sleep after another 20-120 minutes. A little
-                   timeline shows what happens when. Both are off until you switch them on (the second needs the first)
+                   does, and your old screen saver is remembered), and then sleep (default) or gracefully shut down the PC after another 20-120
+                   minutes. A little timeline shows what happens when. Both are off until you switch them on (the second needs the first)
+    Place & alerts optional opt-in setup before launch: find your location (with an opt-in Windows GPS toggle) and preload local weather so
+                   Meridian opens straight onto your forecast, opt in to USGS Earthquake alerts (radius + siren), and opt in to Named tropical
+                   storm tracking with your chosen radius (300-4000 km). Everything stays off unless you opt in
     What's new     the release notes, scrollable
     Installing     the Moon fills up as the files go in
     All set        open Meridian now, or just close it
   Meridian is listed in Settings > Apps. Uninstalling there (or running uninstall.exe from the install folder) shows a Moon that wanes, puts your
   old screen saver back (only if it is still Meridian's), takes away the shortcuts and the start-up entry, and asks whether to keep your
   settings, places and notes (your own theme packs are always left alone).
-  Run Meridian-Setup-3.0.5.3.exe again once Meridian is installed, and its first page offers Update and Uninstall (opening uninstall.exe in an install folder goes straight to removing that folder):
+  Run Meridian-Setup-3.0.5.4.exe again once Meridian is installed, and its first page offers Update and Uninstall (opening uninstall.exe in an install folder goes straight to removing that folder):
   Update brings an older Meridian (2.6.x too, also one made by the old NSIS setup) up to date, or puts the files back, and keeps your settings
-  (one click; its away times are kept too, and Customise > Next > While you're away changes them);
+  (one click; its away times are kept too, and Customise > Next > While you're away > Next > Place & alerts changes them);
   Uninstall is the same as in Settings > Apps (it asks about your settings); Customise and What's new are links beside the buttons.
   The application and setup are unsigned. If Windows blocks either file, check your organization's
   software policy or obtain a publisher-signed build.
-  For scripts: Meridian-Setup-3.0.5.3.exe /S installs silently with the defaults (exit code 0 = fine, 1 = damaged package / not installed,
+  For scripts: Meridian-Setup-3.0.5.4.exe /S installs silently with the defaults (exit code 0 = fine, 1 = damaged package / not installed,
   2 = failed, 3 = Meridian would not close, 4 = it is already running, 5 = completed with non-fatal integration or cleanup warnings);  /D=C:\Tools\Meridian picks the folder;  /ScreenSaver=5 also sets the screen saver
-  (5 minutes, 1-60);  /SleepAfter=60 also puts the PC to sleep after Meridian has been on 60 more minutes (20-120; it turns the screen saver on
-  too, 10 minutes unless /ScreenSaver says otherwise);  /NoSleep takes the sleep step away;  /StartWithWindows opens it at sign-in;
-  /NoDesktop  /NoStartMenu  /NoGTA  /NoHalloween leave those out.
+  (5 minutes, 1-60);  /SleepAfter=60 sleeps (default) or shuts down after Meridian has been on 60 more minutes (20-120; turns screen saver on
+  too, 10 minutes unless /ScreenSaver says otherwise);  /Shutdown (or /PowerAction=shutdown) shuts down instead of sleeping;  /NoSleep turns
+  the timer off;  /StartWithWindows opens at sign-in;  /NoDesktop  /NoStartMenu  /NoGTA  /NoHalloween  /NoChristmas  /NoNewYear leave those out;
+  /UseGPS  /NoGPS  /Earthquakes[=500]  /NoEarthquakes  /NoQuakeSound  /Storms[=1500]  /NoStorms configure opt-in location and alerts.
   Uninstall from a script: "<folder>\uninstall.exe" /uninstall /S  (add /DeleteSettings to remove settings too).
   Building the setup yourself: see setup\BUILD.txt in the source.
 
-New in 3.0.5.3 "Beacon"  (30 November 2026)
-  Beacon. Authentic Wireless Emergency Alert (WEA / ShakeAlert) earthquake siren plus an engineering-review hardening
-  pass closing remaining installer ACID, recovery, migration, parser, overlay, and poller edge cases:
+New in 3.0.5.4 "Atlas"  (20 December 2026)
+  Atlas. Introduces a brand-new high-detail architectural World orbital & cartographic tab (replacing the standalone Widgets
+  face while keeping Sky's rotating widgets panel intact) and a switchable Incense Focus blind-focus mode with GPU smoke
+  inside Settings > Focus:
+  - World Tab — Live Orbital & Cartographic Earth Monitor (Key 5, Settings > World): built on embedded Natural Earth 1:50m
+    cartography (1,443 land polygons, 338 major lakes, 358 country borders, and 6-tier interior topographic contours; Public
+    Domain, licenses\NaturalEarth-PublicDomain.txt) with a floating top-left clock, rotating calm Earth highlight, and a
+    bottom telemetry strip designed cleanly around the bottom-center dock puller pill. Individually toggle 5 live satellites
+    (ISS in +XVV attitude with unbroken edge-to-edge golden orbital track, Tiangong, Hubble, NOAA-20, and Terra via CelesTrak
+    GP + J2 propagator with offline fallback), People in space count & next local ISS pass (+ optional ISS flyover chime),
+    active tropical storms, compact global M4.5+ USGS seismic ripple rings, NOAA Kp & OVATION emerald-violet aurora halos,
+    opt-in NASA VIIRS Black Marble night-lights backdrop, and 10 offline calm layers (seamless Day/Night terminator with
+    golden sunrise & night city lights, local-language dawn greetings traveling west, Midnight sun & polar night caps,
+    solstice daylight note, real solar eclipse shadow, night shooting stars, lunar tide strength ring, On This Day location
+    pin, seasonal migration trails, and a 5s-in/5s-out clock Breathing ring).
+  - Switchable Focus Tab (Focus Studio or Incense Focus) & Dedicated Settings > Focus Page (Key 6): choose either Focus Studio
+    or the new obsidian Incense Focus blind-focus mode in Settings > Focus (mutually exclusive; duration stays synced).
+    Incense Focus includes 30s-60m presets plus Custom MM:SS / HH:MM:SS entry, softly dissolves the timer when lit, burns a
+    horizontal incense stick left to right leaving organic ash, drives 131,072 GPU curl-noise smoke particles (adapted from
+    zlollo/realistic-webgl-smoke and ashima/webgl-noise, MIT, licenses\RealisticWebGLSmoke-MIT.txt) with left-mouse drag-only
+    swirl wake, lets you hold Space to peek remaining time & % burned (R resets), and finishes with a gentle meditation bell.
+
+New in 3.0.5.3 "Beacon"  (15 December 2026)
+  Beacon. Brings a brand-new year-round architectural ASCII tab with dedicated Settings > ASCII controls and 16 live-integrated
+  reactive ASCII weather dioramas, a remodeled New Year countdown & Expanded Global Map with 11 high-resolution LED landmark
+  artworks, the bundled Christmas · Winter Nocturne seasonal theme pack, 16 curated 3-stop color palettes + 6 minimalist clock
+  fonts with a visual swatch gallery in Settings > Themes, a flat Liquid Glass Live Timer widget on Sky and Quiet plus a Quiet
+  weather card, full multi-storm display, Setup Place & Alerts onboarding with instant preloaded weather, Away Sleep or Shut
+  down choice, authentic CC0 WEA earthquake siren, and a complete installer, windowing, and parser hardening pass:
+  - Year-Round ASCII Tab & Dedicated Settings > ASCII Page (Key 7): introduces an Obsidian & Gold typographic ASCII live
+    clock with cursor-reactive RGB hover wake, 5 silky 60 FPS digit transitions (Sonnet default with staggered carry ripple
+    and glowing scan seam, Vertical Roll, Liquid Wave, Blur Dissolve, Clean Cipher), 4 ASCII typefaces (DM Mono, Sora Medium,
+    Sora Light, monoline Vector SDF), 3 color harmonies (Abyssal Pearl, Champagne Amber, Aurora Mint), optional ASCII sharks
+    backdrop, a Debloat toggle to hide all three bottom tiles and center the clock, a remodeled 11-country LED landmark World
+    Clock with switchable no-seconds Digital (5x9 micro-LED) or Analog (23x23 pixel dial) clock faces (automatically hiding
+    the duplicate time to show full panoramic artwork on your own local timezone), a live 16-condition cursor-reactive ASCII
+    Weather & AQI card driven by Meridian's live weather/AQI/NOAA Kp aurora, and a live Day/Night solar terminator map.
+  - Seasonal New Year Architectural ASCII Tab & Bundled Christmas Theme Pack: upgrades the seasonal New Year countdown
+    (1 Dec - 7 Jan) with typographic ASCII numerals, interactive hover wake, ASCII sharks ocean (stackedlol/ascii-sharks, MIT),
+    explicit LOCAL (system time) vs. UTC (live DST-aware time of the selected map country) segmented toggle, crisp 5x9 LED +
+    pixel-art live clock, 48-segment year progress bar, astronomical Day/Night solar terminator + Current Midnight meridian
+    map, an overhauled full-screen Expanded Global Map (Esc collapses) with responsive 2-row narrow/square dock, CITY TIME
+    readout, collision-guarded UTC ruler, Day/Night/Midnight legend, 11 high-resolution LED landmark artworks, and Jan 1
+    fireworks; and bundles the Christmas · Winter Nocturne seasonal theme pack (1 Nov - 10 Jan) directly in Setup and the
+    portable ZIP (12 Advent nights, alpine village, snowfall, aurora, and 14-zone Santa World Tracker; /NoChristmas).
+  - 16 Curated Color Palettes & 6 Minimalist Clock Fonts (Settings > Themes): expands Settings > Themes with a visual
+    Liquid Glass swatch gallery showing all 11 classic sky themes plus 16 smooth 3-stop palettes with contrast-tuned font
+    colors (Serene Mist, Mint Breeze, Arctic Bloom, Aurora Blend, Matcha Latte, Rose Gold, Ivory Taupe, Aurora Night,
+    Peacock, Forest Glow, Abyss, Midnight Bloom, Afterglow, Neon Tokyo, Cherry Cola, Steel Slate) and 6 selectable minimalist
+    clock display fonts (Sora, Outfit, Plus Jakarta Sans, Space Grotesk, Instrument Serif, DM Mono), plus an exclusive
+    modern minimalist Japanese-inspired display font (Viaoda Libre) automatically applied only on Neon Tokyo (all SIL OFL 1.1).
+  - Flat Liquid Glass Live Timer Widget, Quiet Weather Card & Multi-Storm Display: when a timer, stopwatch, or alarm is
+    active/set, a flat hairline-bordered Liquid Glass info card appears on both Sky and Quiet showing only the active item(s)
+    (1, 2, or all 3 side-by-side) with live remaining/elapsed time and tactile hover/click Liquid Glass physics without
+    navigating away — paired right next to a minimalist clock icon button that rises the bottom menu selector and physically
+    glides across to the Timer tab; hidden when idle. Quiet also adds a matching Focus-style flat Liquid Glass weather & AQI
+    card centered cleanly beneath the date, and multiple nearby tropical storms now list every active storm by full name
+    instead of collapsing to +1 MORE.
+  - Setup Place & Alerts + Instant Weather: new Place & alerts wizard page lets you optionally detect your location (with
+    opt-in Windows GPS), opt in to USGS Earthquake alerts (radius + WEA siren), and opt in to Named storm tracking + radius;
+    when a place is found in Setup, local forecast and air quality are preloaded into cache so Meridian launches directly
+    into live weather with zero first-run setup.
+  - Away Sleep or Shut Down: both Setup and Settings > Away now let you choose Sleep (default) or a graceful Shut down
+    after the away timer expires, plus /Shutdown and /PowerAction=sleep|shutdown silent CLI switches.
   - Authentic Earthquake Alert Sound: replaces the synthesized ringtone with a real CC0 1.0 Public Domain Cell Broadcast
     / Wireless Emergency Alert attention tone (FCC 47 CFR 10.520 853 Hz + 960 Hz cadence, decoded from embedded M4A via
     Media Foundation with exact dual-tone fallback) and includes licenses\QuakeAlert-CC0.txt.
@@ -348,10 +413,12 @@ New in 3.0.5.3 "Beacon"  (30 November 2026)
     Meridian.scr installations safely, shrinks staging/backup prefixes for 140+ char destinations, verifies settings and
     Uninstall-key removal accurately before reporting success, matches screen savers strictly by resolved path, and never
     deletes untracked user .old/.new files.
-  - Setup Error UI, Help Overlay, Parsers & Pollers: Setup's Error page renders a full wrapped scrollable details box with
-    always-visible retry guidance; real urgent earthquakes render and stay dismissible on top of Help; wttr.in resolves
-    Pacific date-line offsets (such as Samoa UTC+13); WAQI checks time.iso and time.s without stamping undated readings as
-    fresh; and background earthquake/space-weather pollers hold shared state safely across detached teardown.
+  - Setup Error UI, Help Overlay, Smooth Windowing, Parsers & Pollers: Setup's Error page renders a full wrapped scrollable
+    details box with always-visible retry guidance; real urgent earthquakes render and stay dismissible on top of Help;
+    windowed dragging and resizing glide natively via WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE with auto-healed window bounds;
+    minimizing Meridian releases Keep the screen awake so Meridian.scr activates reliably on idle; wttr.in resolves Pacific
+    date-line offsets (such as Samoa UTC+13); WAQI checks time.iso and time.s without stamping undated readings as fresh;
+    and background earthquake/space-weather pollers hold shared state safely across detached teardown.
 
 New in 3.0.5.2 "Lodestar"  (27 November 2026)
   Lodestar. Authoritative ACID commit convergence, zero-drift manifest ownership, deep System GPS cancellation,
@@ -672,11 +739,12 @@ Build from source
   "bash tests/smoke_wine.sh" builds the test build and draws every face, theme and settings page under Wine, checking that each
   picture is really drawn (it needs wine, ImageMagick and mingw-w64; it cannot judge how things look). Nothing here replaces trying
   the app on a real Windows PC.
-Fonts: Sora, Instrument Serif, DM Mono; for the GTA VI pack Bungee and Chakra Petch (plus the optional Archivo Black,
+Fonts: Sora, Outfit, Plus Jakarta Sans, Space Grotesk, Viaoda Libre, Instrument Serif, DM Mono; for the GTA VI pack Bungee and Chakra Petch (plus the optional Archivo Black,
 Big Shoulders Display and Anton); for the Halloween pack Creepster and Special Elite. All are SIL Open Font License except
 Special Elite (Apache 2.0). The licence texts are in licenses and in themes/gta6/fonts/licenses and themes/halloween/fonts/licenses.
 The GTA VI pack's Launch Map (themes/gta6/art/world.json) is made from Natural Earth country shapes (public domain) in the form published by the
 world-atlas package (ISC licence); the notice is in themes/gta6/art/world-LICENSE.txt.
+The Incense Focus GPU smoke shader is adapted from Realistic Smoke Wisps (zlollo/realistic-webgl-smoke, MIT) and webgl-noise (ashima/webgl-noise, MIT); see licenses/RealisticWebGLSmoke-MIT.txt.
 
 MIT License
 

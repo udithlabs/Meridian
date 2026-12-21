@@ -1,3 +1,4 @@
+// @hidden
 // Meridian: stereo-panned audio player for the Midnight flying saucer easter egg
 // and full-track stereo jukebox for hidden Settings > About cheat codes.
 #pragma once

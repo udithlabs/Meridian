@@ -216,6 +216,7 @@ inline bool completeLocateResult(app::App& a, const locate::Found& f, uint64_t r
     a.home.tz.clear();
     if (!autoMode || a.placeIdx < 0) a.placeIdx = -1;
     a.located = true;
+    a.deferAutoLocate = false;
     a.locSource = f.source;
     a.locAcc = f.accuracyM;
     a.locAt = nowSec;

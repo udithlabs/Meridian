@@ -1,3 +1,4 @@
+// @hidden
 // The setup's music, the part with no Windows in it (so tests/song_test.cpp can run it on any machine): how the song is kept inside the setup,
 // how it is turned back into sound, and the volume (fade in, mute, fade out). song.cpp is the thin Windows part that sends it to the speakers.
 //

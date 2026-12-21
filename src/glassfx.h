@@ -161,6 +161,11 @@ public:
         }
     }
 
+    // Resets a single sliding pill slot (e.g. reseeding dock active pill before blooming open from closed state).
+    void resetSlide(int slot) {
+        if (slot >= 0 && slot < SLIDE_COUNT) slides_[slot] = SlideGroup{};
+    }
+
     // Resets non-dock sliding pill animations when switching faces so pills never fly from another face.
     void resetFaceSlides() {
         for (int i = 0; i < SLIDE_COUNT; ++i) {

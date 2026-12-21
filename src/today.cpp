@@ -151,7 +151,7 @@ std::string dayLengthText(const Input& in) {
 
 std::vector<TodayItem> buildToday(const Input& in) {
     std::vector<TodayItem> out;
-    for (size_t i = 0; i < in.storms.size() && i < 2; ++i) out.push_back({"STORM", in.storms[i].title, in.storms[i].detail, 99});
+    for (size_t i = 0; i < in.storms.size() && i < 3; ++i) out.push_back({"STORM", in.storms[i].title, in.storms[i].detail, 99});
     util::LocalTime L = util::toLocal(in.now, in.tzOff);
     double d0 = util::localMidnight(in.now, in.tzOff);
     double d1 = d0 + 86400.0;

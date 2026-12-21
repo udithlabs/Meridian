@@ -1,3 +1,4 @@
+// @hidden
 // Meridian: unified audio engine for the Midnight flying saucer stereo fly-by
 // and hidden Settings > About full-track stereo playback.
 // Decodes embedded M4A/AAC resources purely in memory via dynamically loaded Windows Media Foundation
@@ -151,8 +152,9 @@ struct MfStreamReader {
 
         IMFAttributes* bsAttrs = nullptr;
         if (SUCCEEDED(byteStream->QueryInterface(kIID_IMFAttributes, reinterpret_cast<void**>(&bsAttrs))) && bsAttrs) {
-            bsAttrs->SetString(kMF_BYTESTREAM_CONTENT_TYPE, L"audio/mp4");
-            bsAttrs->SetString(kMF_BYTESTREAM_ORIGIN_NAME, L"track.m4a");
+            const bool isMp4 = (size >= 12 && std::memcmp(data + 4, "ftyp", 4) == 0);
+            bsAttrs->SetString(kMF_BYTESTREAM_CONTENT_TYPE, isMp4 ? L"audio/mp4" : L"audio/mpeg");
+            bsAttrs->SetString(kMF_BYTESTREAM_ORIGIN_NAME, isMp4 ? L"track.m4a" : L"track.mp3");
             bsAttrs->Release();
         }
         if (mf.pMFCreateAttributes) mf.pMFCreateAttributes(&attrs, 1);

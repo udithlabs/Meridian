@@ -1,3 +1,4 @@
+// @hidden
 // minimp3 (https://github.com/lieff/minimp3, CC0 / public domain), with its own warnings left out of the build's -Wall -Wextra -Werror.
 // Include from ONE .cpp per program: it brings in the decoder itself.
 #pragma once

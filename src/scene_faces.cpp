@@ -1,5 +1,6 @@
-// Meridian: Timer and Almanac faces.
+// Meridian: Timer, Focus (Studio & Incense), and Almanac faces.
 #include "scene.h"
+#include "scene_focus_incense.h"
 #include <cmath>
 #include <algorithm>
 
@@ -197,8 +198,12 @@ void App::renderTimer(Gfx& g, int w, int h) {
     }
 }
 
-// ---------------------------------------------------------------- Focus Studio (dedicated lo-fi focus sanctuary tab)
+// ---------------------------------------------------------------- Focus (Focus Studio or Incense Focus)
 void App::renderFocus(Gfx& g, int w, int h) {
+    if (st.focusStyle == 1) {
+        renderFocusIncense(*this, g, w, h);
+        return;
+    }
     const float W = (float)w, H = (float)h, s = layoutScale(w, h);
     const bool portrait = W < H * 0.90f;
     Ctx c{g, *this, pal, W, H, s};

@@ -25,9 +25,45 @@ void App::render(Gfx& g, int w, int h) {
     eventsBeginFrame(*this);
     holidaysBeginFrame(*this);
     glass.beginFrame((float)dt, isSaver);
+    // Choreographed bottom-dock navigation: bloom dock from bottom, let active pill seed on current tab,
+    // switch face & glide pill physically across to target tab with ripple, then smoothly retract dock.
+    if (dockNav.active) {
+        if (showSettings || showHelp || isSaver || dockOverride >= 0.f) {
+            dockNav.active = false;
+        } else {
+            dockNav.elapsed += (float)std::max(0.0, std::min(0.1, dt));
+            if (!dockNav.switched) {
+                if (dockT >= 0.90f && dockNav.seedFrames >= 2 && dockNav.elapsed >= 0.20f) {
+                    st.face = dockNav.targetFace;
+                    if (dockNav.targetTimerMode >= 0) {
+                        timer.mode = dockNav.targetTimerMode;
+                        timer.entry.clear();
+                    }
+                    faceChangedAt = now;
+                    glass.resetFaceSlides();
+                    dockNav.switched = true;
+                    dockNav.switchedAt = dockNav.elapsed;
+                    dockNav.needSave = true;
+                }
+            } else if (dockNav.elapsed - dockNav.switchedAt >= 0.46f) {
+                dockNav.active = false;
+            }
+        }
+    }
     if (!g.begin()) return;
+    g.setClockFont(st.clockFont);
+    g.setTokyoFont(st.themePack.empty() && st.theme == THEME_NEON_TOKYO);
     const float W = (float)w, H = (float)h, s = layoutScale(w, h);
-    g.vGradientRect(0, 0, W, H, pal.bgTop, pal.bgBottom);
+    auto fillSkyBg = [&](float alpha) {
+        if (pal.bgMidMix > 0.01f) {
+            const Color mid = lerp(lerp(pal.bgTop, pal.bgBottom, 0.5f), pal.bgMid, pal.bgMidMix);
+            g.vGradient3Rect(0, 0, W, H, withA(pal.bgTop, alpha), withA(mid, alpha), withA(pal.bgBottom, alpha), 0.5f);
+        } else {
+            g.vGradientRect(0, 0, W, H, withA(pal.bgTop, alpha), withA(pal.bgBottom, alpha));
+        }
+    };
+    if ((st.face == FACE_FOCUS && st.focusStyle == 1) || st.face == FACE_WORLD) g.fillRect(0, 0, W, H, rgb(st.face == FACE_WORLD ? 0x060A0F : 0x050607));
+    else fillSkyBg(1.f);
 
     // The screen saver's start (reveal.h): where it is now, 0 to 1. The first frame is drawn black and pays for the first-time work (fonts,
     // pictures), so the clock for the animation starts on the second; after that it follows the wall clock.
@@ -73,16 +109,18 @@ void App::render(Gfx& g, int w, int h) {
     // theme packs: the neon bloom a pack asks for, and its scene behind the faces (the full one behind Quiet, a lighter one behind the rest)
     {
         themes::Pack* bp = backdropId.empty() ? nullptr : themes::find(backdropId);
-        g.setNeon(bp ? bp->neonColor : gfx::Color{1.f, 0.24f, 0.57f, 1.f}, pal.neon);
-        if (bp && bp->ok && st.face != FACE_PACK && backdropT > 0.002f) { Ctx c{g, *this, pal, W, H, s}; drawThemeBackdrop(c, *bp, st.face == FACE_QUIET, backdropT); }
+        const Color neonCol = bp ? bp->neonColor : (pal.neon > 0.01f ? pal.accent : gfx::Color{1.f, 0.24f, 0.57f, 1.f});
+        g.setNeon(neonCol, pal.neon);
+        if (bp && bp->ok && st.face != FACE_PACK && st.face != FACE_WORLD && !(st.face == FACE_FOCUS && st.focusStyle == 1) && backdropT > 0.002f) { Ctx c{g, *this, pal, W, H, s}; drawThemeBackdrop(c, *bp, st.face == FACE_QUIET, backdropT); }
     }
     if (st.face != FACE_FOCUS) { focusOrbT = focusOrbTarget = 0.f; }
     switch (st.face) {
         case FACE_QUIET: renderQuiet(g, w, h); break;
         case FACE_TIMER: renderTimer(g, w, h); break;
         case FACE_ALMANAC: renderAlmanac(g, w, h); break;
-        case FACE_WIDGETS: renderWidgets(g, w, h); break;
+        case FACE_WORLD: renderWorld(g, w, h); break;
         case FACE_FOCUS: renderFocus(g, w, h); break;
+        case FACE_ASCII: renderAscii(g, w, h); break;
         case FACE_PACK: {                                           // an extra tab from a theme pack
             themes::Pack* tp = nullptr; themes::Face* tf = nullptr;
             if (packFace(tp, tf)) { Ctx c{g, *this, pal, W, H, s}; g.setNeon(tp->neonColor, pal.neon); drawThemeFace(c, *tp, *tf); }
@@ -95,7 +133,11 @@ void App::render(Gfx& g, int w, int h) {
     if (revealing) g.setReveal(1.f, 0.f, 0.f);                      // the dock, the overlays and the cover below are never zoomed
 
     float ft = clamp01((float)((now - faceChangedAt) / 0.35));
-    if (ft < 1.f) g.vGradientRect(0, 0, W, H, withA(pal.bgTop, 1.f - ft), withA(pal.bgBottom, 1.f - ft));
+    if (ft < 1.f) {
+        if (st.face == FACE_FOCUS && st.focusStyle == 1) g.fillRect(0, 0, W, H, withA(rgb(0x050607), 1.f - ft));
+        else if (st.face == FACE_WORLD) g.fillRect(0, 0, W, H, withA(rgb(0x060A0F), 1.f - ft));
+        else fillSkyBg(1.f - ft);
+    }
 
     renderDock(g, w, h);
     renderOverlays(g, w, h);
@@ -174,13 +216,21 @@ void App::renderSky(Gfx& g, int w, int h) {
         int off = tzOff / 60; std::string tz = fmt("UTC%c%d:%02d", off < 0 ? '-' : '+', std::abs(off) / 60, std::abs(off) % 60);
         if (isDstActive()) tz += " \xC2\xB7 DST";
         g.text(F_MONO, 15.f * s, xR, ty + 14 * s, Ws(tz), P.ink3, Align::Right, 0.14f);
-        if (st.stormWatch && !stormNear.empty()) {         // a named storm is near: shown between the place and the time zone
-            const storms::Storm& sm = stormNear[0];
+        if (st.stormWatch && !stormNear.empty()) {         // named storms nearby: shown between the place and the time zone
             const std::wstring locT = g.ellipsize(F_MONO, 15.f * s, Ws(loc), wL * 0.72f, 0.14f);
             const float right = xR - g.textWidth(F_MONO, 15.f * s, Ws(tz), 0.14f) - 26 * s, left = xL + g.textWidth(F_MONO, 15.f * s, locT, 0.14f) + 26 * s;
             const float avail = right - left - 16 * s;
             if (avail > 150 * s) {
-                const std::wstring t = g.ellipsize(F_MONO, 15.f * s, Ws(util::upper(storms::title(sm)) + "  \xC2\xB7  " + util::upper(storms::where(sm))), avail, 0.14f);
+                const std::wstring full = Ws(util::upper(storms::headerLine(stormNear, false)));
+                std::wstring t;
+                if (g.textWidth(F_MONO, 15.f * s, full, 0.14f) <= avail) {
+                    t = full;
+                } else if (stormNear.size() > 1) {
+                    const std::wstring compact = Ws(util::upper(storms::headerLine(stormNear, true)));
+                    t = g.ellipsize(F_MONO, 15.f * s, compact, avail, 0.14f);
+                } else {
+                    t = g.ellipsize(F_MONO, 15.f * s, full, avail, 0.14f);
+                }
                 const float tw = g.textWidth(F_MONO, 15.f * s, t, 0.14f);
                 const Color sc = tint(P, P.accent);
                 g.fillCircle(right - tw - 10 * s, ty + 14 * s - 5 * s, 4 * s, sc);
@@ -240,8 +290,14 @@ void App::renderSky(Gfx& g, int w, int h) {
         g.text(F_MONO, 15.f * s, xR, dateBase, wkStr, P.ink3, Align::Right, 0.14f);
     }
 
-    // portrait: dome sits between the date and the lists
+    // Optional floating Liquid Glass Timer / Stopwatch / Alarm mini-widget (only drawn when active)
     float listTop = dateBase + 70 * s;
+    float liveWidgetH = 0.f;
+    if (liveTimerWidgetCount() > 0) {
+        const float ly = dateBase + (portrait ? 15.f : 18.f) * s;
+        liveWidgetH = drawLiveTimerWidget(c, xL, ly, wL, portrait);
+        if (liveWidgetH > 0.f) listTop = ly + liveWidgetH + (portrait ? 28.f : 32.f) * s;
+    }
     float weatherH = 262 * s;
     float bottomY = H - m * 0.8f;
     float weatherY = bottomY - weatherH;
@@ -313,21 +369,125 @@ void App::renderQuiet(Gfx& g, int w, int h) {
     float dx = (W - (ww + gp + dw)) * 0.5f, db = base + gap + dateFs * 0.7f;
     g.text(F_SERIF, dateFs, dx, db, wd, P.ink2);
     g.text(F_SERIF_I, dateFs, dx + ww + gp, db, dm, P.ink3);
-    if (st.stormWatch && !stormNear.empty()) {            // a named storm is near: its name, distance and direction, quietly under the date
-        const storms::Storm& sm = stormNear[0];
-        std::string line = util::upper(storms::title(sm)) + "  \xC2\xB7  " + util::upper(storms::where(sm));
-        const std::string w = storms::winds(sm); if (!w.empty()) line += "  \xC2\xB7  " + util::upper(w);
-        if (stormNear.size() > 1) line += fmt("  \xC2\xB7  +%d MORE", (int)stormNear.size() - 1);
-        const float fs = std::max(14.f * s, 0.0185f * H), dotR = fs * 0.30f;
-        const std::wstring t = g.ellipsize(F_MONO_M, fs, Ws(line), W * 0.86f - 2 * dotR - 14 * s, 0.14f);
-        const float tw = g.textWidth(F_MONO_M, fs, t, 0.14f), tot = tw + 2 * dotR + 14 * s, x0s = (W - tot) * 0.5f, ys = db + dateFs * 1.75f;
-        const Color sc = tint(P, P.accent);
-        g.fillCircle(x0s + dotR, ys - fs * 0.36f, dotR, sc);
-        g.glow(x0s + dotR, ys - fs * 0.36f, dotR * 4.5f, sc, 0.35f);
-        g.text(F_MONO_M, fs, x0s + 2 * dotR + 14 * s, ys, t, sc, Align::Left, 0.14f);
-    }
     { Ctx c{g, *this, pal, W, H, s}; drawQuietWetReflection(c, x0, base, capH, em, cp.hm, db); }   // rain-slicked mirrored clock shimmer
+    size_t stormRowCount = 0;
+    float stormBottomY = db;
+    if (st.stormWatch && !stormNear.empty()) {            // named storms nearby: show every active storm by name quietly under the date
+        const std::vector<std::string> lines = storms::quietLines(stormNear);
+        stormRowCount = lines.size();
+        float fs = stormRowCount == 1
+            ? std::min(std::max(14.f * s, 0.0185f * H), W * 0.028f)
+            : stormRowCount == 2
+                ? std::min(std::max(13.5f * s, 0.0172f * H), W * 0.025f)
+                : std::min(std::max(12.5f * s, 0.0155f * H), W * 0.024f);
+        float dotR = fs * 0.30f;
+        {   // gently shrink font uniformly on narrow/portrait screens so full storm names & winds fit without ellipsis
+            float maxW = 0.f;
+            for (const auto& ln : lines) maxW = std::max(maxW, g.textWidth(F_MONO_M, fs, Ws(util::upper(ln)), 0.14f));
+            const float availW = W * 0.88f - 2 * dotR - 14 * s;
+            if (maxW > availW && maxW > 1.f && availW > 40.f) {
+                fs = std::max(10.5f * s, fs * (availW / maxW));
+                dotR = fs * 0.30f;
+            }
+        }
+        const float rowStep = stormRowCount == 2 ? fs * 1.62f : (stormRowCount >= 3 ? fs * 1.48f : 0.f);
+        const float ys0 = db + dateFs * (stormRowCount == 1 ? 1.75f : (stormRowCount == 2 ? 1.24f : 1.06f));
+        const Color sc = tint(P, P.accent);
+        for (size_t i = 0; i < stormRowCount; ++i) {
+            const float ys = ys0 + (float)i * rowStep;
+            const std::wstring t = g.ellipsize(F_MONO_M, fs, Ws(util::upper(lines[i])), W * 0.88f - 2 * dotR - 14 * s, 0.14f);
+            const float tw = g.textWidth(F_MONO_M, fs, t, 0.14f);
+            const float tot = tw + 2 * dotR + 14 * s;
+            const float x0s = (W - tot) * 0.5f;
+            g.fillCircle(x0s + dotR, ys - fs * 0.36f, dotR, sc);
+            g.glow(x0s + dotR, ys - fs * 0.36f, dotR * 4.5f, sc, 0.35f);
+            g.text(F_MONO_M, fs, x0s + 2 * dotR + 14 * s, ys, t, sc, Align::Left, 0.14f);
+            stormBottomY = ys;
+        }
+    }
     { Ctx c{g, *this, pal, W, H, s}; drawQuietFront(c, (base - capH + db) * 0.5f, db - (base - capH)); }   // one cloud passes in front, never hiding the time
+    {
+        Ctx c{g, *this, pal, W, H, s};
+        const float qm = std::max(24.f * s, std::min(56.f * s, W * 0.04f));
+        const quakes::Quake* q = activeQuakeAlert();
+        const bool qBanner = (q != nullptr) && (!showHelp || q != &quakeDemo);
+        const float clockTop = base - capH;
+
+        // Top-center flat Liquid Glass live Timer / Stopwatch / Alarm widget (only shown when active)
+        if (liveTimerWidgetCount() > 0) {
+            float wantY = qBanner ? ((st.quakeDetails || q->tsunami) ? 98.f : 76.f) * s : 28.f * s;
+            if (!qBanner && clockTop > 76.f * s) wantY = std::min(wantY, std::max(14.f * s, (clockTop - 54.f * s) * 0.42f));
+            drawLiveTimerWidget(c, qm, wantY, W - 2.f * qm, true);
+        }
+
+        // Bottom-center flat Liquid Glass Weather & AQI card (centered cleanly below the date, above the bottom dock pill)
+        const bool hasStormLine = stormRowCount > 0;
+        const float cardBgA = P.dark ? 0.36f : 0.42f;
+        const Color cardBg = withA(P.plate, cardBgA);
+        const float mxC = mouseX - shiftX, myC = mouseY - shiftY;
+        const bool allowCardHover = !showSettings && !showHelp && !isSaver && mouseX >= 0.f && mouseX <= W && mouseY >= 0.f && mouseY <= H;
+        const float dockSafeBot = H - std::max(38.f * s, 44.f * s);
+        const float anchorTop = hasStormLine ? (stormBottomY + (stormRowCount >= 3 ? 14.f : 16.f) * s) : (db + std::max(26.f * s, dateFs * 0.72f));
+        const float availH = dockSafeBot - anchorTop;
+
+        if (wx.valid && availH >= 40.f * s) {
+            const weather::Current& cu = wx.cur;
+            const weather::Kind kd = weather::describe(cu.code, cu.isDay);
+            const std::wstring tW = Ws(tempStr(*this, cu.temp));
+            const std::wstring cW = Ws(kd.text);
+            std::string meta = util::upper(st.geo.name);
+            if (weather::airFresh(wx, now)) meta += fmt("  \xC2\xB7  %s %.0f", weather::aqiScaleShort(wx.aqiScale), wx.aqi);
+            const std::wstring mW = Ws(meta);
+
+            const float cardH = std::min(72.f * s, std::max(54.f * s, availH * 0.86f));
+            const float kH = cardH / (72.f * s);
+            const float cardR = 18.f * s * kH;
+            const float tFs = 32.f * s * kH, tWpx = g.textWidth(F_LIGHT, tFs, tW);
+            const float cFs = 16.f * s * kH, mFs = 10.5f * s * kH;
+            const float icoS = 38.f * s * kH;
+            const float padX = 20.f * s * kH;
+            const float txtColW = std::min(W * 0.42f, std::max(g.textWidth(F_LIGHT, cFs, cW), g.textWidth(F_MONO, mFs, mW, 0.12f)) + 8.f * s);
+            const float cardW = std::min(W - 2.f * qm, padX + icoS + 12.f * s * kH + tWpx + 15.f * s * kH + txtColW + padX);
+            const float cxCard = (W - cardW) * 0.5f;
+            const float wy = std::min(dockSafeBot - cardH, anchorTop + std::max(0.f, (availH - cardH) * 0.18f));
+
+            const bool hovW = allowCardHover && mxC >= cxCard && mxC <= cxCard + cardW && myC >= wy && myC <= wy + cardH;
+            const glassfx::Pose gpW = glass.pose(HIT_QUIET_WEATHER, cxCard, wy, cardW, cardH, cardR, s, hovW, true);
+            if (gpW.sheenA > 0.02f || gpW.bounceEnergy > 0.02f) {
+                g.fillRoundRect(gpW.x, gpW.y + 3.f * s, gpW.w, gpW.h, gpW.r, Color{0, 0, 0, (P.dark ? 0.22f : 0.09f) * clamp01(gpW.sheenA + gpW.bounceEnergy)});
+            }
+            g.fillRoundRect(gpW.x, gpW.y, gpW.w, gpW.h, gpW.r, cardBg);
+            g.strokeRoundRect(gpW.x + 0.5f, gpW.y + 0.5f, std::max(1.f, gpW.w - 1.f), std::max(1.f, gpW.h - 1.f), std::max(0.5f, gpW.r - 0.5f), mulA(P.line, 0.85f), std::max(1.f, s));
+            drawGlassEffects(c, HIT_QUIET_WEATHER, gpW, false, true);
+
+            const float rOffX = (gpW.x - cxCard) * 0.30f, rOffY = (gpW.y - wy) * 0.30f;
+            const float midY = wy + rOffY + cardH * 0.5f;
+            g.weatherIcon(kd.icon, cxCard + rOffX + padX + icoS * 0.5f, midY, icoS, P.ink, P.accent, P.plate);
+            const float tx0 = cxCard + rOffX + padX + icoS + 12.f * s * kH;
+            g.text(F_LIGHT, tFs, tx0, midY + g.capHeight(F_LIGHT, tFs) * 0.5f, tW, P.ink);
+            const float cx0 = tx0 + tWpx + 15.f * s * kH;
+            const float availTxt = std::max(60.f * s, cxCard + cardW - padX - (tx0 - rOffX + tWpx + 15.f * s * kH));
+            g.text(F_LIGHT, cFs, cx0, midY - 4.5f * s * kH, g.ellipsize(F_LIGHT, cFs, cW, availTxt), P.ink);
+            g.text(F_MONO, mFs, cx0, midY + g.capHeight(F_MONO, mFs) + 6.5f * s * kH, g.ellipsize(F_MONO, mFs, mW, availTxt, 0.12f), P.ink3, Align::Left, 0.12f);
+            if (!isSaver) addHit(*this, cxCard, wy, cardW, cardH, HIT_QUIET_WEATHER);
+        } else if (!st.geo.name.empty() && availH >= 38.f * s) {
+            const std::wstring pW = Ws(util::upper(st.geo.name));
+            const float cardW = std::min(W - 2.f * qm, g.textWidth(F_MONO, 12.f * s, pW, 0.14f) + 42.f * s);
+            const float rh = 44.f * s;
+            const float cxCard = (W - cardW) * 0.5f;
+            const float wy = std::min(dockSafeBot - rh, anchorTop + std::max(0.f, (availH - rh) * 0.18f));
+            const bool hovW = allowCardHover && mxC >= cxCard && mxC <= cxCard + cardW && myC >= wy && myC <= wy + rh;
+            const glassfx::Pose gpW = glass.pose(HIT_QUIET_WEATHER, cxCard, wy, cardW, rh, 16.f * s, s, hovW, true);
+            if (gpW.sheenA > 0.02f || gpW.bounceEnergy > 0.02f) {
+                g.fillRoundRect(gpW.x, gpW.y + 3.f * s, gpW.w, gpW.h, gpW.r, Color{0, 0, 0, (P.dark ? 0.22f : 0.09f) * clamp01(gpW.sheenA + gpW.bounceEnergy)});
+            }
+            g.fillRoundRect(gpW.x, gpW.y, gpW.w, gpW.h, gpW.r, cardBg);
+            g.strokeRoundRect(gpW.x + 0.5f, gpW.y + 0.5f, std::max(1.f, gpW.w - 1.f), std::max(1.f, gpW.h - 1.f), std::max(0.5f, gpW.r - 0.5f), mulA(P.line, 0.85f), std::max(1.f, s));
+            drawGlassEffects(c, HIT_QUIET_WEATHER, gpW, false, true);
+            g.text(F_MONO, 12.f * s, gpW.x + gpW.w * 0.5f, gpW.y + gpW.h * 0.5f + g.capHeight(F_MONO, 12.f * s) * 0.5f, pW, P.ink2, Align::Center, 0.14f);
+            if (!isSaver) addHit(*this, cxCard, wy, cardW, rh, HIT_QUIET_WEATHER);
+        }
+    }
     { Ctx c{g, *this, pal, W, H, s}; drawSpaceFront(c); }        // Galaxy: once a day, a saucer
     (void)s;
 }
@@ -341,7 +501,8 @@ void App::renderDock(Gfx& g, int w, int h) {
     struct B { std::wstring label; bool active; int id; };
     std::vector<B> bs = {{L"SKY", st.face == FACE_SKY, HIT_FACE0 + FACE_SKY}, {L"QUIET", st.face == FACE_QUIET, HIT_FACE0 + FACE_QUIET},
                          {L"TIMER", st.face == FACE_TIMER, HIT_FACE0 + FACE_TIMER}, {L"ALMANAC", st.face == FACE_ALMANAC, HIT_FACE0 + FACE_ALMANAC},
-                         {L"WIDGETS", st.face == FACE_WIDGETS, HIT_FACE0 + FACE_WIDGETS}, {L"FOCUS", st.face == FACE_FOCUS, HIT_FACE0 + FACE_FOCUS},
+                         {L"WORLD", st.face == FACE_WORLD, HIT_FACE0 + FACE_WORLD}, {L"FOCUS", st.face == FACE_FOCUS, HIT_FACE0 + FACE_FOCUS},
+                         {L"ASCII", st.face == FACE_ASCII, HIT_FACE0 + FACE_ASCII},
                          {L"|", false, 0},
                          {Ws(std::string("THEME ") + util::upper(themeName())), false, HIT_THEME}, {L"TOP", st.topmost, HIT_PIN},
                          {L"FULL", st.fullscreen, HIT_FULLSCREEN}, {L"SETTINGS", showSettings, HIT_SETTINGS}, {L"?", showHelp, HIT_HELP}};
@@ -389,6 +550,7 @@ void App::renderDock(Gfx& g, int w, int h) {
     din.idleSec = (float)std::max(0.0, now - lastMouseMove);
     din.dt = (float)dt;
     din.blocked = showSettings || showHelp || isSaver;
+    din.forceOpen = dockNav.active;
     din.overrideT = dockOverride;
     dockanim::State dst{dockT, dockTarget};
     const dockanim::Frame df = dockanim::step(din, dst);
@@ -437,6 +599,16 @@ void App::renderDock(Gfx& g, int w, int h) {
             faceSegs.push_back({bs[i].label, x, ws[i], bs[i].active, hitId, (uint64_t)bs[i].id});
             x += ws[i] + dockGap;
         }
+        if (dockNav.active && !dockNav.switched && df.contentA >= 0.60f) ++dockNav.seedFrames;
+        if (dockNav.active && dockNav.switched && !dockNav.pulseSent) {
+            for (const SegItem& seg : faceSegs) {
+                if (seg.glassKey == (uint64_t)(HIT_FACE0 + dockNav.targetFace)) {
+                    glass.onPress(seg.glassKey, seg.x + seg.w * 0.5f, btnY + bh * 0.5f, seg.x, btnY, seg.w, bh, 1.15f, false);
+                    dockNav.pulseSent = true;
+                    break;
+                }
+            }
+        }
         drawSlidingButtons(c, glassfx::SLIDE_DOCK_FACE, btnY, bh, faceSegs, F_MONO_M, dockFs, df.canHit);
         for (size_t i = sepIdx; i < bs.size(); ++i) {
             if (bs[i].label == L"|") {
@@ -474,7 +646,7 @@ void App::renderOverlays(Gfx& g, int w, int h) {
         const K ks[] = {
             {L"T", packs ? L"Cycle theme: all eleven, then your theme packs" : L"Cycle theme: all eleven"},
             {L"O", L"Switch between Sky Dome and live 3D Solar System Orrery (on Sky)"},
-            {L"Left  Right", packFaceKeys.empty() ? L"Switch face: Sky, Quiet, Timer, Almanac, Widgets, Focus  (1–6 also)" : L"Switch face: Sky, Quiet, Timer, Almanac, Widgets, Focus, then theme packs  (1–9 also)"},
+            {L"Left  Right", packFaceKeys.empty() ? L"Switch face: Sky, Quiet, Timer, Almanac, Widgets, Focus, ASCII  (1–7 also)" : L"Switch face: Sky, Quiet, Timer, Almanac, Widgets, Focus, ASCII, then theme packs  (1–9 also)"},
             {L"F   F11", L"Fullscreen  (double-click too, Esc leaves)"}, {L"Space", L"Start / pause Focus, timer, stopwatch or alarm; dismiss a ringing one"},
             {L"R   L", L"Reset  ·  stopwatch lap"}, {L"0–9", L"Type a time on Focus, Timer or Alarm, like a microwave"},
             {L"+   -", L"Adjust the timer or alarm by a minute  (Shift for more)"}, {L"S   C   H", L"Seconds on/off  ·  °C/°F  ·  12/24 hour"},

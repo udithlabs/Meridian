@@ -38,7 +38,7 @@ int gBudget = 0; double gBudgetAt = -1e18;
 // (Re)draws an image when its key changed, a couple per frame at most. True when there is an image to use.
 template <class Build> bool ensure(Ctx& c, Slot& s, uint64_t key, Build build) {
     if (c.a.now != gBudgetAt) { gBudgetAt = c.a.now; gBudget = std::max(1, c.a.spriteBudget); }
-    if (s.bmp.bmp && s.key == key) return true;
+    if (s.bmp.bmp && (s.key == key || c.a.resizing)) return true;
     if (s.failed == key || gBudget <= 0) return s.bmp.bmp != nullptr;
     --gBudget;
     Bitmap nb = build();
@@ -61,6 +61,7 @@ struct Kind { double slot, dur, lo, hi; float chance; int salt; };
 const Kind kMeteorA = {5.5, 0.88, 0.15, 4.3, 0.62f, 100};
 const Kind kMeteorB = {8.3, 0.72, 0.25, 7.1, 0.52f, 200};
 const Kind kComet   = {240.0, 15.0, 5.0, 215.0, 0.50f, 300};
+// @hidden
 // The saucer is not one of the slotted events: it flies once a day, for 9.0 seconds (~7 s on screen), at a moment in the local evening (19:00 to 23:00)
 // picked from the date (daily.h), so it is the same after a restart and never twice in a day. Pressing U calls it by hand, outside that.
 constexpr double kShipDur = 9.0; constexpr double kShipLo = 19.0, kShipHi = 23.0; constexpr int kShipSalt = 400;
@@ -87,6 +88,7 @@ double nextStart(const Kind& K, double t) {
 }
 bool spaceOn(const App& a) { return a.st.theme == THEME_GALAXY && a.st.spaceFx && (a.st.face == FACE_QUIET || a.st.face == FACE_SKY) && !a.packTheme(); }
 bool midnightOn(const App& a) { return a.st.theme == THEME_MIDNIGHT && (a.st.face == FACE_QUIET || a.st.face == FACE_SKY || a.st.face == FACE_FOCUS) && !a.packTheme(); }
+// @hidden
 bool shipOn(const App& a, double t, float& u, long long& k, uint64_t& flightId) {       // the saucer: today's flight, U key, or aliensarenuts (2x/min)
     if (!a.st.aliensEnabled) return false;
     if (a.alienAt > 0 && t >= a.alienAt && t <= a.alienAt + kShipDur) {
@@ -698,6 +700,7 @@ void drawComet(Ctx& c, long long k, float u, bool ignoreWeather = false) {
     g.fillCircle(hx, hy, std::max(1.6f, 2.0f * s), withA(rgb(0xFFFFFF), clamp01(env * cover)));
 }
 
+// @hidden
 // ---------------------------------------------------------------- the flying saucer
 // A sculpted metallic silver saucer with a crystal glass dome, a classic green pilot peering out,
 // plasma underside thruster ring, chasing rim beacons and a silky ion trail. Rendered at 3x supersampling for razor-sharp edges.
@@ -796,6 +799,7 @@ ShipAt shipAt(const Ctx& c, long long k, float u) {
     return r;
 }
 
+// @hidden
 void drawShip(Ctx& c, long long k, float u, uint64_t flightId) {
     Gfx& g = c.g; const float s = c.s, t = (float)c.a.now;
     const float L = std::floor(std::max(126.f * s, 0.108f * std::min(c.W, c.H * 1.8f)));
@@ -1076,6 +1080,7 @@ void drawSpaceBackdropOnly(Ctx& c) {
     if (activeAt(kComet, t, k, u) && tailsReady(c)) drawComet(c, k, u, true);
 }
 
+// @hidden
 // in front of everything, for a moment: the saucer
 void drawSpaceFront(Ctx& c) {
     App& a = c.a;

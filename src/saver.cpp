@@ -3,13 +3,17 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <reason.h>
 #include <shellapi.h>
 #include <cwctype>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <string>
+#include <vector>
 #include "saver.h"
 
 namespace saver {
@@ -29,9 +33,10 @@ bool g_haveBaseline = false;
 DWORD g_lastInput = 0;
 bool g_closing = false;
 
-// sleep: how long the saver may stay on the screen before the PC goes to sleep (0 = never), and when it came on (the PC's own clock, which
-// does not run while the PC sleeps, so a nap taken by Windows does not use up the time)
+// sleep or shut down: how long the saver may stay on the screen before the idle power action runs (0 = never), and when it came on
+// (the PC's own clock, which does not run while the PC sleeps, so a nap taken by Windows does not use up the time)
 ULONGLONG g_sleepMs = 0, g_startUnbiased = 0;
+IdleAction g_idleAction = IdleAction::Sleep;
 bool g_sleepNow = false;
 
 ULONGLONG unbiasedMs() {
@@ -43,66 +48,323 @@ ULONGLONG unbiasedMs() {
 const wchar_t* const kDesktopKey = L"Control Panel\\Desktop";
 const wchar_t* const kBackupKey = L"Software\\Meridian\\ScreenSaverBackup";
 const wchar_t* const kSaverKey = L"Software\\Meridian\\Saver";
+const wchar_t* const kSaverOwnerFile = L".meridian-saver-owner";
+const wchar_t* const kManifestFile = L".meridian-manifest";
 
-bool regGetStr(const wchar_t* key, const wchar_t* name, std::wstring& out, DWORD* typeOut = nullptr) {
-    HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return false;
+RegReadStatus regGetStrStatus(const wchar_t* key, const wchar_t* name, std::wstring& out, DWORD* typeOut = nullptr, const TestEnv* env = nullptr) {
+    out.clear();
+    if (env && env->getStr) return env->getStr(key, name, out, typeOut);
+    HKEY k = nullptr;
+    const LONG openR = RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_QUERY_VALUE, &k);
+    if (openR == ERROR_FILE_NOT_FOUND || openR == ERROR_PATH_NOT_FOUND) return RegReadStatus::Missing;
+    if (openR != ERROR_SUCCESS) return RegReadStatus::Error;
     wchar_t buf[2048];
     DWORD sz = sizeof buf - 2, type = 0;
     const LONG r = RegQueryValueExW(k, name, nullptr, &type, (LPBYTE)buf, &sz);
     RegCloseKey(k);
-    if (r != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) return false;
+    if (r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND) return RegReadStatus::Missing;
+    if (r != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) return RegReadStatus::Error;
     buf[sz / 2] = 0;
     out = buf;
     if (typeOut) *typeOut = type;                  // REG_SZ or REG_EXPAND_SZ; the text comes back as stored (a %SystemRoot% in it is not expanded)
-    return true;
+    return RegReadStatus::Ok;
 }
-bool regGetDword(const wchar_t* key, const wchar_t* name, DWORD& out) {
-    HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return false;
+bool regGetStr(const wchar_t* key, const wchar_t* name, std::wstring& out, DWORD* typeOut = nullptr, const TestEnv* env = nullptr) {
+    return regGetStrStatus(key, name, out, typeOut, env) == RegReadStatus::Ok;
+}
+RegReadStatus regGetDwordStatus(const wchar_t* key, const wchar_t* name, DWORD& out, const TestEnv* env = nullptr) {
+    out = 0;
+    if (env && env->getDword) return env->getDword(key, name, out);
+    HKEY k = nullptr;
+    const LONG openR = RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_QUERY_VALUE, &k);
+    if (openR == ERROR_FILE_NOT_FOUND || openR == ERROR_PATH_NOT_FOUND) return RegReadStatus::Missing;
+    if (openR != ERROR_SUCCESS) return RegReadStatus::Error;
     DWORD v = 0, sz = sizeof v, type = 0;
     const LONG r = RegQueryValueExW(k, name, nullptr, &type, (LPBYTE)&v, &sz);
     RegCloseKey(k);
-    if (r != ERROR_SUCCESS || type != REG_DWORD) return false;
+    if (r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND) return RegReadStatus::Missing;
+    if (r != ERROR_SUCCESS || type != REG_DWORD) return RegReadStatus::Error;
     out = v;
+    return RegReadStatus::Ok;
+}
+bool regSetStr(const wchar_t* key, const wchar_t* name, const std::wstring& v, DWORD type = REG_SZ, const TestEnv* env = nullptr) {
+    if (env && env->setStr) return env->setStr(key, name, v, type);
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, key, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
+    const LONG r = RegSetValueExW(k, name, 0, type == REG_EXPAND_SZ ? REG_EXPAND_SZ : REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+    return r == ERROR_SUCCESS;
+}
+bool regSetDword(const wchar_t* key, const wchar_t* name, DWORD v, const TestEnv* env = nullptr) {
+    if (env && env->setDword) return env->setDword(key, name, v);
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, key, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
+    const LONG r = RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE*)&v, sizeof v);
+    RegCloseKey(k);
+    return r == ERROR_SUCCESS;
+}
+bool regDelValue(const wchar_t* key, const wchar_t* name, const TestEnv* env = nullptr) {
+    if (env && env->delValue) return env->delValue(key, name);
+    HKEY k = nullptr;
+    const LONG openR = RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_SET_VALUE, &k);
+    if (openR == ERROR_FILE_NOT_FOUND || openR == ERROR_PATH_NOT_FOUND) return true;
+    if (openR != ERROR_SUCCESS) return false;
+    const LONG r = RegDeleteValueW(k, name);
+    RegCloseKey(k);
+    return r == ERROR_SUCCESS || r == ERROR_FILE_NOT_FOUND;
+}
+bool regDelTree(const wchar_t* key, const TestEnv* env = nullptr) {
+    if (env && env->delTree) return env->delTree(key);
+    const LONG r = RegDeleteTreeW(HKEY_CURRENT_USER, key);
+    return r == ERROR_SUCCESS || r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND;
+}
+
+// Reads the idle power action + timeout atomically from `IdlePolicy` (with legacy migration fallback ONLY when `IdlePolicy` is missing).
+// Fail-safe: any read error or corrupt value disarms the timer (0 minutes, Sleep) so an unintended early shutdown can never run (B01).
+bool readIdlePolicy(int& minutesOut, IdleAction& actionOut, const TestEnv* env = nullptr) {
+    minutesOut = 0;
+    actionOut = IdleAction::Sleep;
+    DWORD pol = 0;
+    const RegReadStatus pSt = regGetDwordStatus(kSaverKey, L"IdlePolicy", pol, env);
+    if (pSt == RegReadStatus::Error) return false;
+    if (pSt == RegReadStatus::Ok) {
+        if (!decodeIdlePolicy(pol, minutesOut, actionOut)) {
+            minutesOut = 0;
+            actionOut = IdleAction::Sleep;
+            return false;
+        }
+        return true;
+    }
+    // Legacy fallback (pre-IdlePolicy): verify BOTH values cleanly; fail safe disarmed on any read error or unknown action.
+    DWORD minVal = 0, actVal = 0;
+    const RegReadStatus mSt = regGetDwordStatus(kSaverKey, L"SleepAfterMinutes", minVal, env);
+    const RegReadStatus aSt = regGetDwordStatus(kSaverKey, L"IdleAction", actVal, env);
+    if (mSt == RegReadStatus::Error || aSt == RegReadStatus::Error) return false;
+    if (mSt == RegReadStatus::Missing || minVal == 0) return true;
+    if (aSt == RegReadStatus::Ok && actVal != 0u && actVal != 1u) return false;
+    minutesOut = (int)std::max<DWORD>(kSleepMinMinutes, std::min<DWORD>(kSleepMaxMinutes, minVal));
+    actionOut = (aSt == RegReadStatus::Ok && actVal == 1u) ? IdleAction::Shutdown : IdleAction::Sleep;
     return true;
 }
-void regSetStr(const wchar_t* key, const wchar_t* name, const std::wstring& v, DWORD type = REG_SZ) {
-    HKEY k;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, key, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
-    RegSetValueExW(k, name, 0, type == REG_EXPAND_SZ ? REG_EXPAND_SZ : REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
-    RegCloseKey(k);
-}
-void regDelValue(const wchar_t* key, const wchar_t* name) {
-    HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
-    RegDeleteValueW(k, name);
-    RegCloseKey(k);
-}
 
-// the sleep time from the registry, or 0 for never (a value outside 20 to 120 is pulled into that range)
-int sleepMinutesFromRegistry() {
-    DWORD v = 0;
-    if (!regGetDword(kSaverKey, L"SleepAfterMinutes", v) || v == 0) return 0;
-    return (int)std::max<DWORD>(kSleepMinMinutes, std::min<DWORD>(kSleepMaxMinutes, v));
-}
-
-std::wstring exeFolder() {
-    wchar_t b[MAX_PATH * 2];
-    const DWORD n = GetModuleFileNameW(nullptr, b, (DWORD)(sizeof b / sizeof b[0]));
-    if (n == 0 || n >= sizeof b / sizeof b[0]) return L"";
-    std::wstring p(b, n);
-    const size_t i = p.find_last_of(L"\\/");
-    return i == std::wstring::npos ? L"" : p.substr(0, i);
-}
-std::wstring exeFile() {
+std::wstring exeFile(const TestEnv* env = nullptr) {
+    if (env && !env->exePathOverride.empty()) return env->exePathOverride;
     wchar_t b[MAX_PATH * 2];
     const DWORD n = GetModuleFileNameW(nullptr, b, (DWORD)(sizeof b / sizeof b[0]));
     return n == 0 || n >= sizeof b / sizeof b[0] ? L"" : std::wstring(b, n);
 }
+std::wstring exeFolder(const TestEnv* env = nullptr) {
+    const std::wstring p = exeFile(env);
+    const size_t i = p.find_last_of(L"\\/");
+    return i == std::wstring::npos ? L"" : p.substr(0, i);
+}
+
+std::wstring unquoteAndExpand(std::wstring s) {
+    while (!s.empty() && (s.front() == L' ' || s.front() == L'\t')) s.erase(0, 1);
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'\t')) s.pop_back();
+    if (s.size() >= 2 && s.front() == L'"' && s.back() == L'"') s = s.substr(1, s.size() - 2);
+    if (s.find(L'%') != std::wstring::npos) {
+        wchar_t buf[MAX_PATH * 4];
+        const DWORD n = ExpandEnvironmentStringsW(s.c_str(), buf, (DWORD)(sizeof buf / sizeof buf[0]));
+        if (n > 0 && n < sizeof buf / sizeof buf[0]) s.assign(buf, n - 1);
+    }
+    return s;
+}
+
+std::wstring fullPathNorm(const std::wstring& p) {
+    if (p.empty()) return L"";
+    wchar_t buf[MAX_PATH * 4];
+    const DWORD n = GetFullPathNameW(p.c_str(), (DWORD)(sizeof buf / sizeof buf[0]), buf, nullptr);
+    std::wstring r = (n > 0 && n < sizeof buf / sizeof buf[0]) ? std::wstring(buf, n) : p;
+    while (r.size() > 3 && (r.back() == L'\\' || r.back() == L'/')) r.pop_back();
+    return r;
+}
+
+// Resolved file identity comparison (handles quotes, %ENV%, 8.3 short paths, and junctions) — matches setup/install.cpp (B10).
+bool sameFilePath(const std::wstring& aIn, const std::wstring& bIn) {
+    const std::wstring a = unquoteAndExpand(aIn), b = unquoteAndExpand(bIn);
+    if (a.empty() || b.empty()) return false;
+    if (_wcsicmp(fullPathNorm(a).c_str(), fullPathNorm(b).c_str()) == 0) return true;
+    HANDLE ha = CreateFileW(a.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE hb = CreateFileW(b.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (ha == INVALID_HANDLE_VALUE || hb == INVALID_HANDLE_VALUE) {
+        if (ha != INVALID_HANDLE_VALUE) CloseHandle(ha);
+        if (hb != INVALID_HANDLE_VALUE) CloseHandle(hb);
+        return false;
+    }
+    bool same = false;
+    BY_HANDLE_FILE_INFORMATION fa{}, fb{};
+    if (GetFileInformationByHandle(ha, &fa) && GetFileInformationByHandle(hb, &fb) &&
+        fa.dwVolumeSerialNumber != 0 && fb.dwVolumeSerialNumber != 0 &&
+        (fa.nFileIndexHigh != 0 || fa.nFileIndexLow != 0) &&
+        (fb.nFileIndexHigh != 0 || fb.nFileIndexLow != 0)) {
+        same = fa.dwVolumeSerialNumber == fb.dwVolumeSerialNumber &&
+               fa.nFileIndexHigh == fb.nFileIndexHigh && fa.nFileIndexLow == fb.nFileIndexLow;
+    } else {
+        auto finalOf = [](HANDLE h) -> std::wstring {
+            DWORD need = GetFinalPathNameByHandleW(h, nullptr, 0, VOLUME_NAME_DOS);
+            if (need == 0 || need >= 32768) return L"";
+            std::wstring buf(need, L'\0');
+            DWORD got = GetFinalPathNameByHandleW(h, &buf[0], need, VOLUME_NAME_DOS);
+            if (got == 0 || got >= need) return L"";
+            buf.resize(got);
+            while (buf.size() > 3 && (buf.back() == L'\\' || buf.back() == L'/')) buf.pop_back();
+            return buf;
+        };
+        const std::wstring pa = finalOf(ha), pb = finalOf(hb);
+        if (!pa.empty() && !pb.empty()) same = _wcsicmp(pa.c_str(), pb.c_str()) == 0;
+    }
+    CloseHandle(ha);
+    CloseHandle(hb);
+    return same;
+}
+
+uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t len) {
+    static uint32_t tbl[256];
+    static bool init = false;
+    if (!init) {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            tbl[i] = c;
+        }
+        init = true;
+    }
+    uint32_t c = crc ^ 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) c = tbl[(c ^ data[i]) & 0xFFu] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+
+enum class HashRes { Ok, Missing, Blocked };
+HashRes hashRegularFile(const std::wstring& path, uint32_t& sizeOut, uint32_t& crcOut, DWORD* errOut = nullptr) {
+    sizeOut = 0; crcOut = 0;
+    const DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        const DWORD e = GetLastError();
+        if (errOut) *errOut = e;
+        return (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? HashRes::Missing : HashRes::Blocked;
+    }
+    if (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+        if (errOut) *errOut = ERROR_ACCESS_DENIED;
+        return HashRes::Blocked;
+    }
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (errOut) *errOut = GetLastError();
+        return HashRes::Blocked;
+    }
+    uint8_t buf[16384];
+    DWORD got = 0;
+    uint64_t total = 0;
+    uint32_t crc = 0;
+    bool ok = true;
+    while (ReadFile(h, buf, sizeof buf, &got, nullptr)) {
+        if (got == 0) break;
+        total += got;
+        if (total > 0xFFFFFFFFull) { ok = false; break; }
+        crc = crc32Update(crc, buf, got);
+    }
+    if (ok && got != 0) ok = false;
+    const DWORD e = ok ? 0 : GetLastError();
+    CloseHandle(h);
+    if (!ok) { if (errOut) *errOut = e; return HashRes::Blocked; }
+    sizeOut = (uint32_t)total;
+    crcOut = crc;
+    return HashRes::Ok;
+}
+
+bool readSmallTextFile(const std::wstring& path, std::string& out) {
+    out.clear();
+    const DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return false;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > 1024 * 1024) { CloseHandle(h); return false; }
+    out.resize((size_t)sz.QuadPart);
+    DWORD got = 0;
+    const bool ok = sz.QuadPart == 0 || (ReadFile(h, &out[0], (DWORD)sz.QuadPart, &got, nullptr) != FALSE && got == (DWORD)sz.QuadPart);
+    CloseHandle(h);
+    if (!ok) out.clear();
+    return ok;
+}
+
+bool matchesSaverOwnerFile(const std::wstring& dir, uint32_t sz, uint32_t crc) {
+    std::string txt;
+    if (!readSmallTextFile(dir + L"\\" + kSaverOwnerFile, txt)) return false;
+    unsigned long fsz = 0, fcrc = 0;
+    return std::sscanf(txt.c_str(), "MERIDIAN_SAVER_V1\n%lu %lx", &fsz, &fcrc) == 2 &&
+           fsz == (unsigned long)sz && fcrc == (unsigned long)crc;
+}
+
+bool matchesInstallManifest(const std::wstring& dir, uint32_t sz, uint32_t crc) {
+    std::string txt;
+    if (!readSmallTextFile(dir + L"\\" + kManifestFile, txt)) return false;
+    size_t pos = 0;
+    while (pos < txt.size()) {
+        size_t end = txt.find('\n', pos);
+        if (end == std::string::npos) end = txt.size();
+        std::string ln = txt.substr(pos, end - pos);
+        if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+        pos = end < txt.size() ? end + 1 : txt.size();
+        int grp = 0; unsigned long fsz = 0, fcrc = 0; int used = 0;
+        if (std::sscanf(ln.c_str(), "FILE %d %lu %lx %n", &grp, &fsz, &fcrc, &used) == 3 && used > 0) {
+            const std::string rel = ln.substr((size_t)used);
+            if (_stricmp(rel.c_str(), "Meridian.scr") == 0 && fsz == (unsigned long)sz && fcrc == (unsigned long)crc) return true;
+        }
+    }
+    return false;
+}
+
+bool writeUniqueAtomicFile(const std::wstring& dir, const wchar_t* leafName, const uint8_t* data, size_t len, DWORD* errOut = nullptr) {
+    const std::wstring dst = dir + L"\\" + leafName;
+    const DWORD dstAttr = GetFileAttributesW(dst.c_str());
+    if (dstAttr != INVALID_FILE_ATTRIBUTES && (dstAttr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        if (errOut) *errOut = ERROR_ACCESS_DENIED;
+        return false;
+    }
+    static std::atomic<unsigned long long> seq{0};
+    HANDLE h = INVALID_HANDLE_VALUE;
+    std::wstring tmp;
+    DWORD err = 0;
+    for (int attempt = 0; attempt < 32 && h == INVALID_HANDLE_VALUE; ++attempt) {
+        tmp = dir + L"\\.meridian-s-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(++seq) + L".tmp";
+        h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+            err = GetLastError();
+            if (err != ERROR_FILE_EXISTS) { if (errOut) *errOut = err; return false; }
+        }
+    }
+    if (h == INVALID_HANDLE_VALUE) { if (errOut) *errOut = err; return false; }
+    size_t done = 0; bool ok = true;
+    while (done < len) {
+        DWORD w = 0;
+        if (!WriteFile(h, data + done, (DWORD)(len - done), &w, nullptr) || !w) { err = GetLastError(); ok = false; break; }
+        done += w;
+    }
+    if (ok && !FlushFileBuffers(h)) { err = GetLastError(); ok = false; }
+    CloseHandle(h);
+    if (!ok) { DeleteFileW(tmp.c_str()); if (errOut) *errOut = err; return false; }
+    if (dstAttr != INVALID_FILE_ATTRIBUTES && (dstAttr & FILE_ATTRIBUTE_READONLY)) SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);
+    bool moved = false;
+    for (int tries = 0; tries < 3 && !moved; ++tries) {
+        if (MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) { moved = true; break; }
+        err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) break;
+        Sleep(80);
+    }
+    if (!moved) { DeleteFileW(tmp.c_str()); if (errOut) *errOut = err; return false; }
+    return true;
+}
 
 // Windows reads SCRNSAVE.EXE again when it is told the user's settings changed (what Install-ScreenSaver.bat does with rundll32). Not waited for.
-void refreshWindowsSaver() {
+void refreshWindowsSaver(const TestEnv* env = nullptr) {
+    if (env && env->skipShell) return;
     wchar_t sysDir[MAX_PATH];
     const UINT sn = GetSystemDirectoryW(sysDir, MAX_PATH);
     if (sn == 0 || sn >= MAX_PATH) return;
@@ -118,28 +380,77 @@ void refreshWindowsSaver() {
     if (CreateProcessW(app.c_str(), cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
 }
 
-// Windows only starts files called .scr: make Meridian.scr (a copy of this exe) beside it, so that a running Meridian.exe is never locked by it
-bool makeScr(const std::wstring& exe, const std::wstring& scr, std::wstring* problem) {
-    const std::wstring tmp = scr + L".new";
-    SetFileAttributesW(tmp.c_str(), FILE_ATTRIBUTE_NORMAL);
-    bool ok = CopyFileW(exe.c_str(), tmp.c_str(), FALSE) != 0;
-    DWORD err = ok ? 0 : GetLastError();
-    if (ok) {
-        ok = MoveFileExW(tmp.c_str(), scr.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
-        if (!ok) err = GetLastError();
+// Windows only starts files called .scr: make Meridian.scr (a copy of this exe) beside it, verifying ownership before replacing any
+// existing Meridian.scr and using an exclusive unique staging file so user files like Meridian.scr.new are never touched (B02).
+bool makeScr(const std::wstring& dir, const std::wstring& exe, const std::wstring& scr, std::wstring* problem) {
+    uint32_t exeSz = 0, exeCrc = 0;
+    DWORD exeErr = 0;
+    if (hashRegularFile(exe, exeSz, exeCrc, &exeErr) != HashRes::Ok) {
+        if (problem) *problem = L"Meridian could not read its own executable to prepare Meridian.scr.";
+        return false;
     }
-    if (!ok) DeleteFileW(tmp.c_str());
-    if (ok) return true;
-    if (GetFileAttributesW(scr.c_str()) != INVALID_FILE_ATTRIBUTES) return true;       // could not refresh it (in use?), but an earlier copy is there
-    if (problem) *problem = err == ERROR_ACCESS_DENIED ? L"Meridian could not write Meridian.scr next to Meridian.exe (access denied). Move the Meridian folder somewhere you can write to."
-                                                       : L"Meridian could not write Meridian.scr next to Meridian.exe.";
-    return false;
+
+    uint32_t scrSz = 0, scrCrc = 0;
+    DWORD scrErr = 0;
+    const HashRes hr = hashRegularFile(scr, scrSz, scrCrc, &scrErr);
+    if (hr == HashRes::Blocked) {
+        if (problem) *problem = L"Meridian could not inspect the existing Meridian.scr in this folder. Close any program using it and try again.";
+        return false;
+    }
+    if (hr == HashRes::Ok) {
+        const bool sameAsExe = (scrSz == exeSz && scrCrc == exeCrc);
+        const bool owned = sameAsExe || matchesInstallManifest(dir, scrSz, scrCrc) || matchesSaverOwnerFile(dir, scrSz, scrCrc);
+        if (!owned) {
+            if (problem) *problem = L"An existing Meridian.scr in this folder does not belong to Meridian, so it was kept untouched. Move Meridian into its own folder to use Away.";
+            return false;
+        }
+        if (sameAsExe) {
+            char mark[64];
+            std::snprintf(mark, sizeof mark, "MERIDIAN_SAVER_V1\n%lu %08lx\n", (unsigned long)exeSz, (unsigned long)exeCrc);
+            (void)writeUniqueAtomicFile(dir, kSaverOwnerFile, reinterpret_cast<const uint8_t*>(mark), std::strlen(mark));
+            return true;
+        }
+    }
+
+    // Read exe bytes and write via exclusive CREATE_NEW temp file (never Meridian.scr.new).
+    HANDLE he = CreateFileW(exe.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (he == INVALID_HANDLE_VALUE) {
+        if (problem) *problem = L"Meridian could not read its own executable to create Meridian.scr.";
+        return false;
+    }
+    std::vector<uint8_t> bytes(exeSz);
+    DWORD got = 0;
+    size_t readOff = 0;
+    bool readOk = true;
+    while (readOff < bytes.size()) {
+        if (!ReadFile(he, bytes.data() + readOff, (DWORD)(bytes.size() - readOff), &got, nullptr) || !got) { readOk = false; break; }
+        readOff += got;
+    }
+    CloseHandle(he);
+    if (!readOk || readOff != bytes.size()) {
+        if (problem) *problem = L"Meridian could not read its own executable to create Meridian.scr.";
+        return false;
+    }
+
+    DWORD wErr = 0;
+    if (!writeUniqueAtomicFile(dir, L"Meridian.scr", bytes.data(), bytes.size(), &wErr)) {
+        if (problem) *problem = wErr == ERROR_ACCESS_DENIED ? L"Meridian could not write Meridian.scr next to Meridian.exe (access denied). Move the Meridian folder somewhere you can write to."
+                                                            : L"Meridian could not write Meridian.scr next to Meridian.exe.";
+        return false;
+    }
+    char mark[64];
+    std::snprintf(mark, sizeof mark, "MERIDIAN_SAVER_V1\n%lu %08lx\n", (unsigned long)exeSz, (unsigned long)exeCrc);
+    (void)writeUniqueAtomicFile(dir, kSaverOwnerFile, reinterpret_cast<const uint8_t*>(mark), std::strlen(mark));
+    return true;
 }
 
-void goToSleep() {
+void performIdlePowerAction(IdleAction action) {
 #ifdef MERIDIAN_DEV
-    if (const char* log = std::getenv("MERIDIAN_TEST_SLEEP_LOG")) {     // test builds: write a line instead of really sleeping
-        if (FILE* f = std::fopen(log, "a")) { std::fprintf(f, "SLEEP\n"); std::fclose(f); }
+    if (const char* log = std::getenv("MERIDIAN_TEST_SLEEP_LOG")) {     // test builds: write a line instead of really sleeping or shutting down
+        if (FILE* f = std::fopen(log, "a")) {
+            std::fprintf(f, "%s\n", action == IdleAction::Shutdown ? "SHUTDOWN" : "SLEEP");
+            std::fclose(f);
+        }
         return;
     }
 #endif
@@ -153,6 +464,11 @@ void goToSleep() {
             AdjustTokenPrivileges(token, FALSE, &tp, 0, nullptr, nullptr);
         }
         CloseHandle(token);
+    }
+    if (action == IdleAction::Shutdown) {
+        // Graceful, non-forced shutdown: Windows gives open apps with unsaved work its normal chance to save.
+        ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED);
+        return;
     }
     typedef BOOLEAN(WINAPI * SetSuspendStateFn)(BOOLEAN hibernate, BOOLEAN force, BOOLEAN disableWakeEvent);
     if (HMODULE m = LoadLibraryExW(L"powrprof.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
@@ -337,9 +653,17 @@ void begin(HINSTANCE inst, HWND clock) {
     SetTimer(clock, kTimerId, 250, nullptr);
     if (HANDLE t = CreateThread(nullptr, 0, watchdogProc, nullptr, 0, nullptr)) CloseHandle(t);
     g_startUnbiased = unbiasedMs();
-    g_sleepMs = (ULONGLONG)sleepMinutesFromRegistry() * 60000ull;
+    int sm = 0;
+    IdleAction ia = IdleAction::Sleep;
+    readIdlePolicy(sm, ia);
+    g_sleepMs = (ULONGLONG)sm * 60000ull;
+    g_idleAction = ia;
 #ifdef MERIDIAN_DEV
     if (const char* t = std::getenv("MERIDIAN_TEST_SLEEP_SECONDS")) g_sleepMs = (ULONGLONG)std::max(0, std::atoi(t)) * 1000ull;     // tests: seconds instead of minutes
+    if (const char* a = std::getenv("MERIDIAN_TEST_IDLE_ACTION")) {
+        if (_stricmp(a, "shutdown") == 0) g_idleAction = IdleAction::Shutdown;
+        else if (_stricmp(a, "sleep") == 0) g_idleAction = IdleAction::Sleep;
+    }
 #endif
 }
 
@@ -351,10 +675,14 @@ bool sleepTick(WPARAM timerId) {
     return true;
 }
 
+bool hasIdleTimer() {
+    return g_sleepMs > 0;
+}
+
 void finish() {
     if (!g_sleepNow) return;
     g_sleepNow = false;
-    goToSleep();
+    performIdlePowerAction(g_idleAction);
 }
 
 bool isInput(UINT msg, WPARAM wp, LPARAM lp) {
@@ -388,79 +716,168 @@ void configure(HWND parent) {
     if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
 }
 
-Away readAway() {
+Away readAway(const TestEnv* env) {
     Away a;
-    const std::wstring scr = exeFolder() + L"\\Meridian.scr";
+    const std::wstring dir = exeFolder(env);
+    const std::wstring scr = dir.empty() ? L"" : (dir + L"\\Meridian.scr");
     std::wstring cur, act, wait;
-    regGetStr(kDesktopKey, L"SCRNSAVE.EXE", cur);
-    regGetStr(kDesktopKey, L"ScreenSaveActive", act);
-    regGetStr(kDesktopKey, L"ScreenSaveTimeOut", wait);
-    a.on = !cur.empty() && _wcsicmp(cur.c_str(), scr.c_str()) == 0 && act != L"0";
+    regGetStr(kDesktopKey, L"SCRNSAVE.EXE", cur, nullptr, env);
+    regGetStr(kDesktopKey, L"ScreenSaveActive", act, nullptr, env);
+    regGetStr(kDesktopKey, L"ScreenSaveTimeOut", wait, nullptr, env);
+    a.on = !scr.empty() && !cur.empty() && sameFilePath(cur, scr) && act != L"0";
     const int m = _wtoi(wait.c_str()) / 60;
     if (m >= 1) a.minutes = m;
-    a.sleepMinutes = sleepMinutesFromRegistry();
+    readIdlePolicy(a.sleepMinutes, a.idleAction, env);
     return a;
 }
 
-void setAwayMinutes(int minutes) {
+void setAwayMinutes(int minutes, const TestEnv* env) {
     minutes = std::max(kAwayMinMinutes, std::min(kAwayMaxMinutes, minutes));
+    if (env && env->skipShell) {
+        regSetStr(kDesktopKey, L"ScreenSaveTimeOut", std::to_wstring(minutes * 60), REG_SZ, env);
+        return;
+    }
     if (!SystemParametersInfoW(SPI_SETSCREENSAVETIMEOUT, (UINT)(minutes * 60), nullptr, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE))
-        regSetStr(kDesktopKey, L"ScreenSaveTimeOut", std::to_wstring(minutes * 60));
+        regSetStr(kDesktopKey, L"ScreenSaveTimeOut", std::to_wstring(minutes * 60), REG_SZ, env);
+}
+
+bool setIdlePolicy(int minutes, IdleAction action, const TestEnv* env) {
+    // Snapshot prior values so any partial write failure restores the exact previous pair (never a torn action+timeout) (B01).
+    DWORD prevPol = 0, prevMin = 0, prevAct = 0;
+    const RegReadStatus pSt = regGetDwordStatus(kSaverKey, L"IdlePolicy", prevPol, env);
+    const RegReadStatus mSt = regGetDwordStatus(kSaverKey, L"SleepAfterMinutes", prevMin, env);
+    const RegReadStatus aSt = regGetDwordStatus(kSaverKey, L"IdleAction", prevAct, env);
+
+    if (minutes <= 0) {
+        // Atomically disarm IdlePolicy first so the saver can never observe a stale armed action/timeout.
+        if (!regSetDword(kSaverKey, L"IdlePolicy", encodeIdlePolicy(0, IdleAction::Sleep), env)) return false;
+        const bool dMin = regDelValue(kSaverKey, L"SleepAfterMinutes", env);
+        const bool dAct = regDelValue(kSaverKey, L"IdleAction", env);
+        if (!dMin || !dAct) return false; // IdlePolicy remains safely disarmed on disk!
+        return regDelValue(kSaverKey, L"IdlePolicy", env);
+    }
+
+    const int clamped = std::max(kSleepMinMinutes, std::min(kSleepMaxMinutes, minutes));
+    const DWORD nextPol = encodeIdlePolicy(clamped, action);
+    if (!regSetDword(kSaverKey, L"IdlePolicy", nextPol, env)) return false;
+
+    const bool okMin = regSetDword(kSaverKey, L"SleepAfterMinutes", (DWORD)clamped, env);
+    const bool okAct = okMin && regSetDword(kSaverKey, L"IdleAction", action == IdleAction::Shutdown ? 1u : 0u, env);
+    if (okMin && okAct) return true;
+
+    // Roll back to the complete prior pair (or safely disarm IdlePolicy if restoration itself fails).
+    bool polRestored = false;
+    if (pSt == RegReadStatus::Ok) polRestored = regSetDword(kSaverKey, L"IdlePolicy", prevPol, env);
+    else if (pSt == RegReadStatus::Missing) polRestored = regDelValue(kSaverKey, L"IdlePolicy", env);
+    if (!polRestored) (void)regSetDword(kSaverKey, L"IdlePolicy", encodeIdlePolicy(0, IdleAction::Sleep), env);
+    if (mSt == RegReadStatus::Ok) (void)regSetDword(kSaverKey, L"SleepAfterMinutes", prevMin, env);
+    else if (mSt == RegReadStatus::Missing) (void)regDelValue(kSaverKey, L"SleepAfterMinutes", env);
+    if (aSt == RegReadStatus::Ok) (void)regSetDword(kSaverKey, L"IdleAction", prevAct, env);
+    else if (aSt == RegReadStatus::Missing) (void)regDelValue(kSaverKey, L"IdleAction", env);
+    return false;
 }
 
 void setSleepAfter(int minutes) {
-    HKEY k;
-    if (minutes <= 0) { regDelValue(kSaverKey, L"SleepAfterMinutes"); return; }
-    minutes = std::max(kSleepMinMinutes, std::min(kSleepMaxMinutes, minutes));
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSaverKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
-    const DWORD v = (DWORD)minutes;
-    RegSetValueExW(k, L"SleepAfterMinutes", 0, REG_DWORD, (const BYTE*)&v, sizeof v);
-    RegCloseKey(k);
+    int curMin = 0; IdleAction curAct = IdleAction::Sleep;
+    readIdlePolicy(curMin, curAct);
+    (void)setIdlePolicy(minutes, curAct);
 }
 
-bool setAway(bool on, int minutes, std::wstring* problem) {
-    const std::wstring dir = exeFolder(), scr = dir + L"\\Meridian.scr";
-    if (dir.empty()) { if (problem) *problem = L"Meridian could not find its own folder."; return false; }
-    std::wstring cur;
+void setIdleAction(IdleAction action) {
+    int curMin = 0; IdleAction curAct = IdleAction::Sleep;
+    readIdlePolicy(curMin, curAct);
+    if (curMin <= 0) return;
+    (void)setIdlePolicy(curMin, action);
+}
+
+bool setAway(bool on, int minutes, std::wstring* problem, const TestEnv* env) {
+    const std::wstring exe = exeFile(env), dir = exeFolder(env), scr = dir.empty() ? L"" : (dir + L"\\Meridian.scr");
+    if (dir.empty() || exe.empty()) { if (problem) *problem = L"Meridian could not find its own folder."; return false; }
+    std::wstring cur, prevAct, prevWait;
     DWORD curType = REG_SZ;
-    regGetStr(kDesktopKey, L"SCRNSAVE.EXE", cur, &curType);
+    const RegReadStatus curSt = regGetStrStatus(kDesktopKey, L"SCRNSAVE.EXE", cur, &curType, env);
+    if (curSt == RegReadStatus::Error) {
+        if (problem) *problem = L"Windows denied reading the current screen saver setting.";
+        return false;
+    }
+    const bool hadCur = (curSt == RegReadStatus::Ok);
+    const bool hadAct = regGetStr(kDesktopKey, L"ScreenSaveActive", prevAct, nullptr, env);
+    const bool hadWait = regGetStr(kDesktopKey, L"ScreenSaveTimeOut", prevWait, nullptr, env);
+
     if (on) {
-        if (!makeScr(exeFile(), scr, problem)) return false;
-        const size_t slash = cur.find_last_of(L"\\/");
-        const std::wstring curName = slash == std::wstring::npos ? cur : cur.substr(slash + 1);
-        if (_wcsicmp(curName.c_str(), L"Meridian.scr") != 0) {            // what was there before is remembered (an earlier Meridian setting is not "before")
-            std::wstring act, wait;
-            regGetStr(kDesktopKey, L"ScreenSaveActive", act);
-            regGetStr(kDesktopKey, L"ScreenSaveTimeOut", wait);
-            RegDeleteTreeW(HKEY_CURRENT_USER, kBackupKey);
-            regSetStr(kBackupKey, L"Saved", L"1");
-            if (!cur.empty()) { regSetStr(kBackupKey, L"Scr", cur); regSetStr(kBackupKey, L"ScrType", curType == REG_EXPAND_SZ ? L"REG_EXPAND_SZ" : L"REG_SZ"); }   // (a saver stored with %SystemRoot% goes back the same way)
-            if (!act.empty()) regSetStr(kBackupKey, L"Active", act);
-            if (!wait.empty()) regSetStr(kBackupKey, L"Wait", wait);
+        if (!makeScr(dir, exe, scr, problem)) return false;
+        // B10: Compare full resolved file identity (never basename alone) so an external folder's Meridian.scr is backed up and restored!
+        const bool savingPrior = !sameFilePath(cur, scr);
+        if (savingPrior) {
+            regDelTree(kBackupKey, env);
+            bool bkOk = regSetStr(kBackupKey, L"Saved", L"1", REG_SZ, env);
+            if (bkOk && !cur.empty()) {
+                bkOk = regSetStr(kBackupKey, L"Scr", cur, REG_SZ, env) &&
+                       regSetStr(kBackupKey, L"ScrType", curType == REG_EXPAND_SZ ? L"REG_EXPAND_SZ" : L"REG_SZ", REG_SZ, env);
+            }
+            if (bkOk && !prevAct.empty()) bkOk = regSetStr(kBackupKey, L"Active", prevAct, REG_SZ, env);
+            if (bkOk && !prevWait.empty()) bkOk = regSetStr(kBackupKey, L"Wait", prevWait, REG_SZ, env);
+            if (!bkOk) {
+                regDelTree(kBackupKey, env);
+                if (problem) *problem = L"Windows rejected saving your previous screen saver backup.";
+                return false;
+            }
         }
-        regSetStr(kDesktopKey, L"SCRNSAVE.EXE", scr);
-        regSetStr(kDesktopKey, L"ScreenSaveActive", L"1");
-        setAwayMinutes(minutes);
-        refreshWindowsSaver();
+        const std::wstring timeoutStr = std::to_wstring(std::max(kAwayMinMinutes, std::min(kAwayMaxMinutes, minutes)) * 60);
+        const bool ok = regSetStr(kDesktopKey, L"SCRNSAVE.EXE", scr, REG_SZ, env) &&
+                        regSetStr(kDesktopKey, L"ScreenSaveActive", L"1", REG_SZ, env) &&
+                        regSetStr(kDesktopKey, L"ScreenSaveTimeOut", timeoutStr, REG_SZ, env);
+        if (!ok) {
+            bool restored = true;
+            if (hadCur && !cur.empty()) restored &= regSetStr(kDesktopKey, L"SCRNSAVE.EXE", cur, curType == REG_EXPAND_SZ ? REG_EXPAND_SZ : REG_SZ, env);
+            else restored &= regDelValue(kDesktopKey, L"SCRNSAVE.EXE", env);
+            if (hadAct) restored &= regSetStr(kDesktopKey, L"ScreenSaveActive", prevAct, REG_SZ, env);
+            else restored &= regDelValue(kDesktopKey, L"ScreenSaveActive", env);
+            if (hadWait) restored &= regSetStr(kDesktopKey, L"ScreenSaveTimeOut", prevWait, REG_SZ, env);
+            else restored &= regDelValue(kDesktopKey, L"ScreenSaveTimeOut", env);
+            if (savingPrior && restored) regDelTree(kBackupKey, env);
+            if (problem) *problem = L"Windows rejected enabling the Meridian screen saver.";
+            return false;
+        }
+        if (!env || !env->skipShell) {
+            SystemParametersInfoW(SPI_SETSCREENSAVEACTIVE, TRUE, nullptr, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+            SystemParametersInfoW(SPI_SETSCREENSAVETIMEOUT, (UINT)(std::max(kAwayMinMinutes, std::min(kAwayMaxMinutes, minutes)) * 60), nullptr, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+        }
+        refreshWindowsSaver(env);
         return true;
     }
-    if (_wcsicmp(cur.c_str(), scr.c_str()) == 0) {                          // only while Windows still points at this copy of Meridian.scr
+
+    if (sameFilePath(cur, scr)) {                          // only while Windows still points at THIS copy of Meridian.scr
         std::wstring saved, was, wasType, act, wait;
-        regGetStr(kBackupKey, L"Saved", saved);
+        regGetStr(kBackupKey, L"Saved", saved, nullptr, env);
+        bool ok = true;
         if (saved == L"1") {
-            regGetStr(kBackupKey, L"Scr", was);
-            regGetStr(kBackupKey, L"ScrType", wasType);
-            regGetStr(kBackupKey, L"Active", act);
-            regGetStr(kBackupKey, L"Wait", wait);
-            if (!was.empty()) regSetStr(kDesktopKey, L"SCRNSAVE.EXE", was, wasType == L"REG_EXPAND_SZ" ? REG_EXPAND_SZ : REG_SZ); else regDelValue(kDesktopKey, L"SCRNSAVE.EXE");
-            regSetStr(kDesktopKey, L"ScreenSaveActive", act.empty() ? L"0" : act);
-            if (!wait.empty()) regSetStr(kDesktopKey, L"ScreenSaveTimeOut", wait);
+            regGetStr(kBackupKey, L"Scr", was, nullptr, env);
+            regGetStr(kBackupKey, L"ScrType", wasType, nullptr, env);
+            regGetStr(kBackupKey, L"Active", act, nullptr, env);
+            regGetStr(kBackupKey, L"Wait", wait, nullptr, env);
+            if (!was.empty()) ok &= regSetStr(kDesktopKey, L"SCRNSAVE.EXE", was, wasType == L"REG_EXPAND_SZ" ? REG_EXPAND_SZ : REG_SZ, env);
+            else ok &= regDelValue(kDesktopKey, L"SCRNSAVE.EXE", env);
+            ok &= regSetStr(kDesktopKey, L"ScreenSaveActive", act.empty() ? L"0" : act, REG_SZ, env);
+            if (!wait.empty()) ok &= regSetStr(kDesktopKey, L"ScreenSaveTimeOut", wait, REG_SZ, env);
         } else {
-            regDelValue(kDesktopKey, L"SCRNSAVE.EXE");
-            regSetStr(kDesktopKey, L"ScreenSaveActive", L"0");
+            ok &= regDelValue(kDesktopKey, L"SCRNSAVE.EXE", env);
+            ok &= regSetStr(kDesktopKey, L"ScreenSaveActive", L"0", REG_SZ, env);
         }
-        refreshWindowsSaver();
-        RegDeleteTreeW(HKEY_CURRENT_USER, kBackupKey);
+        if (!ok) {
+            if (problem) *problem = L"Windows rejected restoring your earlier screen saver setting.";
+            return false;
+        }
+        if (!env || !env->skipShell) {
+            const BOOL restoreAct = (saved == L"1" && !was.empty() && act != L"0") ? TRUE : FALSE;
+            SystemParametersInfoW(SPI_SETSCREENSAVEACTIVE, (UINT)restoreAct, nullptr, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+            if (saved == L"1" && !wait.empty()) {
+                const int wSec = _wtoi(wait.c_str());
+                if (wSec > 0) SystemParametersInfoW(SPI_SETSCREENSAVETIMEOUT, (UINT)wSec, nullptr, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+            }
+        }
+        refreshWindowsSaver(env);
+        regDelTree(kBackupKey, env);
     }
     return true;
 }

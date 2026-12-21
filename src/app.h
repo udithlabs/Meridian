@@ -17,6 +17,7 @@
 #include "storms.h"
 #include "quakes.h"
 #include "spacewx.h"
+#include "world_data.h"
 #include "util.h"
 #include "themes.h"
 #include "textedit.h"
@@ -25,7 +26,7 @@
 namespace app {
 
 enum PanelId { PANEL_TODAY = 0, PANEL_EVENTS, PANEL_HOLIDAYS, PANEL_WORLD, PANEL_PINNED, PANEL_COUNT };
-enum Face { FACE_SKY = 0, FACE_QUIET, FACE_TIMER, FACE_ALMANAC, FACE_WIDGETS, FACE_FOCUS, FACE_COUNT,
+enum Face { FACE_SKY = 0, FACE_QUIET, FACE_TIMER, FACE_ALMANAC, FACE_WORLD, FACE_FOCUS, FACE_ASCII, FACE_COUNT,
             FACE_PACK = 100 };              // an extra tab brought by a theme pack (Settings::facePack says which); not counted in FACE_COUNT
 enum WidgetId { WG_WORLD = 0, WG_MONTH, WG_SYSTEM, WG_NOTE, WG_COUNTDOWN, WG_PHASES, WG_WEEK,
                 WG_TODAY, WG_HOLIDAYS, WG_HOURLY, WG_DAYLIGHT, WG_SKY, WG_AIR, WG_YEAR, WG_ORRERY, WG_COUNT };
@@ -38,14 +39,31 @@ bool lookupWinTzOffset(const std::string& winOrIanaTz, double unixSec, int& offS
 std::string ianaToWinTz(const std::string& iana);
 std::string resolvePlaceWinTz(const std::string& name, double lat, double lon);
 bool mayBeLegacyPlaceGuess(const astro::Geo& geo);
-enum ThemeMode { THEME_AUTO = 0, THEME_DAY, THEME_DUSK, THEME_NIGHT, THEME_EMBER, THEME_DAWN, THEME_SUNSET, THEME_SUNLIT, THEME_SUNLIT2, THEME_GALAXY, THEME_MIDNIGHT, THEME_COUNT };
+enum ThemeMode {
+    THEME_AUTO = 0, THEME_DAY, THEME_DUSK, THEME_NIGHT, THEME_EMBER, THEME_DAWN, THEME_SUNSET, THEME_SUNLIT, THEME_SUNLIT2, THEME_GALAXY, THEME_MIDNIGHT,
+    // Curated color palettes (7 light & glass + 9 dark & vivid; enum IDs 0..10 never move so existing settings.ini stays compatible)
+    THEME_SERENE_MIST, THEME_MINT_BREEZE, THEME_ARCTIC_BLOOM, THEME_AURORA_BLEND, THEME_MATCHA_LATTE, THEME_ROSE_GOLD, THEME_IVORY_TAUPE,
+    THEME_AURORA_NIGHT, THEME_PEACOCK, THEME_FOREST_GLOW, THEME_ABYSS, THEME_MIDNIGHT_BLOOM, THEME_AFTERGLOW, THEME_NEON_TOKYO, THEME_CHERRY_COLA, THEME_STEEL_SLATE,
+    THEME_COUNT
+};
+constexpr int THEME_CLASSIC_COUNT = 11;
 // the order themes are offered in (the numbers above are what settings.ini stores, so they never move)
-constexpr int THEME_ORDER[THEME_COUNT] = {THEME_AUTO, THEME_DAY, THEME_SUNLIT, THEME_SUNLIT2, THEME_DAWN, THEME_SUNSET, THEME_DUSK, THEME_NIGHT, THEME_MIDNIGHT, THEME_GALAXY, THEME_EMBER};
+constexpr int THEME_ORDER[THEME_COUNT] = {
+    THEME_AUTO, THEME_DAY, THEME_SUNLIT, THEME_SUNLIT2, THEME_DAWN, THEME_SUNSET, THEME_DUSK, THEME_NIGHT, THEME_MIDNIGHT, THEME_GALAXY, THEME_EMBER,
+    THEME_SERENE_MIST, THEME_MINT_BREEZE, THEME_ARCTIC_BLOOM, THEME_AURORA_BLEND, THEME_MATCHA_LATTE, THEME_ROSE_GOLD, THEME_IVORY_TAUPE,
+    THEME_AURORA_NIGHT, THEME_PEACOCK, THEME_FOREST_GLOW, THEME_ABYSS, THEME_MIDNIGHT_BLOOM, THEME_AFTERGLOW, THEME_NEON_TOKYO, THEME_CHERRY_COLA, THEME_STEEL_SLATE
+};
 inline int themeSlot(int theme) { for (int i = 0; i < THEME_COUNT; ++i) if (THEME_ORDER[i] == theme) return i; return 0; }
 
+enum ClockFontStyle { CF_SORA = 0, CF_OUTFIT, CF_JAKARTA, CF_GROTESK, CF_SERIF, CF_MONO, CF_COUNT };
+inline const char* clockFontName(int f) {
+    static const char* const kNames[CF_COUNT] = {"Sora", "Outfit", "Jakarta", "Grotesk", "Serif", "Mono"};
+    return kNames[(f >= 0 && f < CF_COUNT) ? f : 0];
+}
+
 // The version shown in Settings > About. Change it here (and in src/app.rc) when you make a new build.
-constexpr const char* MERIDIAN_VERSION = "3.0.5.3";
-constexpr const char* MERIDIAN_CODENAME = "Beacon";
+constexpr const char* MERIDIAN_VERSION = "3.0.5.4";
+constexpr const char* MERIDIAN_CODENAME = "Atlas";
 // An "edition" is a name for one hand-made line of the app (the Astra Edition is another one). It is shown in Settings > About and in the setup.
 constexpr const char* MERIDIAN_EDITION = "Sonnet Edition";
 
@@ -53,6 +71,7 @@ inline constexpr std::size_t kMaxSavedPlaces = 200;
 
 struct Settings {
     int theme = THEME_AUTO;
+    int clockFont = CF_SORA;                // minimalist clock display typeface (0 Sora default, 1 Outfit, 2 Plus Jakarta Sans, 3 Space Grotesk, 4 Serif, 5 Mono)
     int face = FACE_SKY;
     bool h24 = false;
     bool seconds = true;
@@ -61,6 +80,7 @@ struct Settings {
     bool poya = true;
     bool pixelShift = true;
     bool keepAwake = true;
+    bool saverKeepAwake = true;             // default true: screen saver keeps display & PC awake until wake or Away timer (opt-in override in Settings > Away)
     bool topmost = false;
     bool fullscreen = false;
     float brightness = 1.0f;
@@ -72,6 +92,7 @@ struct Settings {
     bool placeLocalTime = false;            // when viewing a saved place (N), show the clock in that place's own local timezone
     bool useGps = false;                    // opt-in true system GPS/Wi-Fi location (off by default: uses network IP lookup only)
     int focusFx = 1;                        // Focus tab ambient backdrop: 0 off, 1 live, 2 rain, 3 snow, 4 clouds, 5 fog, 6 storm, 7 stars, 8 blizzard, 9 drizzle, 10 sleet, 11 hail, 12 gale, 13 midnight, 14 aurora
+    int focusStyle = 0;                     // Focus tab style: 0 Focus Studio (default), 1 Incense Focus (Blind Focus GPU smoke)
     int winX = -1, winY = -1, winW = 1280, winH = 720;
     std::vector<today::CustomEvent> events;
     std::vector<astro::Geo> places;
@@ -115,7 +136,7 @@ struct Settings {
     float quietStrength = 1.0f;             // 0.5..2: how strong the Quiet-face weather is drawn
     int quietPreview = 0;                   // 0 live weather, 1 clouds, 2 wind, 3 clouds and wind, 4 rain, 5 tornado storm, 6 thunder with no rain, 7 thunderstorm with rain, 8 fog, 9 sun flare, 10 snow, 11 blizzard
     bool spaceFx = true;                    // Midnight: the stars, meteors, comet and saucer behind the Quiet and Sky faces
-    bool aliensEnabled = true;              // hidden toggle on Settings > About (aliensdontexist / aliensdoexisit)
+    bool aliensEnabled = true;              // @hidden hidden toggle on Settings > About (aliensdontexist / aliensdoexisit)
     bool skyRain = true;                    // rain & snow fall behind the map on the Sky face too
     bool quietSmooth = true;                // rain and wind on the screen's own beat (60 fps and more); off: 30 frames a second, lighter on a laptop battery
     bool quietFlare = true;                 // a soft sun flare from the side the Sun is on, in the morning and the evening (Quiet face)
@@ -139,6 +160,38 @@ struct Settings {
     bool auroraAuto = true;                 // draw live aurora on Quiet/Sky when NOAA Kp geomagnetic storms reach the sky
     bool glassDrops = true;                 // physical surface-tension raindrops on Focus glass cards & wet-horizon clock reflections on Quiet
     int skyViewMode = 0;                    // 0 = Sky Dome, 1 = Live Solar System Orrery
+    // ASCII tab & New Year typographic ASCII settings (persisted under [ascii] in settings.ini)
+    int asciiAnim = 4;                      // 0 Vertical Roll, 1 Liquid Wave, 2 Blur Dissolve, 3 Clean Cipher, 4 Sonnet
+    int asciiFont = 1;                      // 0 DM Mono, 1 Sora Medium, 2 Sora Light, 3 Vector SDF
+    int asciiMood = 0;                      // 0 Abyssal Pearl, 1 Champagne Amber, 2 Aurora Mint
+    bool asciiHover = true;                 // interactive chromatic hover wake on main ASCII numerals
+    bool asciiSharks = true;                // live ASCII sharks ocean backdrop on ASCII & New Year tabs
+    bool asciiDebloat = false;              // hide all three bottom instrument tiles on the ASCII tab (off by default)
+    int asciiWorldFace = 0;                 // 0 Digital (pixel HH:MM, no seconds), 1 Analog (pixel clock dial, no seconds)
+    int asciiWorldCity = 6;                 // world clock landmark country index on the ASCII tab (0..10; 6 = UAE/Dubai)
+    int asciiWxPreview = 0;                 // 0 live weather (a.wx), 1..16 interactive ASCII weather diorama preview
+    // World tab (live orbital & cartographic earth monitor — persisted under [world] in settings.ini)
+    bool worldSatIss = true;                // International Space Station (NORAD 25544)
+    bool worldSatCss = true;                // Tiangong / Chinese Space Station (NORAD 48274)
+    bool worldSatHubble = true;             // Hubble Space Telescope (NORAD 20580)
+    bool worldSatNoaa20 = false;            // NOAA-20 Polar Weather Satellite (NORAD 43013)
+    bool worldSatTerra = false;             // NASA Terra Earth Observer (NORAD 25994)
+    bool worldCrew = true;                  // People in space count & next ISS orbital pass
+    bool worldIssChime = false;             // Soft bell chime when the ISS crosses your local sky
+    bool worldStorms = true;                // Mirrors stormWatch (shared single GDACS/EONET feed; off = zero storm requests)
+    bool worldQuakes = false;               // Mirrors quakeWatch (shared single USGS feed; off by default = zero seismic requests)
+    bool worldAurora = true;                // Live NOAA polar aurora oval glow
+    bool worldTerminator = true;            // Day/Night terminator, golden sunrise/sunset edges & night city lights
+    bool worldDawnGreetings = false;        // Legacy INI key retained for config compatibility (removed from map)
+    bool worldPolarCaps = true;             // Midnight sun & polar night caps from real solar declination
+    bool worldSolstice = true;              // Subsolar point, tropics & seasonal "days growing longer" caption
+    bool worldEclipse = true;               // Moon's real shadow path across Earth during a solar eclipse
+    bool worldMeteors = true;               // Faint shooting stars on the night side (denser during showers)
+    bool worldTides = true;                 // Sublunar Moon marker, tidal ring & spring/neap tide note
+    bool worldOnThisDay = true;             // Calm historical/science "On this day" pin at its real location
+    bool worldMigrations = false;           // Seasonal wildlife migration trails moving in current-month direction
+    bool worldBreathing = false;            // Slow 5s-in / 5s-out calm breathing halo around the clock
+    bool worldEarthImg = false;             // Opt-in NASA GIBS VIIRS Black Marble night-lights backdrop
 };
 
 // a set of pages that take turns on screen (the Sky panel and the Widgets face each have one)
@@ -188,12 +241,13 @@ constexpr double TIMER_MIN_SEC = 1.0, TIMER_MAX_SEC = 99.0 * 3600 + 59 * 60 + 59
 struct HitRect { float x, y, w, h; int id; };
 struct EventHit { float x, y, w, h; int idx; bool round; };      // hover target for a sky event (screen coordinates)
 struct HolHit { float x, y, w, h; int key; };                      // hover target for a holiday date (key = y*10000 + m*100 + d)
-enum Cmd { CMD_TOPMOST = 1, CMD_FULLSCREEN, CMD_KEEPAWAKE, CMD_WEATHER_CFG, CMD_WEATHER_REFRESH, CMD_GEO, CMD_GEO_SOON, CMD_SAVE, CMD_SAVE_NOW, CMD_OPEN_INI, CMD_OPEN_LOG, CMD_STORM_CFG, CMD_OPEN_THEMES, CMD_RESCAN_THEMES, CMD_STORM_REFRESH, CMD_SPACEWX_CFG, CMD_SPACEWX_REFRESH, CMD_LOCATE, CMD_OPEN_LOCATION_SETTINGS, CMD_OPEN_HOLIDAYS, CMD_QUAKE_CFG, CMD_QUAKE_REFRESH, CMD_QUAKE_TEST, CMD_QUAKE_DISMISS };
+enum Cmd { CMD_TOPMOST = 1, CMD_FULLSCREEN, CMD_KEEPAWAKE, CMD_WEATHER_CFG, CMD_WEATHER_REFRESH, CMD_GEO, CMD_GEO_SOON, CMD_SAVE, CMD_SAVE_NOW, CMD_OPEN_INI, CMD_OPEN_LOG, CMD_STORM_CFG, CMD_OPEN_THEMES, CMD_RESCAN_THEMES, CMD_STORM_REFRESH, CMD_SPACEWX_CFG, CMD_SPACEWX_REFRESH, CMD_LOCATE, CMD_OPEN_LOCATION_SETTINGS, CMD_OPEN_HOLIDAYS, CMD_QUAKE_CFG, CMD_QUAKE_REFRESH, CMD_QUAKE_TEST, CMD_QUAKE_DISMISS, CMD_WORLD_CFG };
 enum HitId { HIT_ACTION0 = 1000, HIT_FACE0 = 100, HIT_THEME = 200, HIT_THEME_PREV = 205, HIT_FULLSCREEN = 201, HIT_HELP = 202, HIT_PIN = 203, HIT_SETTINGS = 204, HIT_DOCK_BG = 206,
              HIT_TAB0 = 300, HIT_PRESET0 = 320, HIT_START = 340, HIT_RESET = 341, HIT_LAP = 342,
              HIT_FPRESET0 = 360, HIT_FSTART = 370, HIT_FRESET = 371, HIT_FOCUSFX0 = 500,
              HIT_SKY_VIEW_DOME = 520, HIT_SKY_VIEW_ORRERY = 521,
              HIT_QUAKE_DISMISS = 522,
+             HIT_LIVE_TIMER = 523, HIT_LIVE_STOPWATCH = 524, HIT_LIVE_ALARM = 525, HIT_LIVE_OPEN = 526, HIT_QUIET_WEATHER = 527,
              HIT_FCARD_CLOCK = 390, HIT_FCARD_WEATHER = 391,
              HIT_SKY_AQI = 392, HIT_PANEL_PREV = 393, HIT_PANEL_NEXT = 394,
              HIT_WGT_PREV = 395, HIT_WGT_NEXT = 396,
@@ -228,13 +282,32 @@ public:
     bool showSettings = false;
     bool isSaver = false;
     bool wantRecreate = false;
+    bool resizing = false;                  // true during Windows' modal move/resize loop (reuses cached GPU sprites)
     double lastItemsAt = -1e9;
+    struct DockNav {
+        bool active = false;
+        int targetFace = -1;
+        int targetTimerMode = -1;
+        bool switched = false;
+        bool pulseSent = false;
+        bool needSave = false;
+        int seedFrames = 0;
+        float elapsed = 0.f;
+        float switchedAt = 0.f;
+    } dockNav;
     float dockT = 0, dockTarget = 0;        // auto-hide dock: 0 resting pill .. 1 expanded dock
     float dockOverride = -1.f;              // >= 0 pins dock morph progress for dev screenshots
-    bool dockBusy() const { return !showSettings && !showHelp && !isSaver && dockOverride < 0.f && std::fabs(dockT - dockTarget) > 0.004f; }
+    bool dockBusy() const { return !showSettings && !showHelp && !isSaver && dockOverride < 0.f && (dockNav.active || std::fabs(dockT - dockTarget) > 0.004f); }
     bool dockPillFading() const { const double id = now - lastMouseMove; return !showSettings && !showHelp && !isSaver && dockT <= 0.004f && id >= 2.35 && id <= 3.18; }
     float focusOrbT = 0, focusOrbTarget = 0; // Focus Studio collapsible orb -> expanded Ambience/Theme card: 0 orb .. 1 card
-    bool focusOrbBusy() const { return st.face == FACE_FOCUS && !showSettings && !showHelp && !isSaver && std::fabs(focusOrbT - focusOrbTarget) > 0.004f; }
+    bool focusOrbBusy() const { return st.face == FACE_FOCUS && st.focusStyle == 0 && !showSettings && !showHelp && !isSaver && std::fabs(focusOrbT - focusOrbTarget) > 0.004f; }
+    // Incense Focus transient interaction state (used only when st.face == FACE_FOCUS && st.focusStyle == 1)
+    bool incensePeek = false;               // Space held while burning to softly peek remaining time
+    bool incenseDrag = false;               // active left-mouse drag wake on open canvas (hover does nothing)
+    float incenseDragPrevX = 0.f, incenseDragPrevY = 0.f;
+    bool incenseCustomEdit = false;         // typing a custom MM:SS / HH:MM:SS duration on Incense setup
+    std::wstring incenseCustomInput;
+    bool incenseShotMode = false;           // dev --shot mode: prewarms smoke & uses synchronous GL readback
     glassfx::Engine glass;                   // Liquid Glass tactile button/card springs, specular sheen, click ripples & sliding pills
     bool glassBusy() const { return !isSaver && glass.busy(); }
     uint64_t glassKeyForHit(int id) const {
@@ -255,9 +328,13 @@ public:
     double dt = 0.016;
 
     // input / UI
+    struct MouseSample { float x, y; };
     float mouseX = -1, mouseY = -1;
     bool mouseInside = false;
+    std::vector<MouseSample> mouseTrail;    // per-frame WM_MOUSEMOVE samples for zero-skip interactive ASCII sweeps
     double lastMouseMove = -1e9;
+    uint32_t canvasClickSeq = 0;            // incremented on unhandled single left-click on open canvas (e.g. ocean splash)
+    float canvasClickX = -1, canvasClickY = -1;
     std::vector<HitRect> hits;
     std::wstring toast; double toastUntil = 0;
     double faceChangedAt = -1e9;
@@ -307,6 +384,8 @@ public:
     std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>> unknownIni;
     // "find my location" (Settings > Place). The answer is kept in settings.ini until the button is pressed again.
     bool located = true;                    // false only on a new install that has not found its location yet: it then looks it up once at start
+    bool deferAutoLocate = false;           // true when user skipped location in Setup ("skip to set later"): suppresses first-launch IP lookup until requested (B11)
+    bool shouldAutoLocateOnStart() const { return !located && !deferAutoLocate && !st.useGps && !isSaver; }
     bool locBusy = false;                   // a lookup is running
     bool locRunningGps = false;             // method actually being executed by the currently running lookup
     uint64_t locGen = 0;                    // monotonic generation bumped on lookup start, GPS toggle, or manual home edit (discards stale results)
@@ -338,8 +417,11 @@ public:
     bool scrollBusy() const { return showSettings && inAboutTab() && aboutSub == 1 && (std::fabs(aboutScrollTarget - aboutScroll) > 0.25f || midScrollActive || aboutScrollDrag); }
     void stopAboutScrollModes() { aboutScrollDrag = false; midScrollActive = false; midScrollHold = false; midScrollMoved = false; }
     std::string secretBuf;                  // invisible cheat-code typing buffer on Settings > About
+    std::string globalAudioBuf;             // @hidden silent global audio buffer across any tab
+    double globalAudioAt = -1e9;
     bool inAboutTab() const;
     int rotSub = 0;                         // Rotation tab: 0 Sky face, 1 Widgets face
+    int themesSub = 0;                      // Themes tab: 0 Color palettes gallery, 1 Theme packs manager
     std::string* textTarget = nullptr;      // text field that currently receives typing
     bool textMulti = false; size_t textMax = 200; bool textNumeric = false;
     double textFocusAt = 0;
@@ -354,6 +436,7 @@ public:
     bool phaseBuilt = false;
     void pollSystem();
     void renderWidgets(gfx::Gfx& g, int w, int h);
+    void renderWorld(gfx::Gfx& g, int w, int h);
     void renderSettings(gfx::Gfx& g, int w, int h);
     void settingsWheel(int delta);          // the mouse wheel in Settings: scrolls What's new (About tab)
     bool settingsKey(unsigned vk, bool shift = false);          // Tab/Space/Enter navigation + arrows/PageUp/PageDown scrolling in What's new
@@ -401,11 +484,12 @@ public:
     bool qfxFastActive() const { return (qfx[1] + qfx[2] + qfx[3] + qfx[4] + qfx[6] + qfx[7] + qfx[8] + qfx[9] + qfx[10] + qfx[11] + qfx[12]) > 0.05f; }
     bool qfxAnyActive() const { float sum = 0.f; for (int i = 0; i < QFX_COUNT; ++i) sum += qfx[i]; return sum > 0.01f; }
     int quietFps() const { return qfxFastActive() ? (st.quietSmooth ? 60 : 30) : 15; }
+    // @hidden
     double alienAt = -1e9;                 // when the saucer was called with the U key (Midnight)
     uint64_t alienSeq = 0;                 // increments each time U calls the saucer, so stereo audio restarts cleanly
-    bool aliensNuts = false;               // hidden "aliensarenuts" mode: saucer flies twice every minute (stopped by "aliennohere")
-    double aliensNutsSince = 0;            // anchor timestamp for the 2x/min saucer cycle
-    bool spaceShipDrew = false;            // true on frames where the saucer is actively drawn on screen
+    bool aliensNuts = false;               // @hidden "aliensarenuts" mode: saucer flies twice every minute (stopped by "aliennohere")
+    double aliensNutsSince = 0;            // @hidden anchor timestamp for the 2x/min saucer cycle
+    bool spaceShipDrew = false;            // @hidden true on frames where the saucer is actively drawn on screen
     float meteorDemoU = -1.f;              // dev --shot preview only: pins shooting stars at progress u in (0..1)
     double frameTarget = 0;                // seconds between frames the loop is aiming for right now (0: use quietFps)
     // the screen saver's graceful start (reveal.h). main.cpp arms it for a saver start only; render() runs it. revealOverride >= 0 pins it at that
@@ -416,7 +500,7 @@ public:
     bool leaveArmed = false, leaveDone = false; double leaveStart = 0, leaveFrom = 1.0; float leaveOverride = -1.f; double revealP = -1.0;
     void beginLeave() { if (leaveArmed) return; leaveArmed = true; leaveDone = false; leaveStart = -1.0; leaveFrom = (revealArmed && revealP >= 0.0 && revealP < 1.0) ? revealP : 1.0; revealArmed = false; }
     bool revealBusy() const { return revealArmed || leaveArmed; }
-    bool focusFxBusy() const { return st.face == FACE_FOCUS && st.focusFx > 0; }
+    bool focusFxBusy() const { return st.face == FACE_FOCUS && st.focusStyle == 0 && st.focusFx > 0; }
     bool quietFxBusy() const { return (st.face == FACE_QUIET && st.quietFx && qfxAnyActive()) || skyRainBusy() || focusFxBusy(); }
     bool skyRainBusy() const { return st.face == FACE_SKY && st.quietFx && ((st.skyRain && (qfx[2] > 0.01f || qfx[6] > 0.01f || qfx[7] > 0.01f || qfx[8] > 0.01f || qfx[9] > 0.01f || qfx[10] > 0.01f)) || qfx[12] > 0.01f); }
     bool isDstActive() const;               // true ONLY in timezones that observe DST while DST is currently in effect (always false in Sri Lanka, etc.)
@@ -425,6 +509,10 @@ public:
     double spaceWxTry = 0, spaceWxOk = 0;
     std::string spaceWxErr;
     bool spaceWxBusy = false;
+    // World tab live orbital, crew, NOAA OVATION aurora, global seismic & optional NASA Earth backdrop snapshot
+    world::LiveData worldData;
+    bool worldIssChimed = false;            // guards single chime per ISS local pass
+    int worldSubTab = 0;                    // Settings > World sub-view (if needed)
     // named storms: everything active in the world, and the ones inside the chosen radius (nearest first)
     storms::Data stormData;
     double stormTry = 0, stormOk = 0;       // when the storm feed was last asked, and when it last answered (for Settings)
@@ -538,7 +626,7 @@ public:
         return {};
     }
     void quakesChanged();                   // recompute local radius/magnitude matches around confirmed `home` and refresh Today list when changed
-    bool animatingOther() const { return (st.face == FACE_SKY && st.skySpin) || (st.face == FACE_WIDGETS && wgtRot.busy()); }
+    bool animatingOther() const { return (st.face == FACE_SKY && st.skySpin) || (st.face == FACE_WORLD && !showSettings && !showHelp); }
     bool animating() const { return animatingOther() || quietFxBusy() || packFps() > 0 || packBusy(); }
     std::string edHeading;                  // edit buffer of the heading field
     skyev::Event nextEvent; bool hasNextEvent = false; double nextEventAt = -1e9; double nextEventKey = 0;   // closest event beyond the window, for the empty state
@@ -569,6 +657,8 @@ public:
     void rescanPacks(gfx::Gfx& g);                                     // read the themes folders again
     gfx::Palette targetPalette() const;     // basePalette with the weather's light on it
     int effectiveThemeForDisplay() const;
+    static const char* builtinThemeName(int theme);
+    static gfx::Palette builtinThemePalette(int theme);
     const char* themeName() const;
     void setToast(const std::wstring& t, double secs = 2.2) { toast = t; toastUntil = now + secs; }
     double sunAltNow() const { return sun.hor.alt; }
@@ -584,6 +674,19 @@ public:
     // timer logic (main drives ticks)
     double timerRemaining() const;
     double stopwatchElapsed() const;
+    bool liveTimerActive() const {
+        return timer.running || timer.finished ||
+               (timer.pausedRemaining > 0.0 && timer.pausedRemaining < timer.durationSec - 0.05);
+    }
+    bool liveStopwatchActive() const {
+        return timer.swRunning || timer.swElapsed > 0.05;
+    }
+    bool liveAlarmActive() const {
+        return timer.alarmOn || timer.ringing;
+    }
+    int liveTimerWidgetCount() const {
+        return (liveTimerActive() ? 1 : 0) + (liveStopwatchActive() ? 1 : 0) + (liveAlarmActive() ? 1 : 0);
+    }
     void timerTick();                       // detects completion / alarm
     void timerStartPause();
     void timerReset();
@@ -612,6 +715,7 @@ private:
     void renderTimer(gfx::Gfx& g, int w, int h);
     void renderFocus(gfx::Gfx& g, int w, int h);
     void renderAlmanac(gfx::Gfx& g, int w, int h);
+    void renderAscii(gfx::Gfx& g, int w, int h);
     void renderDock(gfx::Gfx& g, int w, int h);
     void renderOverlays(gfx::Gfx& g, int w, int h);
     float layoutScale(int w, int h) const;
@@ -621,6 +725,11 @@ extern int gSpriteBuilds;                   // how many cached weather images we
 void quietFxRelease(gfx::Gfx& g);            // frees the cached cloud images (device lost, or the window target was rebuilt)
 void spaceRelease(gfx::Gfx& g);               // frees the Midnight and Sunlit II scenery images (scene_space.cpp)
 void orreryRelease(gfx::Gfx& g);              // frees the cached 3D Solar System Orrery celestial backdrop (scene_common.cpp)
+void dotmatrixRelease(gfx::Gfx& g);           // frees the cached dot-matrix LED board/bloom/diode textures (scene_dotmatrix.cpp)
+void asciiRelease(gfx::Gfx& g);               // frees the cached ASCII tab clock/weather/ocean textures (scene_ascii.cpp)
+void incenseRelease(gfx::Gfx& g);             // frees the cached Incense Focus D2D smoke bitmap (scene_faces.cpp)
+void incenseShutdown();                       // releases Incense Focus OpenGL 3.3 context & hidden window on exit
+void worldRelease(gfx::Gfx& g);               // frees cached World tab 50m vector base map & Earth backdrop bitmaps
 void quietFxStep(App& a);                   // eases the Quiet-face weather effects toward what the weather asks for (scene_quiet.cpp)
 
 // azimuth that points to the top of the sky map this frame (set by App::update); the dome drawing code reads it

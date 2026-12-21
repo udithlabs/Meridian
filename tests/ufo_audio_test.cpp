@@ -9,6 +9,18 @@
 static int failures = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
 
+static bool checkMp3Asset(const char* path, long minBytes) {
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return false;
+    std::fseek(f, 0, SEEK_END);
+    long sz = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    unsigned char hdr[16] = {};
+    size_t got = std::fread(hdr, 1, sizeof hdr, f);
+    std::fclose(f);
+    return got >= 4 && sz >= minBytes && ((hdr[0] == 0xFF && (hdr[1] & 0xE0) == 0xE0) || std::memcmp(hdr, "ID3", 3) == 0);
+}
+
 static bool nearf(float a, float b, float eps = 1e-4f) { return std::fabs(a - b) <= eps; }
 
 static bool checkM4aAsset(const char* path, long minBytes) {
@@ -93,7 +105,7 @@ int main() {
     {
         CHECK(checkM4aAsset("assets/ufo_song.m4a", 500000));
         CHECK(checkM4aAsset("assets/researched.m4a", 500000));
-        CHECK(checkM4aAsset("assets/audiotest.m4a", 500000));
+        CHECK(checkMp3Asset("assets/audiotest.mp3", 500000));
 
         ufoaudio::Clip clip;
         clip.sampleRate = 44100;
@@ -200,14 +212,29 @@ int main() {
         CHECK(b.empty());
         CHECK(typeAll(b, L"xyz KiLlJuKeBoX") == ufoaudio::SecretAction::KillJukebox);
         CHECK(b.empty());
-        CHECK(typeAll(b, L"stopaudiotest") == ufoaudio::SecretAction::StopAudioTest);
-        CHECK(b.empty());
-        CHECK(typeAll(b, L"STOPAUDIOTEST") == ufoaudio::SecretAction::StopAudioTest);
-        CHECK(b.empty());
-        CHECK(typeAll(b, L"abc StOpAuDiOtEsx\bt") == ufoaudio::SecretAction::StopAudioTest);
-        CHECK(b.empty());
+        // Old Settings > About audiotest / stopaudiotest triggers are removed from feedSecretChar
+        CHECK(typeAll(b, L"stopaudiotest") == ufoaudio::SecretAction::None);
+        b.clear();
+        // Global silent audio matcher works from any tab (hashed 15-letter toggle + stopaudio + prefix guard)
         {
-            // Verify hashed 15-letter AudioTest trigger across lowercase, UPPERCASE, MixedCase, prefix, and Backspace
+            auto typeGlobal = [](std::string& gb, const wchar_t* s, bool* sawPref = nullptr) {
+                ufoaudio::GlobalAudioAction last = ufoaudio::GlobalAudioAction::None;
+                for (; *s; ++s) {
+                    bool pf = false;
+                    auto a = ufoaudio::feedGlobalAudioChar(gb, *s, &pf);
+                    if (pf && sawPref) *sawPref = true;
+                    if (a != ufoaudio::GlobalAudioAction::None) last = a;
+                }
+                return last;
+            };
+            std::string gb;
+            CHECK(typeGlobal(gb, L"stopaudio") == ufoaudio::GlobalAudioAction::Stop);
+            CHECK(gb.empty());
+            CHECK(typeGlobal(gb, L"STOPAUDIO") == ufoaudio::GlobalAudioAction::Stop);
+            CHECK(gb.empty());
+            CHECK(typeGlobal(gb, L"xyz StOpAuDix\bo") == ufoaudio::GlobalAudioAction::Stop);
+            CHECK(gb.empty());
+
             static const unsigned char kEnc[15] = {47, 62, 51, 46, 50, 59, 59, 47, 62, 51, 53, 46, 63, 41, 46};
             std::wstring lo, up, mix, typo = L"xyz ";
             for (int i = 0; i < 15; ++i) {
@@ -218,14 +245,17 @@ int main() {
                 typo.push_back(c);
                 if (i == 6) { typo.push_back(L'z'); typo.push_back(L'\b'); }
             }
-            CHECK(typeAll(b, lo.c_str()) == ufoaudio::SecretAction::ToggleAudioTest);
-            CHECK(b.empty());
-            CHECK(typeAll(b, up.c_str()) == ufoaudio::SecretAction::ToggleAudioTest);
-            CHECK(b.empty());
-            CHECK(typeAll(b, mix.c_str()) == ufoaudio::SecretAction::ToggleAudioTest);
-            CHECK(b.empty());
-            CHECK(typeAll(b, typo.c_str()) == ufoaudio::SecretAction::ToggleAudioTest);
-            CHECK(b.empty());
+            CHECK(typeAll(b, lo.c_str()) == ufoaudio::SecretAction::None);
+            b.clear();
+            bool sawPref = false;
+            CHECK(typeGlobal(gb, lo.c_str(), &sawPref) == ufoaudio::GlobalAudioAction::Toggle);
+            CHECK(sawPref && gb.empty());
+            CHECK(typeGlobal(gb, up.c_str()) == ufoaudio::GlobalAudioAction::Toggle);
+            CHECK(gb.empty());
+            CHECK(typeGlobal(gb, mix.c_str()) == ufoaudio::GlobalAudioAction::Toggle);
+            CHECK(gb.empty());
+            CHECK(typeGlobal(gb, typo.c_str()) == ufoaudio::GlobalAudioAction::Toggle);
+            CHECK(gb.empty());
         }
         // Case-insensitive, stray prefix, spaces/apostrophes, and Backspace typo correction
         CHECK(typeAll(b, L"xyz Aliens Don't Exx\bist") == ufoaudio::SecretAction::DisableAliens);

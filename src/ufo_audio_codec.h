@@ -1,3 +1,4 @@
+// @hidden
 // Meridian: embedded audio clip loader and stereo fly-by panner for the Midnight UFO easter egg.
 // Pure C++17 (no Windows headers) so it can be unit-tested standalone and shared with build tools.
 #pragma once
@@ -180,7 +181,7 @@ struct StereoMixer {
 };
 
 // ---------------------------------------------------------------- hidden Settings > About cheat codes
-enum class SecretAction { None = 0, DisableAliens, EnableAliens, ToggleHippy, ToggleResearched, AliensNuts, AliensNormal, ToggleJukebox, KillJukebox, ToggleAudioTest, StopAudioTest };
+enum class SecretAction { None = 0, DisableAliens, EnableAliens, ToggleHippy, ToggleResearched, AliensNuts, AliensNormal, ToggleJukebox, KillJukebox };
 
 // Feeds a character or ASCII virtual key typed blindly on Settings > About (no visible text box, like classic game cheat codes).
 // 100% case-insensitive, tolerates Backspace and spaces/apostrophes, and matches suffixes so stray earlier typing never breaks a code.
@@ -195,15 +196,6 @@ inline SecretAction feedSecretChar(std::string& buf, wchar_t ch) {
         auto endsWith = [&](const char* w) {
             const size_t n = std::strlen(w);
             return buf.size() >= n && buf.compare(buf.size() - n, n, w) == 0;
-        };
-        auto endsWithHash = [&](size_t len, uint64_t wantHash) {
-            if (buf.size() < len) return false;
-            uint64_t h = 14695981039346656037ULL;
-            for (size_t i = buf.size() - len; i < buf.size(); ++i) {
-                h ^= (unsigned char)buf[i];
-                h *= 1099511628211ULL;
-            }
-            return h == wantHash;
         };
         if (endsWith("aliensdontexist") || endsWith("aliensdontexisit") ||
             endsWith("aliensarentreal") || endsWith("aliensarenotreal")) {
@@ -230,14 +222,6 @@ inline SecretAction feedSecretChar(std::string& buf, wchar_t ch) {
             buf.clear();
             return SecretAction::ToggleResearched;
         }
-        if (endsWith("stopaudiotest")) {
-            buf.clear();
-            return SecretAction::StopAudioTest;
-        }
-        if (endsWithHash(15, 0x85DDB0166045C96CULL)) {
-            buf.clear();
-            return SecretAction::ToggleAudioTest;
-        }
         if (endsWith("killjukebox")) {                              // checked BEFORE "jukebox" since "killjukebox" ends with "jukebox"
             buf.clear();
             return SecretAction::KillJukebox;
@@ -248,6 +232,61 @@ inline SecretAction feedSecretChar(std::string& buf, wchar_t ch) {
         }
     }
     return SecretAction::None;
+}
+
+// @hidden
+// Global silent audio trigger usable on any tab (when no text box has focus).
+// Uses FNV-1a suffix hashes so zero plaintext trigger words appear in source or binaries.
+enum class GlobalAudioAction { None = 0, Toggle, Stop };
+
+inline GlobalAudioAction feedGlobalAudioChar(std::string& buf, wchar_t ch, bool* inPrefixOut = nullptr) {
+    if (inPrefixOut) *inPrefixOut = false;
+    if (ch == L'\b') {
+        if (!buf.empty()) buf.pop_back();
+        return GlobalAudioAction::None;
+    }
+    if ((ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z')) {
+        buf.push_back((char)(ch >= L'A' && ch <= L'Z' ? (ch - L'A' + 'a') : ch));
+        if (buf.size() > 32) buf.erase(0, buf.size() - 32);
+        auto endsWith = [&](const char* w) {
+            const size_t n = std::strlen(w);
+            return buf.size() >= n && buf.compare(buf.size() - n, n, w) == 0;
+        };
+        auto endsWithHash = [&](size_t len, uint64_t wantHash) {
+            if (buf.size() < len) return false;
+            uint64_t h = 14695981039346656037ULL;
+            for (size_t i = buf.size() - len; i < buf.size(); ++i) {
+                h ^= (unsigned char)buf[i];
+                h *= 1099511628211ULL;
+            }
+            return h == wantHash;
+        };
+        if (endsWithHash(15, 0x85DDB0166045C96CULL)) {
+            buf.clear();
+            return GlobalAudioAction::Toggle;
+        }
+        if (endsWith("stopaudio")) {
+            buf.clear();
+            return GlobalAudioAction::Stop;
+        }
+        if (inPrefixOut) {
+            // Prefix suppression (len 3..14 of the 15-letter sequence, plus "stopaudi") so typing anywhere
+            // does not flicker Help ('I') or flip themes/clock/seconds mid-word.
+            static constexpr uint64_t kPref[12] = {
+                0x4C8BAC193DFCA4AFULL, 0x0DFA49E4544C2021ULL, 0x0C6BD7FB3D5ADC0BULL,
+                0x761C69E94164881EULL, 0x16D0765A1DD3EFCDULL, 0x9828D320AF2055A8ULL,
+                0xADB48C8993F1C9A4ULL, 0x1B949AC663D9E757ULL, 0xB76A371BAB43E428ULL,
+                0xED600004045D0854ULL, 0xB72837D36A14EB43ULL, 0x4E420C3D418BA290ULL,
+            };
+            for (size_t k = 0; k < 12; ++k) {
+                if (endsWithHash(k + 3, kPref[k])) { *inPrefixOut = true; break; }
+            }
+            if (!*inPrefixOut && (endsWith("stopa") || endsWith("stopau") || endsWith("stopaud") || endsWith("stopaudi"))) {
+                *inPrefixOut = true;
+            }
+        }
+    }
+    return GlobalAudioAction::None;
 }
 
 } // namespace ufoaudio

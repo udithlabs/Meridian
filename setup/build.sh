@@ -17,12 +17,12 @@ echo "  PACK payload"; python3 -I pack.py "$APP" "$LIC" ../src/scene_settings.cp
 obj() { # name source
   if [ ! -f $B/$1.o ] || [ $2 -nt $B/$1.o ] || [ -n "$(find . ../src -name '*.h' -newer $B/$1.o -print -quit)" ]; then echo "  CXX $2"; "$CXX" "$MAP_FLAG" $FLAGS -c $2 -o $B/$1.o; fi
 }
-obj astro ../src/astro.cpp; obj moonsprite ../src/moonsprite.cpp; obj gfx ../src/gfx.cpp
+obj astro ../src/astro.cpp; obj weather ../src/weather.cpp; obj locate ../src/locate.cpp; obj moonsprite ../src/moonsprite.cpp; obj gfx ../src/gfx.cpp
 obj install install.cpp; obj song song.cpp; obj setup_main setup_main.cpp
 trap 'rm -f payload.bin notes.txt' EXIT
 echo "  RC  setup.rc"; cp "$B/payload.bin" "$B/notes.txt" . ; $RC -O coff -I . -I ../src setup.rc $B/setup_rc.o ; rm -f payload.bin notes.txt
-OUT=Meridian-Setup-3.0.5.3.exe
+OUT=Meridian-Setup-3.0.5.4.exe
 echo "  LD  $OUT"
-$CXX -static -mwindows -O2 -Wl,--no-insert-timestamp,--strip-all -o "$OUT" $B/astro.o $B/moonsprite.o $B/gfx.o $B/install.o $B/song.o $B/setup_main.o $B/setup_rc.o \
-  -ld2d1 -ldwrite -lwindowscodecs -ldwmapi -lole32 -loleaut32 -luuid -lshell32 -lgdi32 -luser32 -ladvapi32 -lktmw32 -lwinmm
+$CXX -static -mwindows -O2 -Wl,--no-insert-timestamp,--strip-all -o "$OUT" $B/astro.o $B/weather.o $B/locate.o $B/moonsprite.o $B/gfx.o $B/install.o $B/song.o $B/setup_main.o $B/setup_rc.o \
+  -ld2d1 -ldwrite -lwindowscodecs -lwinhttp -ldwmapi -lole32 -loleaut32 -luuid -lshell32 -lgdi32 -luser32 -ladvapi32 -lktmw32 -lwinmm
 ls -la "$OUT"

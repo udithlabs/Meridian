@@ -1,3 +1,4 @@
+// @hidden
 // Sends the setup's song to the speakers with the old, plain waveOut interface (winmm: every Windows has it, and it needs no extra files).
 #include "song.h"
 #include <windows.h>

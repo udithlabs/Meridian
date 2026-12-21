@@ -10,7 +10,7 @@
 
 struct PayloadEntry {
     std::string path;            // 'themes/gta6/theme.json'
-    uint8_t group = 0;           // 0 always, 1 GTA VI pack, 2 Halloween pack
+    uint8_t group = 0;           // 0 always, 1 GTA VI pack, 2 Halloween pack, 3 New Year pack, 4 Christmas pack
     bool deflated = false;
     uint32_t size = 0, stored = 0, crc = 0, offset = 0;
     uint64_t seed = 0;           // the keystream this file was locked with: song key x its place in the blob
@@ -144,7 +144,7 @@ struct Payload {
             foldedPaths.push_back(keyPath);
             en.group = p[pos];
             const uint8_t flags = p[pos + 1];
-            if (en.group > 2 || (flags & ~1u) != 0) return false;
+            if (en.group > 4 || (flags & ~1u) != 0) return false;
             en.deflated = (flags & 1) != 0; pos += 2;
             uint32_t off = 0; memcpy(&en.size, p + pos, 4); memcpy(&en.stored, p + pos + 4, 4); memcpy(&en.crc, p + pos + 8, 4); memcpy(&off, p + pos + 12, 4);
             pos += 16;

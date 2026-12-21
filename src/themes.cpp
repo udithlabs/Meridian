@@ -344,7 +344,7 @@ struct Loader {
         static const struct { const char* n; Kind k; } kinds[] = {{"gradient", Kind::Gradient}, {"rect", Kind::Rect}, {"circle", Kind::Circle}, {"image", Kind::Image},
             {"glow", Kind::Glow}, {"stars", Kind::Stars}, {"skyline", Kind::Skyline}, {"streaks", Kind::Streaks}, {"text", Kind::Text}, {"shapes", Kind::Shapes},
             {"banner", Kind::Banner}, {"confetti", Kind::Confetti}, {"shade", Kind::Shade}, {"line", Kind::Line}, {"button", Kind::Button}, {"map", Kind::Map},
-            {"traffic", Kind::Traffic}};
+            {"traffic", Kind::Traffic}, {"dotmatrix", Kind::DotMatrix}};
         bool known = false; Layer L; L.index = idx;
         for (auto& k : kinds) if (type == k.n) { L.kind = k.k; known = true; }
         if (!known) { warn(where, type.empty() ? "no \"type\" given (layer skipped)" : "unknown type '" + type + "' (layer skipped)"); return; }
@@ -404,6 +404,7 @@ struct Loader {
                 L.vehicle = lower(L.vehicle);
                 if (L.vehicle != "jet" && L.vehicle != "boat" && L.vehicle != "heli") { warn(where, "a traffic layer needs 'vehicle': \"jet\", \"boat\" or \"heli\" (layer skipped)"); return; }
             } break;
+            case Kind::DotMatrix: break;
         }
         finish(o);
         out.push_back(std::move(L));
@@ -426,7 +427,7 @@ struct Loader {
         return false;
     }
     static bool layerAnimated(const Layer& L, const std::vector<bool>& a) {
-        if (L.kind == Kind::Banner || L.kind == Kind::Confetti || L.kind == Kind::Traffic) return true;
+        if (L.kind == Kind::Banner || L.kind == Kind::Confetti || L.kind == Kind::Traffic || L.kind == Kind::DotMatrix) return true;
         if (L.kind == Kind::Stars && (L.speed.prog || L.speed.eval(nullptr, 0.5) != 0.0)) return true;
         if (L.kind == Kind::Streaks) return true;
         if (L.kind == Kind::Shapes && (L.flash.prog || (L.flash.set && L.flash.c != 0.0))) return true;

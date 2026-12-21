@@ -34,7 +34,9 @@ reg add "HKCU\Control Panel\Desktop" /v ScreenSaveActive /t REG_SZ /d "%BACT%" /
 if defined BWAIT reg add "HKCU\Control Panel\Desktop" /v ScreenSaveTimeOut /t REG_SZ /d "%BWAIT%" /f >nul
 reg delete "HKCU\Software\Meridian\ScreenSaverBackup" /f >nul 2>&1
 rundll32.exe user32.dll,UpdatePerUserSystemParameters 1, True
+reg delete "HKCU\Software\Meridian\Saver" /v IdlePolicy /f >nul 2>&1
 reg delete "HKCU\Software\Meridian\Saver" /v SleepAfterMinutes /f >nul 2>&1
+reg delete "HKCU\Software\Meridian\Saver" /v IdleAction /f >nul 2>&1
 echo Windows no longer starts the Meridian screen saver, and your earlier screen saver settings are back.
 goto :cleanup
 
@@ -42,11 +44,14 @@ goto :cleanup
 reg delete "HKCU\Control Panel\Desktop" /v SCRNSAVE.EXE /f >nul 2>&1
 reg add "HKCU\Control Panel\Desktop" /v ScreenSaveActive /t REG_SZ /d 0 /f >nul
 rundll32.exe user32.dll,UpdatePerUserSystemParameters 1, True
+reg delete "HKCU\Software\Meridian\Saver" /v IdlePolicy /f >nul 2>&1
 reg delete "HKCU\Software\Meridian\Saver" /v SleepAfterMinutes /f >nul 2>&1
+reg delete "HKCU\Software\Meridian\Saver" /v IdleAction /f >nul 2>&1
 echo Windows no longer starts the Meridian screen saver. To use another one: Settings, Personalization, Lock screen, Screen saver settings.
 
 :cleanup
 del /q "Meridian.scr" >nul 2>&1
+del /q ".meridian-saver-owner" >nul 2>&1
 :done
 echo.
 pause
