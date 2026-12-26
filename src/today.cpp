@@ -205,6 +205,15 @@ bool isSeasonalBlueMoon(int year, double fullT) {
     return total == 4 && idx == 3;
 }
 
+// Exact local civil midnight for calendar day `dayIdx` (handles 23h spring-forward and 25h fall-back DST days).
+double civilMidnight(long long dayIdx, int fallbackOff, const std::function<int(double)>& tzOf) {
+    const double approx = (double)dayIdx * 86400.0 - (double)fallbackOff;
+    const int o1 = tzOf(approx);
+    const double m1 = (double)dayIdx * 86400.0 - (double)o1;
+    const int o2 = tzOf(m1);
+    return (double)dayIdx * 86400.0 - (double)o2;
+}
+
 // Saturday closest to targetUnix (within +-3 days) as local civil date.
 void closestSaturday(double targetUnix, int tzOff, int& sy, int& sm, int& sd) {
     LocalTime tl = util::toLocal(targetUnix, tzOff);
@@ -244,17 +253,25 @@ static std::string dayLengthTextFrom(const DayEvents& a, const DayEvents& b) {
 }
 
 std::string dayLengthText(const Input& in) {
-    double d0 = util::localMidnight(in.now, in.tzOff);
-    return dayLengthTextFrom(dayEvents(d0, in.geo), dayEvents(d0 - 86400.0, in.geo));
+    auto tzOf = [&](double t) { return in.tzAt ? in.tzAt(t) : in.tzOff; };
+    const util::LocalTime L = util::toLocal(in.now, tzOf(in.now));
+    const double d0 = civilMidnight(L.dayIndex, in.tzOff, tzOf);
+    const double dPrev = civilMidnight(L.dayIndex - 1, in.tzOff, tzOf);
+    return dayLengthTextFrom(dayEvents(d0, in.geo), dayEvents(dPrev, in.geo));
 }
 
 std::vector<TodayItem> buildToday(const Input& in) {
     std::vector<TodayItem> out;
     for (size_t i = 0; i < in.storms.size() && i < 3; ++i) out.push_back({"STORM", in.storms[i].title, in.storms[i].detail, 99});
-    util::LocalTime L = util::toLocal(in.now, in.tzOff);
-    double d0 = util::localMidnight(in.now, in.tzOff);
-    double d1 = d0 + 86400.0;
-    auto clock = [&](double t) { return util::fmtClock(t, in.tzAt ? in.tzAt(t) : in.tzOff, in.h24); };
+    auto tzOf = [&](double t) { return in.tzAt ? in.tzAt(t) : in.tzOff; };
+    auto localAt = [&](double t) { return util::toLocal(t, tzOf(t)); };
+    auto dayMid = [&](long long dayIdx) { return civilMidnight(dayIdx, in.tzOff, tzOf); };
+    util::LocalTime L = localAt(in.now);
+    const double dPrev = dayMid(L.dayIndex - 1);
+    const double d0 = dayMid(L.dayIndex);
+    const double d1 = dayMid(L.dayIndex + 1);
+    const double d2 = dayMid(L.dayIndex + 2);
+    auto clock = [&](double t) { return util::fmtClock(t, tzOf(t), in.h24); };
     // Holidays are those of the countries switched on in Settings (see holidays.h), whichever place is on show. Poya naming only where Sri Lanka's list is on.
     const int hc = holiday::countries();
     const bool hol = in.poya && hc != 0;
@@ -295,7 +312,7 @@ std::vector<TodayItem> buildToday(const Input& in) {
         double t = nextPhaseTime(d0 - 1.0, w);
         if (t >= d0 && t < d1) {
             MoonInfo m = moonInfo(t, in.geo);
-            LocalTime pl = util::toLocal(t, in.tzOff);
+            LocalTime pl = localAt(t);
             const double pRatio = (w == 0 || w == 2) ? lunarPerigeeRatio(t) : 0.5;
             const bool isSuper = (m.distKm <= 360000.0 || pRatio >= 0.90);
             const bool isMicro = (!isSuper && (m.distKm >= 404500.0 || pRatio <= 0.10));
@@ -311,7 +328,7 @@ std::vector<TodayItem> buildToday(const Input& in) {
                     detail += " \xC2\xB7 fully lit";
                 }
                 double pt = prevPhaseTime(t - 3600.0, 2);
-                LocalTime pp = util::toLocal(pt, in.tzOff);
+                LocalTime pp = localAt(pt);
                 const bool calBlue = (pp.m == pl.m && pp.y == pl.y);
                 const bool seaBlue = !calBlue && isSeasonalBlueMoon(pl.y, t);
                 const bool isBlue = calBlue || seaBlue;
@@ -330,7 +347,7 @@ std::vector<TodayItem> buildToday(const Input& in) {
             } else if (w == 0) {
                 std::string title = "New Moon";
                 double pt = prevPhaseTime(t - 3600.0, 0);
-                LocalTime pp = util::toLocal(pt, in.tzOff);
+                LocalTime pp = localAt(pt);
                 if (pp.m == pl.m && pp.y == pl.y) title += " \xC2\xB7 Black Moon";
                 std::string detail = "at " + clock(t) + " \xC2\xB7 dark skies for faint stars";
                 if (isSuper) detail += " \xC2\xB7 perigean spring tide";
@@ -339,15 +356,15 @@ std::vector<TodayItem> buildToday(const Input& in) {
                 static const char* phaseNote[4] = {"", "half lit and waxing", "", "half lit and waning"};
                 out.push_back({"MOON", std::string(phaseTitles[w]) + " Moon", fmt("at %s \xC2\xB7 %s", clock(t).c_str(), phaseNote[w]), 85});
             }
-        } else if (t >= d1 && t < d1 + 86400.0) {
-            LocalTime pl = util::toLocal(t, in.tzOff);
+        } else if (t >= d1 && t < d2) {
+            LocalTime pl = localAt(t);
             if (w == 2) {
                 MoonInfo m = moonInfo(t, in.geo);
                 const double pr = lunarPerigeeRatio(t);
                 const bool isSuper = (m.distKm <= 360000.0 || pr >= 0.90);
                 const bool isMicro = (!isSuper && (m.distKm >= 404500.0 || pr <= 0.10));
                 double pt = prevPhaseTime(t - 3600.0, 2);
-                LocalTime pp = util::toLocal(pt, in.tzOff);
+                LocalTime pp = localAt(pt);
                 const bool isBlue = (pp.m == pl.m && pp.y == pl.y) || isSeasonalBlueMoon(pl.y, t);
                 if (isSuper || isMicro || isBlue) {
                     std::string soonTitle = (isSuper && isBlue) ? "Super Blue Moon tomorrow"
@@ -368,7 +385,7 @@ std::vector<TodayItem> buildToday(const Input& in) {
                 }
             } else if (w == 0) {
                 double pt = prevPhaseTime(t - 3600.0, 0);
-                LocalTime pp = util::toLocal(pt, in.tzOff);
+                LocalTime pp = localAt(pt);
                 const bool isBlack = (pp.m == pl.m && pp.y == pl.y);
                 out.push_back({isBlack ? "MOON" : "SOON", isBlack ? "Black Moon tomorrow" : "New Moon tomorrow",
                                isBlack ? ("at " + clock(t) + " \xC2\xB7 second New Moon this month") : ("at " + clock(t)),
@@ -393,16 +410,16 @@ std::vector<TodayItem> buildToday(const Input& in) {
     }
     // upcoming Full Moon (Supermoon / Blue Moon / Micromoon / Full Moon) in 2..8 days — never suppressed by nearby holidays
     {
-        const double t = nextPhaseTime(d1 + 86400.0 - 1.0, 2);
-        const int dd = (int)std::floor((util::localMidnight(t, in.tzOff) - d0) / 86400.0 + 0.5);
+        const double t = nextPhaseTime(d2 - 1.0, 2);
+        const LocalTime pl = localAt(t);
+        const int dd = (int)(pl.dayIndex - L.dayIndex);
         if (dd >= 2 && dd <= 8) {
-            const LocalTime pl = util::toLocal(t, in.tzOff);
             const MoonInfo m = moonInfo(t, in.geo);
             const double pr = lunarPerigeeRatio(t);
             const bool isSuper = (m.distKm <= 360000.0 || pr >= 0.90);
             const bool isMicro = (!isSuper && (m.distKm >= 404500.0 || pr <= 0.10));
             const double pt = prevPhaseTime(t - 3600.0, 2);
-            const LocalTime pp = util::toLocal(pt, in.tzOff);
+            const LocalTime pp = localAt(pt);
             const bool isBlue = (pp.m == pl.m && pp.y == pl.y) || isSeasonalBlueMoon(pl.y, t);
             if (isSuper || isMicro || isBlue) {
                 const char* kindName = (isSuper && isBlue) ? "Super Blue Moon"
@@ -425,11 +442,11 @@ std::vector<TodayItem> buildToday(const Input& in) {
     }
     // upcoming Calendar Black Moon in 2..5 days
     {
-        const double t = nextPhaseTime(d1 + 86400.0 - 1.0, 0);
-        const int dd = (int)std::floor((util::localMidnight(t, in.tzOff) - d0) / 86400.0 + 0.5);
+        const double t = nextPhaseTime(d2 - 1.0, 0);
+        const LocalTime pl = localAt(t);
+        const int dd = (int)(pl.dayIndex - L.dayIndex);
         if (dd >= 2 && dd <= 5) {
-            const LocalTime pl = util::toLocal(t, in.tzOff);
-            const LocalTime pp = util::toLocal(prevPhaseTime(t - 3600.0, 0), in.tzOff);
+            const LocalTime pp = localAt(prevPhaseTime(t - 3600.0, 0));
             if (pp.m == pl.m && pp.y == pl.y) {
                 out.push_back({"MOON", fmt("Black Moon in %d days", dd),
                     fmt("%s %d %s \xC2\xB7 %s \xC2\xB7 second New Moon this month",
@@ -447,7 +464,7 @@ std::vector<TodayItem> buildToday(const Input& in) {
     for (int w = 0; w < 4; ++w) {
         double t = seasonInstant(L.y, w);
         const bool isToday = (t >= d0 && t < d1);
-        const bool isTom   = (t >= d1 && t < d1 + 86400.0);
+        const bool isTom   = (t >= d1 && t < d2);
         if (!isToday && !isTom) continue;
         static const char* names[4] = {"March equinox", "June solstice", "September equinox", "December solstice"};
         std::string title, detail;
@@ -497,14 +514,14 @@ std::vector<TodayItem> buildToday(const Input& in) {
         const double tp = earthApsis(yr, false, km);
         if (tp >= d0 && tp < d1)
             out.push_back({"ORBIT", "Earth at perihelion", fmt("Closest to the Sun this year \xC2\xB7 %.1fM km at %s", km / 1e6, clock(tp).c_str()), 82});
-        else if (tp >= d1 && tp < d1 + 86400.0)
+        else if (tp >= d1 && tp < d2)
             out.push_back({"ORBIT", "Earth reaches perihelion tomorrow", fmt("Closest to the Sun this year (%.1fM km) at %s", km / 1e6, clock(tp).c_str()), 64});
     } else if ((L.m == 7 && L.d <= 9) || (L.m == 6 && L.d == 30)) {
         double km = 0.0;
         const double ta = earthApsis(L.y, true, km);
         if (ta >= d0 && ta < d1)
             out.push_back({"ORBIT", "Earth at aphelion", fmt("Farthest from the Sun this year \xC2\xB7 %.1fM km at %s", km / 1e6, clock(ta).c_str()), 82});
-        else if (ta >= d1 && ta < d1 + 86400.0)
+        else if (ta >= d1 && ta < d2)
             out.push_back({"ORBIT", "Earth reaches aphelion tomorrow", fmt("Farthest from the Sun this year (%.1fM km) at %s", km / 1e6, clock(ta).c_str()), 64});
     }
 
@@ -512,8 +529,8 @@ std::vector<TodayItem> buildToday(const Input& in) {
     if (std::fabs(in.geo.lat) >= 4.0 && (L.m == 3 || L.m == 9 || L.m == 10) && todayEv.sun.hasRise && todayEv.sun.hasSet) {
         const double e0 = std::fabs(todayEv.dayLengthSec - 43200.0);
         if (e0 < 240.0) {
-            const DayEvents yEv = dayEvents(d0 - 86400.0, in.geo);
-            const DayEvents tEv = dayEvents(d0 + 86400.0, in.geo);
+            const DayEvents yEv = dayEvents(dPrev, in.geo);
+            const DayEvents tEv = dayEvents(d1, in.geo);
             if (yEv.sun.hasRise && yEv.sun.hasSet && tEv.sun.hasRise && tEv.sun.hasSet) {
                 const double em = std::fabs(yEv.dayLengthSec - 43200.0);
                 const double ep = std::fabs(tEv.dayLengthSec - 43200.0);
@@ -617,9 +634,9 @@ std::vector<TodayItem> buildToday(const Input& in) {
         if (L.m == 3 && wd == 6 && L.d > 24)
             out.push_back({"WORLD", "Earth Hour", "8:30 PM local time \xC2\xB7 switch off non-essential lights for an hour", 61});
         if (L.m == 4) {
-            const double apr1 = daysFromCivil(L.y, 4, 1) * 86400.0 - in.tzOff;
+            const double apr1 = dayMid((long long)std::llround(daysFromCivil(L.y, 4, 1)));
             const double nm = nextPhaseTime(apr1, 0);
-            const LocalTime nml = util::toLocal(nm, in.tzOff);
+            const LocalTime nml = localAt(nm);
             if (nml.m == 4) {
                 const int nmWd = dayOfWeek(nml.y, nml.m, nml.d); // 0=Sun..6=Sat
                 const int offsetToMon = (nmWd == 0) ? -6 : (1 - nmWd);
@@ -630,19 +647,19 @@ std::vector<TodayItem> buildToday(const Input& in) {
             }
         }
         if (L.m == 4 || L.m == 5) {
-            const double fq = nextPhaseTime(daysFromCivil(L.y, 4, 15) * 86400.0 - in.tzOff, 1);
-            const LocalTime fql = util::toLocal(fq, in.tzOff);
+            const double fq = nextPhaseTime(dayMid((long long)std::llround(daysFromCivil(L.y, 4, 15))), 1);
+            const LocalTime fql = localAt(fq);
             if ((fql.m == 4 && fql.d >= 15) || (fql.m == 5 && fql.d <= 15)) {
-                int sy, sm, sd; closestSaturday(fq, in.tzOff, sy, sm, sd);
+                int sy, sm, sd; closestSaturday(fq, tzOf(fq), sy, sm, sd);
                 if (L.y == sy && L.m == sm && L.d == sd)
                     out.push_back({"SKY", "Spring Astronomy Day", "First Quarter Moon \xC2\xB7 global stargazing & telescope outreach", 61});
             }
         }
         if (L.m == 9 || L.m == 10) {
-            const double fq = nextPhaseTime(daysFromCivil(L.y, 9, 15) * 86400.0 - in.tzOff, 1);
-            const LocalTime fql = util::toLocal(fq, in.tzOff);
+            const double fq = nextPhaseTime(dayMid((long long)std::llround(daysFromCivil(L.y, 9, 15))), 1);
+            const LocalTime fql = localAt(fq);
             if ((fql.m == 9 && fql.d >= 15) || (fql.m == 10 && fql.d <= 15)) {
-                int sy, sm, sd; closestSaturday(fq, in.tzOff, sy, sm, sd);
+                int sy, sm, sd; closestSaturday(fq, tzOf(fq), sy, sm, sd);
                 if (L.y == sy && L.m == sm && L.d == sd)
                     out.push_back({"SKY", "International Observe the Moon Night", "First Quarter Moon \xC2\xB7 crisp shadows along lunar craters", 63});
             }
@@ -787,7 +804,7 @@ std::vector<TodayItem> buildToday(const Input& in) {
     // To add another kind, push one more TodayItem into 'fill' below. Only as many as are needed to reach three are shown.
     if (out.size() < 3) {
         std::vector<TodayItem> fill;
-        const auto days = [&](double t) { return (int)std::floor((util::localMidnight(t, in.tzOff) - d0) / 86400.0 + 0.5); };
+        const auto days = [&](double t) { return (int)(localAt(t).dayIndex - L.dayIndex); };
         const auto inDays = [](int n) { return n <= 0 ? std::string("today") : n == 1 ? std::string("tomorrow") : fmt("in %d days", n); };
         {   // the Moon, unless a lunar phase is already listed
             bool haveMoon = false;
@@ -826,7 +843,7 @@ std::vector<TodayItem> buildToday(const Input& in) {
             }
         }
         {   // the day itself
-            const std::string dl = dayLengthTextFrom(todayEv, dayEvents(d0 - 86400.0, in.geo));
+            const std::string dl = dayLengthTextFrom(todayEv, dayEvents(dPrev, in.geo));
             const size_t p = dl.find(" of daylight");
             if (p != std::string::npos) {
                 const std::string sep = " \xC2\xB7 ";

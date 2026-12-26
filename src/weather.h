@@ -2,6 +2,7 @@
 // WeatherAPI.com, OpenWeatherMap): parsing, a common data model, summary text and (on Windows) a hardened WinHTTP fetcher.
 #pragma once
 #include <atomic>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,8 @@ struct Hour {
     double temp = 0, feels = 0, precipProb = 0, precip = 0, wind = 0, uv = 0, cloud = 0, humidity = 0;
     int code = 0;
     bool isDay = true;
+    int utcOffset = 0;
+    bool hasOffset = false;
 };
 struct Day {
     double t0 = 0;          // local midnight as unix
@@ -76,7 +79,8 @@ struct ProviderStatus {
     std::string err;
 };
 // Parse one provider's response body into the common model. Portable (used for the cache and tests).
-bool parseProvider(int id, const std::string& body, double lat, double lon, Data& out, std::string& err);
+bool parseProvider(int id, const std::string& body, double lat, double lon, Data& out, std::string& err,
+                   const std::function<int(double)>& tzAt = {});
 
 struct Kind { Icon icon; const char* text; };
 Kind describe(int wmoCode, bool isDay);
@@ -86,7 +90,8 @@ const char* aqiScaleShort(AqiScale scale);
 bool airFresh(const Data& d, double now, double maxAgeSec = 6.0 * 3600.0);
 const char* uvLabel(double uv);
 
-bool parseForecast(const std::string& json, Data& out, std::string& err);
+bool parseForecast(const std::string& json, Data& out, std::string& err,
+                   const std::function<int(double)>& tzAt = {});
 // Parse air quality JSON from Open-Meteo, WeatherAPI.com, OpenWeatherMap, WAQI, or normalized cache.
 // When lat/lon are finite (within [-90,90]/[-180,180]), station-based feeds (WAQI) reject stations > 500 km away.
 // When `now > 0`, observation timestamps are verified against `now` (rejecting stale samples > 6 hours old).

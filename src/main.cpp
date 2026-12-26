@@ -333,6 +333,7 @@ struct Worker {
     double lat = 0, lon = 0;
     int tz = 0;                                                      // target place UTC offset, for providers that do not report one
     bool hasPlaceTz = false;                                         // true only when `tz` comes from an authoritative zone for (lat, lon)
+    std::function<int(double)> tzFn;                                 // thread-safe per-timestamp Dynamic DST callback for (lat, lon)
     bool enabled[weather::PV_COUNT] = {true, true, true, true, true, true, true, true};
     std::string contact, weatherApiKey, openWeatherKey;
     weather::Data result; bool ready = false; std::string status, detail; bool failing = false;
@@ -353,18 +354,18 @@ struct Worker {
         if (exited) { th.join(); return true; }
         th.detach(); return false;
     }
-    void request(double la, double lo, int targetTz = 0, bool hasTz = false) {
+    void request(double la, double lo, int targetTz = 0, bool hasTz = false, std::function<int(double)> targetTzFn = {}) {
         { std::lock_guard<std::mutex> l(mu);
           if (std::fabs(la - lat) > 1e-6 || std::fabs(lo - lon) > 1e-6) { ++locGen; ready = false; failing = false; status.clear(); detail.clear(); }   // a new place
-          lat = la; lon = lo; tz = targetTz; hasPlaceTz = hasTz; refresh = true; }
+          lat = la; lon = lo; tz = targetTz; hasPlaceTz = hasTz; tzFn = std::move(targetTzFn); refresh = true; }
         cv.notify_all();
     }
     void run() {
         struct ExitFlag { std::atomic<bool>& f; ~ExitFlag() { f = true; } } exitFlag{exited};
         int failures = 0;
         for (;;) {
-            double la, lo; int tzo; bool hasTzo; bool en[weather::PV_COUNT]; std::string ct, wKey, owmKey; unsigned long long gen;
-            { std::unique_lock<std::mutex> l(mu); if (stop) return; la = lat; lo = lon; gen = locGen; tzo = tz; hasTzo = hasPlaceTz; ct = contact; wKey = weatherApiKey; owmKey = openWeatherKey; for (int i = 0; i < weather::PV_COUNT; ++i) en[i] = enabled[i]; refresh = false; }
+            double la, lo; int tzo; bool hasTzo; std::function<int(double)> tzAtFn; bool en[weather::PV_COUNT]; std::string ct, wKey, owmKey; unsigned long long gen;
+            { std::unique_lock<std::mutex> l(mu); if (stop) return; la = lat; lo = lon; gen = locGen; tzo = tz; hasTzo = hasPlaceTz; tzAtFn = tzFn; ct = contact; wKey = weatherApiKey; owmKey = openWeatherKey; for (int i = 0; i < weather::PV_COUNT; ++i) en[i] = enabled[i]; refresh = false; }
             auto stale = [&] { std::lock_guard<std::mutex> l(mu); return locGen != gen || stop; };
             auto hasNonSpace = [](const std::string& s) { for (unsigned char c : s) if (c > ' ') return true; return false; };
             weather::Data d; bool ok = false; int tried = 0; std::string firstErr;
@@ -382,7 +383,7 @@ struct Worker {
                 ps[id].tried = true; ps[id].lastTry = unixNow(); ++tried;
                 if (weather::fetchProvider(id, la, lo, ct, body, abody, err, keyForId)) {
                     weather::Data cand; cand.utcOffset = tzo; cand.hasUtcOffset = hasTzo; cand.fetched = unixNow();
-                    if (weather::parseProvider(id, body, la, lo, cand, err)) {
+                    if (weather::parseProvider(id, body, la, lo, cand, err, tzAtFn)) {
                         ok = true; d = cand; d.fetched = unixNow();
                         std::string aerr;
                         if (!d.hasAir && !weather::cancelled() && !stale()) {
@@ -647,6 +648,26 @@ void applyWeatherConfig() {
     W.openWeatherKey = G.app.st.openWeatherKey;
 }
 
+static std::function<int(double)> makePlaceTzFn(const astro::Geo& geo, const weather::Data& wx, int placeIdx, int& outOff, bool& outHasTz) {
+    const double now = unixNow();
+    if (placeIdx < 0) {
+        outOff = localOffset(now);
+        outHasTz = true;
+        return [](double t) { return localOffset(t); };
+    }
+    bool dynTz = false;
+    std::string resTz;
+    outOff = resolvePlaceOffset(geo, wx, now, &dynTz, &resTz);
+    outHasTz = dynTz;
+    if (dynTz && !resTz.empty()) {
+        return [resTz](double t) {
+            int o = 0;
+            return lookupWinTzOffset(resTz, t, o) ? o : localOffset(t);
+        };
+    }
+    return {};
+}
+
 void loadWeatherCache() {
     auto tryPair = [](const std::wstring& wxPath, const std::wstring& airPath) -> bool {
         std::string txt;
@@ -657,10 +678,8 @@ void loadWeatherCache() {
         if (!std::isfinite(la) || !std::isfinite(lo) || std::fabs(la) > 90.0 || std::fabs(lo) > 180.0) return false;
         if (std::fabs(la - G.app.st.geo.lat) > 0.01 || std::fabs(lo - G.app.st.geo.lon) > 0.01) return false;
         weather::Data d; std::string err;
-        bool dynTz = false;
-        d.utcOffset = G.app.placeIdx >= 0 ? resolvePlaceOffset(G.app.st.geo, weather::Data{}, unixNow(), &dynTz) : localOffset(unixNow());
-        d.hasUtcOffset = dynTz || G.app.placeIdx < 0;
-        if (!weather::parseProvider(id, txt.substr(nl + 1), la, lo, d, err)) return false;
+        auto tzAtFn = makePlaceTzFn(G.app.st.geo, weather::Data{}, G.app.placeIdx, d.utcOffset, d.hasUtcOffset);
+        if (!weather::parseProvider(id, txt.substr(nl + 1), la, lo, d, err, tzAtFn)) return false;
         if (!d.hasAir) {
             std::string air; if (readFile(airPath, air)) weather::parseAirCache(air, la, lo, unixNow(), 6 * 3600.0, d, err);
         }
@@ -679,9 +698,7 @@ void pollWeather() {
     bool backfilledTz = false;
     {
         std::lock_guard<std::mutex> l(W.mu);
-        bool dynTz = false;
-        W.tz = G.app.placeIdx >= 0 ? resolvePlaceOffset(G.app.st.geo, G.app.wx, unixNow(), &dynTz) : localOffset(unixNow());
-        W.hasPlaceTz = dynTz || G.app.placeIdx < 0;
+        W.tzFn = makePlaceTzFn(G.app.st.geo, G.app.wx, G.app.placeIdx, W.tz, W.hasPlaceTz);
         G.app.wxProv = W.prov;
         if (W.ready && W.resultGen != W.locGen) W.ready = false;          // a reply for a place that is no longer the one shown
         if (W.ready) {
@@ -925,9 +942,9 @@ void cycleTheme(int dir) {
 
 void requestWeatherForCurrentPlace() {
     const Settings& st = G.app.st;
-    bool dynTz = false;
-    const int targetTz = G.app.placeIdx >= 0 ? resolvePlaceOffset(st.geo, G.app.wx, unixNow(), &dynTz) : localOffset(unixNow());
-    W.request(st.geo.lat, st.geo.lon, targetTz, dynTz || G.app.placeIdx < 0);
+    int targetTz = 0; bool hasTz = false;
+    auto tzAtFn = makePlaceTzFn(st.geo, G.app.wx, G.app.placeIdx, targetTz, hasTz);
+    W.request(st.geo.lat, st.geo.lon, targetTz, hasTz, std::move(tzAtFn));
 }
 
 void applyPlaceChange() {
@@ -2763,10 +2780,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
     G.app.wxStatus = G.app.wx.valid ? "" : "Connecting…";
     G.app.command = command;
     {
-        bool dynTz = false;
         W.lat = st.geo.lat; W.lon = st.geo.lon;
-        W.tz = G.app.placeIdx >= 0 ? resolvePlaceOffset(st.geo, G.app.wx, unixNow(), &dynTz) : localOffset(unixNow());
-        W.hasPlaceTz = dynTz || G.app.placeIdx < 0;
+        W.tzFn = makePlaceTzFn(st.geo, G.app.wx, G.app.placeIdx, W.tz, W.hasPlaceTz);
         applyWeatherConfig();
     }
     applyStormConfig();

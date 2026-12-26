@@ -3,6 +3,7 @@
 #include "scene_world.h"
 #include <cmath>
 #include <algorithm>
+#include <mutex>
 
 namespace app {
 
@@ -55,49 +56,55 @@ const int NCITY = (int)(sizeof(CITIES) / sizeof(CITIES[0]));
 static bool winTzRegOffset(const std::wstring& winKey, double unixSec, int& offSecOut) {
     if (winKey.empty() || winKey.size() > 120) return false;
     struct CacheEntry { int year = 0; bool ok = false; TIME_ZONE_INFORMATION tzi{}; };
+    static std::mutex cacheMu;
     static std::unordered_map<std::wstring, CacheEntry> cache;
     const util::LocalTime utcNow = util::toLocal(unixSec, 0);
-    CacheEntry& ce = cache[winKey];
-    if (ce.year != utcNow.y) {
-        ce.year = utcNow.y;
-        ce.ok = false;
-        auto parseTzi = [](const unsigned char* buf, TIME_ZONE_INFORMATION& out) {
-            memset(&out, 0, sizeof(TIME_ZONE_INFORMATION));
-            LONG bias, sb, db; memcpy(&bias, buf, 4); memcpy(&sb, buf + 4, 4); memcpy(&db, buf + 8, 4);
-            out.Bias = bias; out.StandardBias = sb; out.DaylightBias = db;
-            memcpy(&out.StandardDate, buf + 12, 16); memcpy(&out.DaylightDate, buf + 28, 16);
-        };
-        wchar_t path[256];
-        _snwprintf(path, 255, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\%ls\\Dynamic DST", winKey.c_str());
-        HKEY h;
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &h) == ERROR_SUCCESS) {
-            wchar_t yrKey[16];
-            _snwprintf(yrKey, 15, L"%d", utcNow.y);
-            unsigned char buf[44]; DWORD sz = sizeof buf, type = 0;
-            if (RegQueryValueExW(h, yrKey, nullptr, &type, buf, &sz) == ERROR_SUCCESS && sz >= 44) {
-                parseTzi(buf, ce.tzi);
-                ce.ok = true;
-            }
-            RegCloseKey(h);
-        }
-        if (!ce.ok) {
-            _snwprintf(path, 255, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\%ls", winKey.c_str());
+    TIME_ZONE_INFORMATION tziCopy{};
+    {
+        std::lock_guard<std::mutex> lk(cacheMu);
+        CacheEntry& ce = cache[winKey];
+        if (ce.year != utcNow.y) {
+            ce.year = utcNow.y;
+            ce.ok = false;
+            auto parseTzi = [](const unsigned char* buf, TIME_ZONE_INFORMATION& out) {
+                memset(&out, 0, sizeof(TIME_ZONE_INFORMATION));
+                LONG bias, sb, db; memcpy(&bias, buf, 4); memcpy(&sb, buf + 4, 4); memcpy(&db, buf + 8, 4);
+                out.Bias = bias; out.StandardBias = sb; out.DaylightBias = db;
+                memcpy(&out.StandardDate, buf + 12, 16); memcpy(&out.DaylightDate, buf + 28, 16);
+            };
+            wchar_t path[256];
+            _snwprintf(path, 255, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\%ls\\Dynamic DST", winKey.c_str());
+            HKEY h;
             if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &h) == ERROR_SUCCESS) {
+                wchar_t yrKey[16];
+                _snwprintf(yrKey, 15, L"%d", utcNow.y);
                 unsigned char buf[44]; DWORD sz = sizeof buf, type = 0;
-                if (RegQueryValueExW(h, L"TZI", nullptr, &type, buf, &sz) == ERROR_SUCCESS && sz >= 44) {
+                if (RegQueryValueExW(h, yrKey, nullptr, &type, buf, &sz) == ERROR_SUCCESS && sz >= 44) {
                     parseTzi(buf, ce.tzi);
                     ce.ok = true;
                 }
                 RegCloseKey(h);
             }
+            if (!ce.ok) {
+                _snwprintf(path, 255, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\%ls", winKey.c_str());
+                if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &h) == ERROR_SUCCESS) {
+                    unsigned char buf[44]; DWORD sz = sizeof buf, type = 0;
+                    if (RegQueryValueExW(h, L"TZI", nullptr, &type, buf, &sz) == ERROR_SUCCESS && sz >= 44) {
+                        parseTzi(buf, ce.tzi);
+                        ce.ok = true;
+                    }
+                    RegCloseKey(h);
+                }
+            }
         }
+        if (!ce.ok) return false;
+        tziCopy = ce.tzi;
     }
-    if (!ce.ok) return false;
     if (!std::isfinite(unixSec) || unixSec < -11644473600.0 || unixSec > 253402300799.0) return false;
     unsigned long long t100 = (unsigned long long)((unixSec + 11644473600.0) * 1e7);
     FILETIME ft; ft.dwLowDateTime = (DWORD)(t100 & 0xFFFFFFFFu); ft.dwHighDateTime = (DWORD)(t100 >> 32);
     SYSTEMTIME ut, lt;
-    if (FileTimeToSystemTime(&ft, &ut) && SystemTimeToTzSpecificLocalTime(&ce.tzi, &ut, &lt)) {
+    if (FileTimeToSystemTime(&ft, &ut) && SystemTimeToTzSpecificLocalTime(&tziCopy, &ut, &lt)) {
         double a = astro::daysFromCivil(ut.wYear, ut.wMonth, ut.wDay) * 86400.0 + ut.wHour * 3600 + ut.wMinute * 60 + ut.wSecond;
         double b = astro::daysFromCivil(lt.wYear, lt.wMonth, lt.wDay) * 86400.0 + lt.wHour * 3600 + lt.wMinute * 60 + lt.wSecond;
         offSecOut = (int)std::lround(b - a);

@@ -811,9 +811,13 @@ std::vector<Event> find(double now, const Geo& g, const Options& o) {
         ev.erase(std::remove_if(ev.begin(), ev.end(), [](const Event& e) { return !e.visible; }), ev.end());
     }
     std::stable_sort(ev.begin(), ev.end(), [&](const Event& a, const Event& b) {
-        bool aa = a.active(now) && (a.kind == SOLAR_ECLIPSE || a.kind == LUNAR_ECLIPSE);
-        bool bb = b.active(now) && (b.kind == SOLAR_ECLIPSE || b.kind == LUNAR_ECLIPSE);
-        if (aa != bb) return aa;
+        auto tier = [&](const Event& e) -> int {
+            if (e.active(now) && (e.kind == SOLAR_ECLIPSE || e.kind == LUNAR_ECLIPSE)) return 0;
+            if (e.tPeak >= now) return 1;
+            return 2;
+        };
+        const int ta = tier(a), tb = tier(b);
+        if (ta != tb) return ta < tb;
         return std::fabs(a.tPeak - now) < std::fabs(b.tPeak - now);
     });
     return ev;

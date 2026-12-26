@@ -415,9 +415,9 @@ void drawSkyPanel(Ctx& c0, float x, float y, float w, float h) {
     const Settings& st = a.st;
 
     const int perPage = rowsFor(h, s, 5);
-    const int todayPages = st.elToday ? std::max(1, std::min(6, ((int)a.todayItems.size() + perPage - 1) / perPage)) : 0;
+    const int todayPages = st.elToday ? std::max(1, std::min(999, ((int)a.todayItems.size() + perPage - 1) / perPage)) : 0;
     const bool showEvents = st.elEvents && (!a.events.empty() || (!st.elToday && !st.elHolidays && !st.elWorld && st.pinned < 0));
-    const int evPages = showEvents ? std::max(1, std::min(6, ((int)a.events.size() + perPage - 1) / perPage)) : 0;
+    const int evPages = showEvents ? std::max(1, std::min(999, ((int)a.events.size() + perPage - 1) / perPage)) : 0;
 
     std::vector<int> list;
     if (st.elToday) {

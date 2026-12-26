@@ -659,6 +659,106 @@ int main() {
             CHECK(hasTitleSub(items23, "Supermoon tomorrow"));
             holiday::setCountries(prevMask, prevUk);
         }
+
+        // 9g. Regression checks: DST forecast shift, Today DST midnight, Sky Events upcoming-before-past sort
+        {
+            // (1) Open-Meteo spring-forward (2026-03-08 EST -18000 -> EDT -14400): 01:00 -> 03:00 must remain 3600s apart,
+            //     and daily 2026-03-09 midnight & post-DST sunrise must use EDT (-14400), not stale EST (-18000).
+            const std::string omSpring = R"({
+                "utc_offset_seconds": -18000,
+                "timezone": "America/New_York",
+                "current": {"time": "2026-03-08T00:00", "temperature_2m": 5.0, "weather_code": 1},
+                "hourly": {
+                    "time": ["2026-03-08T00:00", "2026-03-08T01:00", "2026-03-08T03:00", "2026-03-08T04:00"],
+                    "temperature_2m": [5.0, 4.5, 4.0, 3.8],
+                    "weather_code": [1, 1, 2, 2]
+                },
+                "daily": {
+                    "time": ["2026-03-08", "2026-03-09"],
+                    "weather_code": [1, 2],
+                    "temperature_2m_max": [12.0, 14.0],
+                    "temperature_2m_min": [3.0, 5.0],
+                    "sunrise": ["2026-03-08T07:20", "2026-03-09T07:18"],
+                    "sunset": ["2026-03-08T18:55", "2026-03-09T18:56"]
+                }
+            })";
+            weather::Data ds; std::string err;
+            CHECK(weather::parseForecast(omSpring, ds, err));
+            CHECK(ds.hourly.size() == 4);
+            CHECK(std::fabs((ds.hourly[2].t - ds.hourly[1].t) - 3600.0) < 1.0);
+            CHECK(ds.hourly[1].utcOffset == -18000 && ds.hourly[2].utcOffset == -14400);
+            const double mar8EstMid = astro::daysFromCivil(2026, 3, 8) * 86400.0 + 5 * 3600.0;
+            const double mar9EdtMid = astro::daysFromCivil(2026, 3, 9) * 86400.0 + 4 * 3600.0;
+            CHECK(ds.daily.size() == 2);
+            CHECK(std::fabs(ds.daily[0].t0 - mar8EstMid) < 1.0);
+            CHECK(std::fabs(ds.daily[1].t0 - mar9EdtMid) < 1.0);
+            CHECK(std::fabs(ds.daily[0].sunrise - (astro::daysFromCivil(2026, 3, 8) * 86400.0 + 11 * 3600.0 + 20 * 60.0)) < 1.0);
+
+            // (2) Open-Meteo fall-back (2026-11-01 EDT -14400 -> EST -18000): repeated 01:00 must advance +3600s, not duplicate!
+            const std::string omFall = R"({
+                "utc_offset_seconds": -14400,
+                "timezone": "America/New_York",
+                "current": {"time": "2026-11-01T00:00", "temperature_2m": 10.0, "weather_code": 0},
+                "hourly": {
+                    "time": ["2026-11-01T00:00", "2026-11-01T01:00", "2026-11-01T01:00", "2026-11-01T02:00"],
+                    "temperature_2m": [10.0, 9.5, 9.0, 8.5],
+                    "weather_code": [0, 0, 1, 1]
+                }
+            })";
+            weather::Data df;
+            CHECK(weather::parseForecast(omFall, df, err));
+            CHECK(df.hourly.size() == 4);
+            CHECK(std::fabs((df.hourly[2].t - df.hourly[1].t) - 3600.0) < 1.0);
+            CHECK(df.hourly[1].utcOffset == -14400 && df.hourly[2].utcOffset == -18000);
+
+            // (3) NWS buildDaily across spring-forward: 2026-03-09T00:00-04:00 (04:00 UTC) must bucket into Mar 9, NOT Mar 8!
+            std::string nws = R"({"properties":{"periods":[)";
+            for (int h = 0; h < 36; ++h) {
+                const double tUtc = mar8EstMid + h * 3600.0;
+                const int off = tzUsEastern(tUtc);
+                const util::LocalTime lt = util::toLocal(tUtc, off);
+                const int tempF = (lt.d == 9) ? 86 : 50; // 30 C on Mar 9, 10 C on Mar 8
+                if (h) nws += ",";
+                nws += util::fmt(
+                    R"({"startTime":"%04d-%02d-%02dT%02d:00:00%s00","temperature":%d,"temperatureUnit":"F","windSpeed":"5 mph","windDirection":"N","shortForecast":"Clear","isDaytime":true})",
+                    lt.y, lt.m, lt.d, lt.hh, (off == -14400 ? "-04:" : "-05:"), tempF);
+            }
+            nws += "]}}";
+            weather::Data dn; dn.utcOffset = -18000; dn.hasUtcOffset = true;
+            CHECK(weather::parseProvider(weather::PV_NWS, nws, 40.7128, -74.0060, dn, err, tzUsEastern));
+            CHECK(dn.daily.size() >= 2);
+            // Mar 8 must NOT be polluted by Mar 9 00:00 EDT's 30 C sample!
+            CHECK(dn.daily[0].tmax < 15.0 && dn.daily[1].tmax > 25.0);
+
+            // (4) Today DST spring-forward boundary: a real Full Moon at 00:30 local next day (23.5h after d0) must show as "tomorrow", NOT today!
+            const double fm = astro::nextPhaseTime(astro::daysFromCivil(2026, 3, 1) * 86400.0, 2);
+            // Synthetic TZ: -5h before (fm - 2.5h), then springs forward to -4h so fm lands at 00:30 local next day while (fm - d0) = 23.5h < 24h!
+            const double fmLocalMinus30m = fm - 1800.0;
+            const double d0Synth = fmLocalMinus30m - 23.0 * 3600.0;
+            const long long dayIdxSynth = (long long)std::floor((d0Synth + (-18000.0)) / 86400.0 + 0.5);
+            // Shift fm offset: pick tzFunc so fm lands at 00:30 on dayIdxSynth+1 after spring-forward 3h earlier
+            const int baseOff = (int)std::llround(((double)(dayIdxSynth + 1) * 86400.0 + 1800.0) - fm) - 3600;
+            static double sJumpT = 0; static int sOff0 = 0;
+            sJumpT = fm - 10800.0; sOff0 = baseOff;
+            auto synthTz = [](double t) -> int { return t >= sJumpT ? (sOff0 + 3600) : sOff0; };
+            today::Input tin; tin.geo = london; tin.tzOff = sOff0; tin.tzAt = synthTz; tin.poya = false; tin.omitMoonFill = true;
+            tin.now = fm - 14400.0; // 4h before fm, safely inside dayIdxSynth
+            const auto tItems = today::buildToday(tin);
+            CHECK(hasTitleSub(tItems, "tomorrow"));
+            bool sawTodayFull = false;
+            for (const auto& it : tItems) if (it.tag == "MOON" && it.title.find("Full Moon") != std::string::npos && it.title.find("tomorrow") == std::string::npos) sawTodayFull = true;
+            CHECK(!sawTodayFull);
+
+            // (5) Sky Events sorting: upcoming Super Full Moon (+25h) MUST sort BEFORE recently peaked Ursids (-2h)!
+            const double ursidPlus2h = astro::daysFromCivil(2026, 12, 23) * 86400.0 + 0.5 * 3600.0;
+            skyev::Options oSort; oSort.meteors = true; oSort.planets = false; oSort.eclipses = false; oSort.lunar = true; oSort.onlyVisible = true; oSort.windowDays = 5.0;
+            const auto sortedEv = skyev::find(ursidPlus2h, london, oSort);
+            CHECK(sortedEv.size() >= 2);
+            CHECK(sortedEv[0].tPeak >= ursidPlus2h);
+            bool sawPastAfterUpcoming = false;
+            for (size_t i = 1; i < sortedEv.size(); ++i) if (sortedEv[i].tPeak < ursidPlus2h) sawPastAfterUpcoming = true;
+            CHECK(sawPastAfterUpcoming);
+        }
     }
 
     if (failures) { std::printf("%d check(s) failed\n", failures); return 1; }

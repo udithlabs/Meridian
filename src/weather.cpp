@@ -172,8 +172,25 @@ static bool parseProviderTime(const std::string& text, int defaultOffset, bool a
     return true;
 }
 
+static bool hasExplicitTz(const std::string& s) {
+    if (s.empty()) return false;
+    if (s.back() == 'Z') return true;
+    size_t tp = s.find('T');
+    if (tp == std::string::npos) tp = s.find(' ');
+    if (tp == std::string::npos) return false;
+    return s.find('+', tp + 1) != std::string::npos || s.find('-', tp + 1) != std::string::npos;
+}
+
 static bool parseLocalIso(const std::string& s, int utcOffset, double& out) {
     return parseProviderTime(s, utcOffset, true, out);
+}
+
+static double civilMidnightWithTz(long long di, int fallbackOff, const std::function<int(double)>& tzAt) {
+    if (!tzAt) return (double)di * 86400.0 - (double)fallbackOff;
+    const double approx = (double)di * 86400.0 - (double)fallbackOff;
+    const int o1 = tzAt(approx);
+    const int o2 = tzAt((double)di * 86400.0 - (double)o1);
+    return (double)di * 86400.0 - (double)o2;
 }
 
 static const mj::Value* sect(const mj::Value& root, const char* k) { const mj::Value* v = root.get(k); return (v && v->type == mj::Value::Object) ? v : nullptr; }
@@ -195,7 +212,7 @@ static bool reqNum(const mj::Value* o, const char* k, double& out) {
     return true;
 }
 
-bool parseForecast(const std::string& json, Data& out, std::string& err) {
+bool parseForecast(const std::string& json, Data& out, std::string& err, const std::function<int(double)>& tzAt) {
     mj::Value root;
     if (!mj::parse(json, root, err)) return false;
     if (root.type != mj::Value::Object) { err = "unexpected response"; return false; }
@@ -206,11 +223,36 @@ bool parseForecast(const std::string& json, Data& out, std::string& err) {
     d.utcOffset = d.hasUtcOffset ? (int)std::lround(uoVal) : 0;
     if (const mj::Value* tz = root.get("timezone")) d.timezone = tz->str;
 
+    bool haveCurWall = false;
+    double curWall = 0.0;
     if (const mj::Value* c = sect(root, "current")) {
         const mj::Value* t = c->get("time");
-        if (t && (t->type != mj::Value::String || !parseLocalIso(t->str, d.utcOffset, d.cur.time))) {
-            err = "invalid current forecast timestamp";
-            return false;
+        if (t) {
+            if (t->type == mj::Value::Number && std::isfinite(t->num)) {
+                d.cur.time = t->num;
+                const int coff = d.hasUtcOffset ? d.utcOffset : (tzAt ? tzAt(d.cur.time) : 0);
+                curWall = d.cur.time + coff; haveCurWall = true;
+            } else if (t->type == mj::Value::String && parseLocalIso(t->str, d.utcOffset, d.cur.time)) {
+                if (hasExplicitTz(t->str)) {
+                    int parsedOff = d.utcOffset;
+                    parseProviderTime(t->str, d.utcOffset, true, d.cur.time, &parsedOff);
+                    curWall = d.cur.time + parsedOff; haveCurWall = true;
+                } else {
+                    if (!d.hasUtcOffset && tzAt) {
+                        double w0 = 0.0;
+                        if (parseProviderTime(t->str, 0, true, w0)) {
+                            const int o1 = tzAt(w0 - d.utcOffset);
+                            const int o2 = tzAt(w0 - o1);
+                            d.utcOffset = o2; d.cur.time = w0 - o2; curWall = w0; haveCurWall = true;
+                        }
+                    } else {
+                        curWall = d.cur.time + d.utcOffset; haveCurWall = true;
+                    }
+                }
+            } else {
+                err = "invalid current forecast timestamp";
+                return false;
+            }
         }
         double codeD = 0;
         if (!reqNum(c, "temperature_2m", d.cur.temp) || !reqNum(c, "weather_code", codeD) || codeD < 0.0 || codeD > 9999.0) {
@@ -235,10 +277,82 @@ bool parseForecast(const std::string& json, Data& out, std::string& err) {
             const mj::Value *temp = arr(h, "temperature_2m"), *feels = arr(h, "apparent_temperature"), *hum = arr(h, "relative_humidity_2m"),
                 *pp = arr(h, "precipitation_probability"), *pr = arr(h, "precipitation"), *wc = arr(h, "weather_code"),
                 *cc = arr(h, "cloud_cover"), *ws = arr(h, "wind_speed_10m"), *uv = arr(h, "uv_index"), *isd = arr(h, "is_day");
+            struct ParsedSlot { bool ok = false; bool isWall = false; double val = 0.0; int off = 0; };
+            std::vector<ParsedSlot> slots(times->arr.size());
+            std::vector<size_t> wallIdx;
             for (size_t i = 0; i < times->arr.size(); ++i) {
-                Hour x;
-                if (times->arr[i].type != mj::Value::String || !parseLocalIso(times->arr[i].str, d.utcOffset, x.t)) continue;
+                const mj::Value& tv = times->arr[i];
+                if (tv.type == mj::Value::Number && std::isfinite(tv.num)) {
+                    slots[i] = {true, false, tv.num, tzAt ? tzAt(tv.num) : d.utcOffset};
+                } else if (tv.type == mj::Value::String) {
+                    if (hasExplicitTz(tv.str)) {
+                        double ts = 0.0; int po = d.utcOffset;
+                        if (parseProviderTime(tv.str, d.utcOffset, true, ts, &po)) slots[i] = {true, false, ts, po};
+                    } else {
+                        double w = 0.0;
+                        if (parseProviderTime(tv.str, 0, true, w)) {
+                            slots[i] = {true, true, w, d.utcOffset};
+                            wallIdx.push_back(i);
+                        }
+                    }
+                }
+            }
+            if (!wallIdx.empty()) {
+                size_t ancPos = 0;
+                if (haveCurWall) {
+                    double bestDist = 1e18;
+                    for (size_t k = 0; k < wallIdx.size(); ++k) {
+                        const double dist = std::fabs(slots[wallIdx[k]].val - curWall);
+                        if (dist < bestDist) { bestDist = dist; ancPos = k; }
+                    }
+                }
+                auto isDstJump = [](double wallDelta) {
+                    const double diff = wallDelta - 3600.0;
+                    if (std::fabs(diff) <= 60.0 || std::fabs(diff) > 3660.0) return false;
+                    const long long rounded = (long long)std::llround(diff);
+                    return std::fabs(diff - (double)rounded) < 1.0 && (std::llabs(rounded) % 1800 == 0);
+                };
+                if (!d.hasUtcOffset && tzAt) {
+                    const double wA = slots[wallIdx[ancPos]].val;
+                    const int o1 = tzAt(wA - d.utcOffset);
+                    slots[wallIdx[ancPos]].off = tzAt(wA - o1);
+                } else {
+                    slots[wallIdx[ancPos]].off = d.utcOffset;
+                }
+                for (size_t k = ancPos + 1; k < wallIdx.size(); ++k) {
+                    const auto& prev = slots[wallIdx[k - 1]];
+                    auto& cur = slots[wallIdx[k]];
+                    const double wd = cur.val - prev.val;
+                    if (isDstJump(wd)) {
+                        cur.off = prev.off + (int)std::llround(wd - 3600.0);
+                    } else if (tzAt) {
+                        const int o1 = tzAt(cur.val - prev.off);
+                        cur.off = tzAt(cur.val - o1);
+                    } else {
+                        cur.off = prev.off;
+                    }
+                }
+                for (size_t k = ancPos; k > 0; --k) {
+                    const auto& next = slots[wallIdx[k]];
+                    auto& cur = slots[wallIdx[k - 1]];
+                    const double wd = next.val - cur.val;
+                    if (isDstJump(wd)) {
+                        cur.off = next.off - (int)std::llround(wd - 3600.0);
+                    } else if (tzAt) {
+                        const int o1 = tzAt(cur.val - next.off);
+                        cur.off = tzAt(cur.val - o1);
+                    } else {
+                        cur.off = next.off;
+                    }
+                }
+            }
+            for (size_t i = 0; i < times->arr.size(); ++i) {
+                if (!slots[i].ok) continue;
                 if (!hasNumberAt(temp, i) || !hasNumberAt(wc, i)) continue;
+                Hour x;
+                x.t = slots[i].isWall ? (slots[i].val - slots[i].off) : slots[i].val;
+                x.utcOffset = slots[i].off;
+                x.hasOffset = true;
                 x.temp = numAt(temp, i); x.feels = numAt(feels, i, x.temp); x.humidity = numAt(hum, i);
                 x.precipProb = numAt(pp, i); x.precip = numAt(pr, i);
                 x.code = (int)std::lround(std::max(0.0, std::min(9999.0, numAt(wc, i))));
@@ -247,6 +361,32 @@ bool parseForecast(const std::string& json, Data& out, std::string& err) {
             }
         }
     }
+    auto parseDailyWall = [&](const mj::Value& tv, double& outT) -> bool {
+        if (tv.type == mj::Value::Number && std::isfinite(tv.num)) { outT = tv.num; return true; }
+        if (tv.type != mj::Value::String) return false;
+        if (hasExplicitTz(tv.str)) return parseProviderTime(tv.str, d.utcOffset, true, outT);
+        double w = 0.0;
+        if (!parseProviderTime(tv.str, 0, true, w)) return false;
+        int off = d.utcOffset;
+        if (!d.hourly.empty()) {
+            double bestDist = 1e18;
+            for (const Hour& hh : d.hourly) {
+                if (!hh.hasOffset) continue;
+                const double hw = hh.t + hh.utcOffset;
+                const double dist = std::fabs(hw - w);
+                if (dist < bestDist) { bestDist = dist; off = hh.utcOffset; }
+            }
+            if (tzAt && bestDist > 7200.0) {
+                const int o1 = tzAt(w - off);
+                off = tzAt(w - o1);
+            }
+        } else if (tzAt) {
+            const int o1 = tzAt(w - off);
+            off = tzAt(w - o1);
+        }
+        outT = w - off;
+        return true;
+    };
     if (const mj::Value* dy = sect(root, "daily")) {
         const mj::Value* times = arr(dy, "time");
         if (times) {
@@ -256,14 +396,14 @@ bool parseForecast(const std::string& json, Data& out, std::string& err) {
                 *wm = arr(dy, "wind_speed_10m_max"), *gm = arr(dy, "wind_gusts_10m_max");
             for (size_t i = 0; i < times->arr.size(); ++i) {
                 Day x;
-                if (times->arr[i].type != mj::Value::String || !parseLocalIso(times->arr[i].str, d.utcOffset, x.t0)) continue;
+                if (!parseDailyWall(times->arr[i], x.t0)) continue;
                 if (!hasNumberAt(tx, i) || !hasNumberAt(tn, i) || !hasNumberAt(wc, i)) continue;
                 x.code = (int)std::lround(std::max(0.0, std::min(9999.0, numAt(wc, i)))); x.tmax = numAt(tx, i); x.tmin = numAt(tn, i);
                 x.feelsMax = numAt(fx, i, x.tmax); x.feelsMin = numAt(fn, i, x.tmin);
                 x.uvMax = numAt(uv, i); x.precipSum = numAt(ps, i); x.precipProbMax = numAt(pp, i);
                 x.windMax = numAt(wm, i); x.gustMax = numAt(gm, i);
-                if (sr && i < sr->arr.size() && sr->arr[i].type == mj::Value::String) parseLocalIso(sr->arr[i].str, d.utcOffset, x.sunrise);
-                if (ss && i < ss->arr.size() && ss->arr[i].type == mj::Value::String) parseLocalIso(ss->arr[i].str, d.utcOffset, x.sunset);
+                if (sr && i < sr->arr.size()) parseDailyWall(sr->arr[i], x.sunrise);
+                if (ss && i < ss->arr.size()) parseDailyWall(ss->arr[i], x.sunset);
                 d.daily.push_back(x);
             }
         }
@@ -710,12 +850,14 @@ static double apparentC(double t, double rh, double windKmh) {         // Austra
 static bool sunUp(double t, double lat, double lon) { astro::Geo g; g.lat = lat; g.lon = lon; return astro::sunInfo(t, g).hor.alt > -0.833; }
 
 // Provider samples are often 3- or 6-hourly: put them on an hourly grid so every chart can assume one sample per hour.
-static void resampleHourly(const std::vector<Hour>& in, std::vector<Hour>& out, int utcOffset, double lat, double lon) {
+static void resampleHourly(const std::vector<Hour>& in, std::vector<Hour>& out, int utcOffset, double lat, double lon,
+                           const std::function<int(double)>& tzAt = {}) {
     out.clear();
     if (in.size() < 2) { out = in; return; }
     if (!validUnixEpoch(in.front().t) || !validUnixEpoch(in.back().t) || in.back().t < in.front().t) return;
-    double t0 = std::ceil((in.front().t + utcOffset) / 3600.0) * 3600.0 - utcOffset;   // local hour boundaries (matters for :30 zones)
-    const double tEnd = std::min(in.back().t + 1.0, t0 + 336.0 * 3600.0);              // cap at 14 days so corrupt timestamps can never hang/OOM
+    const int off0 = in.front().hasOffset ? in.front().utcOffset : (tzAt ? tzAt(in.front().t) : utcOffset);
+    double t0 = std::ceil((in.front().t + off0) / 3600.0) * 3600.0 - off0;   // local hour boundaries (matters for :30 zones)
+    const double tEnd = std::min(in.back().t + 1.0, t0 + 336.0 * 3600.0);     // cap at 14 days so corrupt timestamps can never hang/OOM
     size_t j = 0;
     for (int step = 0; step <= 336; ++step) {
         const double t = t0 + step * 3600.0;
@@ -729,36 +871,49 @@ static void resampleHourly(const std::vector<Hour>& in, std::vector<Hour>& out, 
         h.temp = L(a.temp, b.temp); h.feels = L(a.feels, b.feels); h.humidity = L(a.humidity, b.humidity);
         h.cloud = L(a.cloud, b.cloud); h.wind = L(a.wind, b.wind); h.uv = L(a.uv, b.uv);
         h.isDay = sunUp(t, lat, lon);
+        if (t >= b.t - 1.0 && b.hasOffset) { h.utcOffset = b.utcOffset; h.hasOffset = true; }
+        else if (a.hasOffset) { h.utcOffset = a.utcOffset; h.hasOffset = true; }
+        else if (tzAt) { h.utcOffset = tzAt(t); h.hasOffset = true; }
         out.push_back(h);
     }
 }
 
-// Daily summary from hourly samples (for providers that only give a time series).
-static void buildDaily(Data& d, double lat, double lon) {
+// Daily summary from hourly samples (for providers that only give a time series), using per-sample / DST-aware offsets.
+static void buildDaily(Data& d, double lat, double lon, const std::function<int(double)>& tzAt = {}) {
     d.daily.clear();
     astro::Geo g; g.lat = lat; g.lon = lon;
-    struct Acc { Day day; int n = 0; double bestSev = -1e9; bool first = true; };
+    struct Acc { Day day; int n = 0; double bestSev = -1e9; bool first = true; int firstOff = 0; };
     std::map<long long, Acc> days;
     for (const Hour& h : d.hourly) {
-        long long di = (long long)std::floor((h.t + d.utcOffset) / 86400.0);
+        const int off = h.hasOffset ? h.utcOffset : (tzAt ? tzAt(h.t) : d.utcOffset);
+        const long long di = (long long)std::floor((h.t + off) / 86400.0);
         Acc& a = days[di];
-        if (a.first) { a.first = false; a.day.t0 = di * 86400.0 - d.utcOffset; a.day.tmax = a.day.tmin = h.temp; a.day.feelsMax = a.day.feelsMin = h.feels; }
+        if (a.first) {
+            a.first = false;
+            a.firstOff = off;
+            a.day.t0 = tzAt ? civilMidnightWithTz(di, off, tzAt) : ((double)di * 86400.0 - (double)off);
+            a.day.tmax = a.day.tmin = h.temp; a.day.feelsMax = a.day.feelsMin = h.feels;
+        }
         a.n++;
         a.day.tmax = std::max(a.day.tmax, h.temp); a.day.tmin = std::min(a.day.tmin, h.temp);
         a.day.feelsMax = std::max(a.day.feelsMax, h.feels); a.day.feelsMin = std::min(a.day.feelsMin, h.feels);
         a.day.precipSum += h.precip; a.day.precipProbMax = std::max(a.day.precipProbMax, h.precipProb);
         a.day.windMax = std::max(a.day.windMax, h.wind); a.day.uvMax = std::max(a.day.uvMax, h.uv);
-        int hr = ((int)std::floor((h.t + d.utcOffset) / 3600.0) % 24 + 24) % 24;
+        const int hr = ((int)std::floor((h.t + off) / 3600.0) % 24 + 24) % 24;
         double sev = severity(h.code) + (hr >= 7 && hr <= 20 ? 0.0 : -20.0);
         if (sev > a.bestSev) { a.bestSev = sev; a.day.code = h.code; }
     }
     bool firstDay = true;
-    for (auto& kv : days) {
-        Acc& a = kv.second;
+    for (auto it = days.begin(); it != days.end(); ++it) {
+        const long long di = it->first;
+        Acc& a = it->second;
         if (a.n < 8 && !firstDay) continue;
         firstDay = false;
         a.day.gustMax = a.day.windMax * 1.4;
-        astro::RiseSet rs = astro::sunRiseSet(a.day.t0, a.day.t0 + 86400.0, g);
+        auto nxt = std::next(it);
+        const double t1 = tzAt ? civilMidnightWithTz(di + 1, a.firstOff, tzAt)
+                               : ((nxt != days.end() && nxt->first == di + 1) ? nxt->second.day.t0 : (a.day.t0 + 86400.0));
+        astro::RiseSet rs = astro::sunRiseSet(a.day.t0, t1, g);
         if (rs.hasRise) a.day.sunrise = rs.rise;
         if (rs.hasSet) a.day.sunset = rs.set;
         d.daily.push_back(a.day);
@@ -766,11 +921,12 @@ static void buildDaily(Data& d, double lat, double lon) {
     }
 }
 
-static void finishSeries(Data& d, double lat, double lon, std::vector<Hour>& raw, const Current& cur) {
-    resampleHourly(raw, d.hourly, d.utcOffset, lat, lon);
+static void finishSeries(Data& d, double lat, double lon, std::vector<Hour>& raw, const Current& cur,
+                         const std::function<int(double)>& tzAt = {}) {
+    resampleHourly(raw, d.hourly, d.utcOffset, lat, lon, tzAt);
     d.cur = cur;
     d.hasUv = false;
-    buildDaily(d, lat, lon);
+    buildDaily(d, lat, lon, tzAt);
     d.valid = !d.hourly.empty() && !d.daily.empty();
 }
 
@@ -797,7 +953,7 @@ static int metCode(const std::string& sym, bool& isDay) {
     return 3;
 }
 
-static bool parseMetNo(const std::string& json, double lat, double lon, Data& out, std::string& err) {
+static bool parseMetNo(const std::string& json, double lat, double lon, Data& out, std::string& err, const std::function<int(double)>& tzAt = {}) {
     mj::Value root;
     if (!mj::parse(json, root, err)) return false;
     const mj::Value* props = sect(root, "properties");
@@ -869,7 +1025,7 @@ static bool parseMetNo(const std::string& json, double lat, double lon, Data& ou
         d.utcOffset = (std::fabs(out.utcOffset - solarOff) <= 3.5 * 3600.0) ? out.utcOffset : (int)(std::lround(lon / 15.0) * 3600);
         d.hasUtcOffset = false;
     }
-    finishSeries(d, lat, lon, raw, cur);
+    finishSeries(d, lat, lon, raw, cur, tzAt);
     if (!d.valid) { err = "could not build forecast"; return false; }
     d.source = providerName(PV_METNO);
     out = d;
@@ -889,7 +1045,7 @@ static int wwoToWmo(int c) {
     }
 }
 
-static bool parseWttr(const std::string& json, double lat, double lon, Data& out, std::string& err) {
+static bool parseWttr(const std::string& json, double lat, double lon, Data& out, std::string& err, const std::function<int(double)>& tzAt = {}) {
     mj::Value root;
     if (!mj::parse(json, root, err)) return false;
     const mj::Value* cc = arr(&root, "current_condition");
@@ -1016,7 +1172,7 @@ static bool parseWttr(const std::string& json, double lat, double lon, Data& out
     for (const Hour& h : raw) if (h.t < now.t - 600) all.push_back(h);
     all.push_back(now);
     for (const Hour& h : raw) if (h.t > now.t + 600) all.push_back(h);
-    finishSeries(dd, lat, lon, all, cur);
+    finishSeries(dd, lat, lon, all, cur, tzAt);
     if (!dd.valid) { err = "could not build forecast"; return false; }
     dd.hasUv = true;
     {   // wttr gives UV per 3 h block: rebuild uv max per day from the raw blocks
@@ -1045,7 +1201,7 @@ static int sevenTimerCode(const std::string& w) {
     return 3;
 }
 
-static bool parse7Timer(const std::string& json, double lat, double lon, Data& out, std::string& err) {
+static bool parse7Timer(const std::string& json, double lat, double lon, Data& out, std::string& err, const std::function<int(double)>& tzAt = {}) {
     mj::Value root;
     if (!mj::parse(json, root, err)) return false;
     const mj::Value* ds = arr(&root, "dataseries");
@@ -1102,7 +1258,7 @@ static bool parse7Timer(const std::string& json, double lat, double lon, Data& o
         dd.utcOffset = (std::fabs(out.utcOffset - solarOff) <= 3.5 * 3600.0) ? out.utcOffset : (int)(std::lround(lon / 15.0) * 3600);
         dd.hasUtcOffset = false;
     }
-    finishSeries(dd, lat, lon, raw, cur);
+    finishSeries(dd, lat, lon, raw, cur, tzAt);
     if (!dd.valid) { err = "could not build forecast"; return false; }
     dd.source = providerName(PV_7TIMER);
     out = dd;
@@ -1126,7 +1282,7 @@ static int brightSkyCode(const std::string& cond, const std::string& icon, doubl
     return 0;
 }
 
-static bool parseBrightSky(const std::string& json, double lat, double lon, Data& out, std::string& err) {
+static bool parseBrightSky(const std::string& json, double lat, double lon, Data& out, std::string& err, const std::function<int(double)>& tzAt = {}) {
     mj::Value root;
     if (!mj::parse(json, root, err)) return false;
     const mj::Value* ws = arr(&root, "weather");
@@ -1137,10 +1293,13 @@ static bool parseBrightSky(const std::string& json, double lat, double lon, Data
     raw.reserve(ws->arr.size());
     for (const mj::Value& e : ws->arr) {
         double ts = 0.0, tVal = 0.0;
-        if (!parseIso8601(strAt(&e, "timestamp"), ts)) continue;
+        const std::string tsStr = strAt(&e, "timestamp");
+        int tzSec = 0;
+        if (!parseIso8601(tsStr, ts, &tzSec)) continue;
         if (!reqNum(&e, "temperature", tVal)) continue;
         Hour h;
         h.t = ts;
+        if (hasExplicitTz(tsStr) && tsStr.back() != 'Z') { h.utcOffset = tzSec; h.hasOffset = true; }
         h.temp = tVal;
         double humV = 60.0, cldV = 40.0, wndV = 0.0, gstV = 0.0;
         const bool hasH = reqNum(&e, "relative_humidity", humV);
@@ -1179,7 +1338,7 @@ static bool parseBrightSky(const std::string& json, double lat, double lon, Data
         dd.utcOffset = (std::fabs(out.utcOffset - solarOff) <= 3.5 * 3600.0) ? out.utcOffset : (int)(std::lround(lon / 15.0) * 3600);
         dd.hasUtcOffset = false;
     }
-    finishSeries(dd, lat, lon, raw, cur);
+    finishSeries(dd, lat, lon, raw, cur, tzAt);
     if (!dd.valid) { err = "could not build Bright Sky forecast"; return false; }
     dd.source = providerName(PV_BRIGHTSKY);
     out = dd;
@@ -1229,7 +1388,7 @@ static double parseNwsWindKmh(const std::string& ws, double& gustOut, bool& hasW
     return v * scale;
 }
 
-static bool parseNws(const std::string& json, double lat, double lon, Data& out, std::string& err) {
+static bool parseNws(const std::string& json, double lat, double lon, Data& out, std::string& err, const std::function<int(double)>& tzAt = {}) {
     mj::Value root;
     if (!mj::parse(json, root, err)) return false;
     const mj::Value* props = sect(root, "properties");
@@ -1250,6 +1409,8 @@ static bool parseNws(const std::string& json, double lat, double lon, Data& out,
         if (unit == "F" || unit == "f") tVal = (tVal - 32.0) * 5.0 / 9.0;
         Hour h;
         h.t = ts;
+        h.utcOffset = tzSec;
+        h.hasOffset = true;
         h.temp = tVal;
         const mj::Value* rh = sect(p, "relativeHumidity");
         const bool hasH = (rh && rh->get("value") && rh->get("value")->type == mj::Value::Number);
@@ -1282,7 +1443,7 @@ static bool parseNws(const std::string& json, double lat, double lon, Data& out,
     cur.hasGust = rawHasGust[best] != 0;
     cur.cloud = b.cloud; cur.precip = b.precip; cur.code = b.code; cur.isDay = b.isDay;
     Data dd; dd.utcOffset = tzFromNws; dd.hasUtcOffset = haveTz || out.hasUtcOffset;
-    finishSeries(dd, lat, lon, raw, cur);
+    finishSeries(dd, lat, lon, raw, cur, tzAt);
     if (!dd.valid) { err = "could not build NWS forecast"; return false; }
     dd.source = providerName(PV_NWS);
     out = dd;
@@ -1318,7 +1479,7 @@ static int weatherApiCode(int c) {
     }
 }
 
-static bool parseWeatherApi(const std::string& json, double lat, double lon, Data& out, std::string& err) {
+static bool parseWeatherApi(const std::string& json, double lat, double lon, Data& out, std::string& err, const std::function<int(double)>& tzAt = {}) {
     mj::Value root;
     if (!mj::parse(json, root, err)) return false;
     if (const mj::Value* eo = sect(root, "error")) {
@@ -1400,7 +1561,7 @@ static bool parseWeatherApi(const std::string& json, double lat, double lon, Dat
         }
     }
     if (raw.size() < 2) { err = "no WeatherAPI hourly data"; return false; }
-    finishSeries(dd, lat, lon, raw, cur);
+    finishSeries(dd, lat, lon, raw, cur, tzAt);
     if (!dd.valid) { err = "could not build WeatherAPI forecast"; return false; }
     dd.hasUv = true;
     dd.source = providerName(PV_WEATHERAPI);
@@ -1432,7 +1593,7 @@ static int owmCode(int id) {
     return 3;
 }
 
-static bool parseOpenWeather(const std::string& json, double lat, double lon, Data& out, std::string& err) {
+static bool parseOpenWeather(const std::string& json, double lat, double lon, Data& out, std::string& err, const std::function<int(double)>& tzAt = {}) {
     mj::Value root;
     if (!mj::parse(json, root, err)) return false;
     if (const mj::Value* cod = root.get("cod")) {
@@ -1511,26 +1672,27 @@ static bool parseOpenWeather(const std::string& json, double lat, double lon, Da
     cur.hasHumidity = rawHasHum[best]; cur.hasCloud = rawHasCloud[best];
     cur.hasWind = rawHasWind[best]; cur.hasGust = rawHasGust[best];
     cur.cloud = b.cloud; cur.precip = b.precip; cur.code = b.code; cur.isDay = b.isDay;
-    finishSeries(dd, lat, lon, raw, cur);
+    finishSeries(dd, lat, lon, raw, cur, tzAt);
     if (!dd.valid) { err = "could not build OpenWeatherMap forecast"; return false; }
     dd.source = providerName(PV_OPENWEATHER);
     out = dd;
     return true;
 }
 
-bool parseProvider(int id, const std::string& body, double lat, double lon, Data& out, std::string& err) {
+bool parseProvider(int id, const std::string& body, double lat, double lon, Data& out, std::string& err,
+                   const std::function<int(double)>& tzAt) {
     // `out.utcOffset` may be pre-set by the caller (`out.hasUtcOffset == true` when from an authoritative zone)
     Data seed; seed.utcOffset = out.utcOffset; seed.hasUtcOffset = out.hasUtcOffset; seed.fetched = out.fetched;
     bool ok = false;
     switch (id) {
-        case PV_OPENMETEO: ok = parseForecast(body, seed, err); break;
-        case PV_METNO: ok = parseMetNo(body, lat, lon, seed, err); break;
-        case PV_WTTR: ok = parseWttr(body, lat, lon, seed, err); break;
-        case PV_7TIMER: ok = parse7Timer(body, lat, lon, seed, err); break;
-        case PV_BRIGHTSKY: ok = parseBrightSky(body, lat, lon, seed, err); break;
-        case PV_NWS: ok = parseNws(body, lat, lon, seed, err); break;
-        case PV_WEATHERAPI: ok = parseWeatherApi(body, lat, lon, seed, err); break;
-        case PV_OPENWEATHER: ok = parseOpenWeather(body, lat, lon, seed, err); break;
+        case PV_OPENMETEO: ok = parseForecast(body, seed, err, tzAt); break;
+        case PV_METNO: ok = parseMetNo(body, lat, lon, seed, err, tzAt); break;
+        case PV_WTTR: ok = parseWttr(body, lat, lon, seed, err, tzAt); break;
+        case PV_7TIMER: ok = parse7Timer(body, lat, lon, seed, err, tzAt); break;
+        case PV_BRIGHTSKY: ok = parseBrightSky(body, lat, lon, seed, err, tzAt); break;
+        case PV_NWS: ok = parseNws(body, lat, lon, seed, err, tzAt); break;
+        case PV_WEATHERAPI: ok = parseWeatherApi(body, lat, lon, seed, err, tzAt); break;
+        case PV_OPENWEATHER: ok = parseOpenWeather(body, lat, lon, seed, err, tzAt); break;
         default: err = "unknown provider"; return false;
     }
     if (ok) { double f = out.fetched; out = seed; out.fetched = f; }
