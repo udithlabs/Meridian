@@ -32,7 +32,7 @@ BEGIN
       VALUE "FileDescription", "Meridian 3.0.5.4 ""Atlas"" - always-on sky clock (Sonnet Edition)"
       VALUE "FileVersion", "3.0.5.4"
       VALUE "InternalName", "Meridian"
-      VALUE "LegalCopyright", "Fonts: Sora, Outfit, Plus Jakarta Sans, Space Grotesk, Viaoda Libre, Instrument Serif, DM Mono (SIL OFL 1.1). Weather: Open-Meteo. Alert tone: CC0."
+      VALUE "LegalCopyright", "Copyright (C) 2026 Meridian Contributors (GNU GPLv3). Fonts: SIL OFL 1.1. Weather: Open-Meteo. Alert tone: CC0."
       VALUE "OriginalFilename", "Meridian.exe"
       VALUE "ProductName", "Meridian - Sonnet Edition"
       VALUE "ProductVersion", "3.0.5.4"

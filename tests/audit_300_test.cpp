@@ -1587,7 +1587,7 @@ static void testV305FeaturesAndHardening(bool runLiveGps) {
             auto sp = std::make_unique<SyntheticPayload>();
             sp->add("Meridian.exe", 0, "MERIDIAN_BIN_V3051");
             sp->add("README.txt", 0, "README_V3051");
-            sp->add("LICENSE", 0, "MIT License\nCopyright (c) 2026 Meridian Contributors\n");
+            sp->add("LICENSE", 0, "GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\nCopyright (C) 2026 Meridian Contributors\n");
             sp->add("themes/gta6/theme.json", 1, "{\"name\":\"gta-v3051\"}");
             sp->add("themes/halloween/theme.json", 2, "{\"name\":\"hal-v3051\"}");
             sp->finalize();
@@ -2152,7 +2152,7 @@ static void testV3052QuartzHardening() {
         auto sp = std::make_unique<SynthPl>();
         sp->add("Meridian.exe", 0, "MERIDIAN_EXE_" + tag);
         sp->add("README.txt", 0, "README_" + tag);
-        sp->add("LICENSE", 0, "MIT License\n" + tag + "\n");
+        sp->add("LICENSE", 0, "GNU GENERAL PUBLIC LICENSE\n" + tag + "\n");
         sp->add("themes/gta6/theme.json", 1, "{\"gta\":\"" + tag + "\"}");
         sp->add("themes/halloween/theme.json", 2, "{\"hal\":\"" + tag + "\"}");
         sp->finalize();

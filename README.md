@@ -7,6 +7,7 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-1a2233?style=flat-square&logo=windows)](../../releases)
 [![Language](https://img.shields.io/badge/C%2B%2B17-Direct2D%20%2F%20DirectWrite-1a2233?style=flat-square)](src/)
 [![Dependencies](https://img.shields.io/badge/runtime%20DLLs-zero-1e3a2f?style=flat-square)](build.bat)
+[![License: GPL v3](https://img.shields.io/badge/license-GPLv3-1e3a2f?style=flat-square)](LICENSE)
 [![Release](https://img.shields.io/badge/version-3.0.5.4%20%22Atlas%22-c89d54?style=flat-square)](../../releases)
 
 *Single-file native C++17 executable · No Electron · No browser engine · Zero external DLLs · Settles to 1 FPS at rest*
@@ -210,6 +211,7 @@ Pushing to GitHub automatically runs [`.github/workflows/build.yml`](.github/wor
 
 ## Licenses & Credits
 
+- **Meridian Application & Installer (GNU GPLv3):** Copyright © 2026 Meridian Contributors. Licensed under the [**GNU General Public License v3.0**](LICENSE) (GPL-3.0-or-later).
 - **Fonts (SIL OFL 1.1):** `Sora`, `Outfit`, `Plus Jakarta Sans`, `Space Grotesk`, `Viaoda Libre`, `Instrument Serif`, and `DM Mono`.
 - **Map Data (Public Domain):** Natural Earth 1:50m coastlines, borders, lakes, and bathymetry/topography.
 - **Visual Simulations (MIT):** GPU curl-noise smoke adapted from `zlollo/realistic-webgl-smoke` / `ashima/webgl-noise`; ASCII sharks simulation ported from `stackedlol/ascii-sharks`.

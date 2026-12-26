@@ -2526,7 +2526,7 @@ void tabAbout(UI& u, float x, float y, float w, float h) {
     const float merW = g.textWidth(F_SERIF_I, 56.f * s, L"Meridian") + 18 * s;
     g.text(F_MONO_M, 13.f * s, x + merW, y + 48 * s, g.ellipsize(F_MONO_M, 13.f * s, Ws(versionLine()), std::max(80.f * s, w - merW), 0.14f), u.acc(), Align::Left, 0.14f);
     g.text(F_LIGHT, 18.f * s, x, y + 82 * s, L"An always-on clock with the sky, the Moon, the weather and what is special today.", P.ink2);
-    g.text(F_MONO, 11.5f * s, x, y + 106 * s, L"MERIDIAN  \xB7  SONNET EDITION", P.ink3, Align::Left, 0.12f);
+    g.text(F_MONO, 11.5f * s, x, y + 106 * s, L"MERIDIAN  \xB7  SONNET EDITION  \xB7  GNU GPLv3", P.ink3, Align::Left, 0.12f);
     float yy = y + 120 * s;
     float bx = x;
     bx += u.buttonAuto(bx, yy, L"ABOUT FEATURES  \xB7  WHAT'S NEW", [ap] { ap->aboutSub = 1; ap->aboutScroll = ap->aboutScrollTarget = 0; ap->stopAboutScrollModes(); }, true) + 10 * s;

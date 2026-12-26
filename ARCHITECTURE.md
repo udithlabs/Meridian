@@ -70,7 +70,7 @@
   - `themes/newyear/`: `theme.json` (triggers native `src/scene_dotmatrix.cpp` LED tab).
   - `themes/halloween/`: `theme.json`, `art/{bat,bolt,cat,cloud,eyes,ghost_a,ghost_b,ghost_c,graves,hand,hills_far,hills_near,house,moon,pumpkin_a,pumpkin_b,pumpkin_c,spider,tree_a,tree_b,web,witch}.png`, `fonts/{Creepster-Regular,SpecialElite-Regular}.ttf`.
   - `themes/_template/`: `theme.json` (starter template); `themes/README.txt`.
-- **Other Static Paths:** `licenses/*.txt` (OFL, MIT, CC0).
+- **Other Static Paths:** `LICENSE` (GNU GPLv3), `licenses/*.txt` (third-party OFL, MIT, CC0, Public Domain notices).
 
 ## 5. State, Settings & Data Flow
 - **In-Memory State:** `app::App` & `app::Settings` (`src/app.h`), plus per-scene caches (`DotMatrixState` in `src/scene_dotmatrix.cpp`, `dockanim::State`, `glassfx` maps, `themes::Pack` list).
@@ -82,7 +82,7 @@
   3. Background pollers (`weather`, `storms`, `quakes`, `spacewx`, `locflow::Locator`) fetch JSON off-thread, parse with `minijson.h`, and publish snapshots atomically to `App`.
   4. Pure astronomy/calendar modules (`astro`, `skyevents`, `holidays`, `today`, `moonsprite`) compute ephemeris, events, and moon sprites deterministically from `Settings::geo` and clock time.
   5. `App::render` (`src/scene.cpp`) selects palette/backdrop (`scene_space`, `scene_quiet`, `scene_theme`), dispatches active face (`scene_*`), draws dock/overlays/Settings, and presents via `gfx::Gfx`.
-  6. `setup/pack.py` bundles `Meridian.exe`, `README.txt`, `LICENSE`, `licenses/`, `themes/` (116 files) + `src/scene_settings.cpp` changelog into `setup/setup.rc` for `setup/setup_main.cpp` + `setup/install.cpp`.
+  6. `setup/pack.py` bundles `Meridian.exe`, `README.txt`, `LICENSE`, `licenses/`, `themes/` (44 files) + `src/scene_settings.cpp` changelog into `setup/setup.rc` for `setup/setup_main.cpp` + `setup/install.cpp`.
 
 ## 6. Bloat Watchlist (>600 Lines)
 - `tests/audit_300_test.cpp` (4886): Split 12 audit groups into per-subsystem test TUs linked to a shared harness.
