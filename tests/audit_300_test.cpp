@@ -1,4 +1,4 @@
-// Native Windows engineering verification suite for Meridian 3.0.5.4 ("Atlas").
+// Native Windows engineering verification suite for Meridian 3.0.5.5 ("Solstice").
 // Exercises every engineering fix end-to-end with zero mocks on real Windows filesystem,
 // Win32 Dynamic TZ, INI persistence, NOAA Poller, Weather/AQI parsers, Settings focus trap,
 // Installer ACID/ownership, Earthquake/GPS state machines, and Media Foundation audio recovery.
@@ -1773,8 +1773,8 @@ static void testV305FeaturesAndHardening(bool runLiveGps) {
                 MockReg reg; auto ro = reg.ops();
                 inst::Options opt; opt.dir = oldDir.wstring(); opt.startMenu = false; opt.desktop = false; opt.runAtLogon = true;
                 assert(inst::install(oldP->pl, opt, nop, nullptr, nullptr, &ro).empty());
-                assert(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"DisplayVersion") == L"3.0.5.4");
-                assert(reg.getS(L"Software\\Meridian", L"DisplayCodename") == L"Atlas");
+                assert(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"DisplayVersion") == L"3.0.5.5");
+                assert(reg.getS(L"Software\\Meridian", L"DisplayCodename") == L"Solstice");
 
                 // Lock oldDir\Meridian.exe and run SILENT move (warnings == nullptr)
                 HANDLE hLock = CreateFileW((oldDir / L"Meridian.exe").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -1799,7 +1799,7 @@ static void testV305FeaturesAndHardening(bool runLiveGps) {
                 assert(inst::resolveUninstallerLaunch((portDir / L"uninstall.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::RejectUnowned);
 
                 // Regular setup binary is NotUninstaller
-                assert(inst::resolveUninstallerLaunch((newDir / L"Meridian-Setup-3.0.5.4.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::NotUninstaller);
+                assert(inst::resolveUninstallerLaunch((newDir / L"Meridian-Setup-3.0.5.5.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::NotUninstaller);
 
                 CloseHandle(hLock);
                 // Retrying uninstall strictly on oldDir cleans oldDir WITHOUT touching active newDir registration!
@@ -5061,6 +5061,191 @@ static void testV3053BeaconReviewFixes() {
             inst::Existing exLegacyUp = inst::detect(&roNy);
             assert(exLegacyUp.found && exLegacyUp.newyear && exLegacyUp.christmas);
             std::error_code ecNy; fs::remove_all(nyRoot, ecNy);
+
+            // --- Copilot audit hardening regressions (native saver CLI, clock-step alarm re-arm, NTFS junction root rejection) ---
+            {
+                // 1) Native saver CLI handles hostile registry values without cmd.exe expansion, parses 08/09 safely,
+                //    clamps out-of-range values, restores verbatim on remove, and cleans owned Meridian.scr only.
+                const fs::path cliRoot = makeTempRoot(L"saver_cli_audit");
+                const fs::path fakeExe = cliRoot / L"Meridian.exe";
+                writeTextFile(fakeExe, "MERIDIAN_FAKE_EXE_FOR_SAVER_CLI");
+
+                MockReg12 regCli;
+                const std::wstring hostileScr = L"C:\\Windows\\System32\\scrnsave.scr\"&calc.exe&\"";
+                const std::wstring hostileAct = L"1\"&whoami&\"";
+                const std::wstring hostileWait = L"300\"&notepad&\"";
+                regCli.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"SCRNSAVE.EXE")] = {hostileScr, REG_EXPAND_SZ};
+                regCli.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"ScreenSaveActive")] = {hostileAct, REG_SZ};
+                regCli.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"ScreenSaveTimeOut")] = {hostileWait, REG_SZ};
+
+                saver::TestEnv envCli;
+                envCli.exePathOverride = fakeExe.wstring();
+                envCli.skipShell = true;
+                envCli.getStr = [&](const wchar_t* k, const wchar_t* n, std::wstring& out, DWORD* typeOut) -> saver::RegReadStatus {
+                    auto it = regCli.strs.find(MockReg12::normKey(k, n));
+                    if (it == regCli.strs.end()) return saver::RegReadStatus::Missing;
+                    out = it->second.first;
+                    if (typeOut) *typeOut = it->second.second;
+                    return saver::RegReadStatus::Ok;
+                };
+                envCli.getDword = [&](const wchar_t* k, const wchar_t* n, DWORD& out) -> saver::RegReadStatus {
+                    auto it = regCli.dwords.find(MockReg12::normKey(k, n));
+                    if (it == regCli.dwords.end()) return saver::RegReadStatus::Missing;
+                    out = it->second;
+                    return saver::RegReadStatus::Ok;
+                };
+                envCli.setStr = [&](const wchar_t* k, const wchar_t* n, const std::wstring& v, DWORD t) -> bool {
+                    regCli.strs[MockReg12::normKey(k, n)] = {v, t};
+                    return true;
+                };
+                envCli.setDword = [&](const wchar_t* k, const wchar_t* n, DWORD v) -> bool {
+                    regCli.dwords[MockReg12::normKey(k, n)] = v;
+                    return true;
+                };
+                envCli.delValue = [&](const wchar_t* k, const wchar_t* n) -> bool {
+                    regCli.strs.erase(MockReg12::normKey(k, n));
+                    regCli.dwords.erase(MockReg12::normKey(k, n));
+                    return true;
+                };
+                envCli.delTree = [&](const wchar_t* k) -> bool {
+                    std::wstring pref = MockReg12::normKey(k, L"");
+                    for (auto it = regCli.strs.begin(); it != regCli.strs.end();) {
+                        if (it->first.rfind(pref, 0) == 0) it = regCli.strs.erase(it); else ++it;
+                    }
+                    for (auto it = regCli.dwords.begin(); it != regCli.dwords.end();) {
+                        if (it->first.rfind(pref, 0) == 0) it = regCli.dwords.erase(it); else ++it;
+                    }
+                    return true;
+                };
+
+                const saver::CliResult rInst = saver::cliInstall(L"08", &envCli);
+                assert(rInst.ok && rInst.minutes == 8 && rInst.notice.empty());
+                assert(fs::exists(cliRoot / L"Meridian.scr"));
+                assert(fs::exists(cliRoot / L".meridian-saver-owner"));
+                assert(regCli.strs[MockReg12::normKey(L"Software\\Meridian\\ScreenSaverBackup", L"Scr")].first == hostileScr);
+                assert(regCli.strs[MockReg12::normKey(L"Software\\Meridian\\ScreenSaverBackup", L"ScrType")].first == L"REG_EXPAND_SZ");
+                assert(regCli.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"ScreenSaveTimeOut")].first == L"480");
+
+                const saver::CliResult rBad = saver::cliInstall(L"bad\"&calc", &envCli);
+                assert(rBad.ok && rBad.minutes == 5 && !rBad.notice.empty());
+                const saver::CliResult rClamp = saver::cliInstall(L"999", &envCli);
+                assert(rClamp.ok && rClamp.minutes == 60 && !rClamp.notice.empty());
+
+                const saver::CliResult rRem = saver::cliRemove(&envCli);
+                assert(rRem.ok && rRem.wasOurs && rRem.restoredBackup);
+                assert(regCli.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"SCRNSAVE.EXE")].first == hostileScr);
+                assert(regCli.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"SCRNSAVE.EXE")].second == REG_EXPAND_SZ);
+                assert(regCli.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"ScreenSaveActive")].first == hostileAct);
+                assert(regCli.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"ScreenSaveTimeOut")].first == hostileWait);
+                assert(!fs::exists(cliRoot / L"Meridian.scr"));
+                assert(!fs::exists(cliRoot / L".meridian-saver-owner"));
+                std::error_code ecCli; fs::remove_all(cliRoot, ecCli);
+
+                // Verify batch wrappers contain zero cmd.exe registry operations
+                const std::string instBat = readTextFile(L"Install-ScreenSaver.bat");
+                const std::string remBat = readTextFile(L"Remove-ScreenSaver.bat");
+                assert(!instBat.empty() && instBat.find("reg query") == std::string::npos && instBat.find("reg add") == std::string::npos);
+                assert(!remBat.empty() && remBat.find("reg query") == std::string::npos && remBat.find("reg add") == std::string::npos);
+
+                // 2) App::onClockStep preserves countdown/stopwatch/focus durations while re-arming wall-clock alarms
+                //    on backward and large forward steps without skipping tiny NTP ticks across the alarm second.
+                app::App aClk;
+                aClk.sysTzAt = [](double) -> int { return -5 * 3600; };
+                aClk.tzAt = aClk.sysTzAt;
+                const double t0 = (double)astro::daysFromCivil(2026, 1, 15) * 86400.0 + 11.0 * 3600.0; // 06:00 EST
+                const double t7 = t0 + 3600.0; // 07:00 EST
+                aClk.setNow(t0, -5 * 3600, 1.0);
+                aClk.timer.running = true; aClk.timer.endAt = t0 + 300.0;
+                aClk.timer.swRunning = true; aClk.timer.swStart = t0 - 45.0;
+                aClk.focus.running = true; aClk.focus.endAt = t0 + 600.0;
+                aClk.timer.alarmMinutes = 7 * 60;
+                aClk.timer.alarmOn = true;
+                aClk.rearmAlarm();
+                assert(std::fabs(aClk.timer.alarmAt - t7) < 0.5);
+
+                // Manual forward jump +2h (06:00 -> 08:00): alarm re-arms to tomorrow 07:00, does NOT ring at 08:00
+                aClk.now = t0 + 7200.0;
+                aClk.onClockStep(+7200.0);
+                aClk.timerTick();
+                assert(aClk.timer.alarmOn && !aClk.timer.ringing);
+                assert(std::fabs(aClk.timer.alarmAt - (t7 + 86400.0)) < 0.5);
+                assert(std::fabs(aClk.timerRemaining() - 300.0) < 0.5);
+                assert(std::fabs(aClk.stopwatchElapsed() - 45.0) < 0.5);
+                assert(std::fabs(aClk.focusRemaining() - 600.0) < 0.5);
+
+                // Manual backward jump -26h (Jan 15 08:00 -> Jan 14 06:00): alarm pulls back to Jan 14 07:00
+                aClk.now -= 26.0 * 3600.0;
+                aClk.onClockStep(-26.0 * 3600.0);
+                aClk.timerTick();
+                assert(aClk.timer.alarmOn && !aClk.timer.ringing);
+                assert(std::fabs(aClk.timer.alarmAt - (t7 - 86400.0)) < 0.5);
+
+                // Small NTP forward tick (+0.5s) across the alarm second still rings on time!
+                const double due = aClk.timer.alarmAt;
+                aClk.now = due + 0.3;
+                aClk.onClockStep(+0.5);
+                aClk.timerTick();
+                assert(aClk.timer.ringing && !aClk.timer.alarmOn);
+
+                // 3) Installer & uninstaller reject NTFS directory junctions at the install root or ancestor
+                const fs::path jRoot = makeTempRoot(L"junc_root_audit");
+                const fs::path targetDir = jRoot / L"real_target";
+                const fs::path juncDir = jRoot / L"junc_install";
+                const fs::path realInst = jRoot / L"real_install";
+                const fs::path juncUninst = jRoot / L"junc_uninstall";
+                fs::create_directories(targetDir);
+                writeTextFile(targetDir / L"sentinel.txt", "DO_NOT_TOUCH");
+
+                auto makeJunction = [](const fs::path& linkPath, const fs::path& targetPath) -> bool {
+                    std::wstring cmd = L"cmd.exe /c mklink /J \"" + linkPath.wstring() + L"\" \"" + targetPath.wstring() + L"\" >nul 2>&1";
+                    STARTUPINFOW si{}; si.cb = sizeof si;
+                    PROCESS_INFORMATION pi{};
+                    wchar_t sysDir[MAX_PATH]{};
+                    const UINT sn = GetSystemDirectoryW(sysDir, MAX_PATH);
+                    const std::wstring app = (sn > 0 && sn < MAX_PATH) ? (std::wstring(sysDir, sn) + L"\\cmd.exe") : L"";
+                    if (app.empty() || !CreateProcessW(app.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return false;
+                    WaitForSingleObject(pi.hProcess, 10000);
+                    DWORD code = 1;
+                    GetExitCodeProcess(pi.hProcess, &code);
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                    return code == 0;
+                };
+
+                assert(makeJunction(juncDir, targetDir));
+                SynthPl12 spJ;
+                spJ.add("Meridian.exe", 0, "FAKE_EXE_JUNC");
+                spJ.finalize();
+                MockReg12 regJ; auto roJ = regJ.ops();
+
+                // Direct junction root install MUST fail without writing anything into targetDir
+                inst::Options oJ;
+                oJ.dir = juncDir.wstring(); oJ.startMenu = false; oJ.desktop = false;
+                auto rJ1 = inst::installEx(spJ.pl, oJ, nop, &roJ);
+                assert(!rJ1.error.empty());
+                assert(!fs::exists(targetDir / L"Meridian.exe"));
+                assert(readTextFile(targetDir / L"sentinel.txt") == "DO_NOT_TOUCH");
+
+                // Junction ancestor install (juncDir\Sub) MUST also fail without creating targetDir\Sub
+                oJ.dir = (juncDir / L"SubMeridian").wstring();
+                auto rJ2 = inst::installEx(spJ.pl, oJ, nop, &roJ);
+                assert(!rJ2.error.empty());
+                assert(!fs::exists(targetDir / L"SubMeridian"));
+
+                // Real install succeeds, then uninstalling via a junction pointing to realInst MUST fail & leave realInst intact!
+                oJ.dir = realInst.wstring();
+                auto rJ3 = inst::installEx(spJ.pl, oJ, nop, &roJ);
+                assert(rJ3.error.empty() && fs::exists(realInst / L"Meridian.exe"));
+                assert(makeJunction(juncUninst, realInst));
+                auto rJU = inst::uninstallEx(spJ.pl, juncUninst.wstring(), false, nop, false, &roJ);
+                assert(!rJU.error.empty());
+                assert(fs::exists(realInst / L"Meridian.exe"));
+                assert(fs::exists(realInst / L".meridian-manifest"));
+
+                RemoveDirectoryW(juncDir.c_str());
+                RemoveDirectoryW(juncUninst.c_str());
+                std::error_code ecJ; fs::remove_all(jRoot, ecJ);
+            }
         }
     }
 }

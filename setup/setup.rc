@@ -13,8 +13,8 @@ IDR_NOTES        RCDATA "notes.txt"
 IDR_SONG         RCDATA "song.dat"
 
 1 VERSIONINFO
-FILEVERSION 3,0,5,4
-PRODUCTVERSION 3,0,5,4
+FILEVERSION 3,0,5,5
+PRODUCTVERSION 3,0,5,5
 FILEOS 0x4
 FILETYPE 0x1
 BEGIN
@@ -23,13 +23,13 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "Meridian"
-      VALUE "FileDescription", "Meridian 3.0.5.4 ""Atlas"" Setup (Sonnet Edition)"
-      VALUE "FileVersion", "3.0.5.4"
+      VALUE "FileDescription", "Meridian 3.0.5.5 ""Solstice"" Setup (Sonnet Edition)"
+      VALUE "FileVersion", "3.0.5.5"
       VALUE "InternalName", "Meridian-Setup"
       VALUE "LegalCopyright", "Copyright (C) 2026 Meridian Contributors (GNU GPLv3). Fonts: Sora, Instrument Serif, DM Mono (SIL OFL 1.1)."
       VALUE "OriginalFilename", "Meridian-Setup.exe"
       VALUE "ProductName", "Meridian - Sonnet Edition"
-      VALUE "ProductVersion", "3.0.5.4"
+      VALUE "ProductVersion", "3.0.5.5"
     END
   END
   BLOCK "VarFileInfo"

@@ -1746,14 +1746,13 @@ void renderFrame() {
     G.paceStart = now;
     robust::noteRunning();
     // Was the system clock set forwards or back since the last frame (a time-sync correction, someone changing the time)? A running
-    // countdown and stopwatch are counted on the clock, so they are moved by the same amount and carry on as if nothing happened.
-    // (The alarm is NOT moved: "7:00 AM" means 7:00 on the clock, whatever the clock says.)
+    // countdown, stopwatch, or focus timer shifts by the same amount so elapsed/remaining durations stay intact, while an armed
+    // wall-clock alarm re-arms cleanly against the new local time (without skipping small NTP ticks across the alarm second).
     const double step = G.clock.sample(now, (double)GetTickCount64() / 1000.0);
     if (step != 0.0) {
-        TimerState& tm = a.timer;
-        if (tm.running) tm.endAt += step;
-        if (tm.swRunning) tm.swStart += step;
-        if (a.focus.running) a.focus.endAt += step;
+        a.now = now;
+        a.sysTzAt = localOffset;
+        a.onClockStep(step);
         a.lastMouseMove += step; a.faceChangedAt += step; a.toastUntil += step;
         a.skyRot.switchAt += step; a.wgtRot.switchAt += step;
         a.spinT0 += step; a.alienAt += step; a.textFocusAt += step;
@@ -2296,6 +2295,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             G.refreshAt = -1e9; G.noVsync = false; G.shortRun = 0;       // look at the screen's refresh rate again
             if (!G.inSizeMove) invalidate();
             return 0;
+        case WM_TIMECHANGE:
+            // Wake immediately when the user or Windows changes the system clock or timezone so alarms and displays update at once.
+            invalidate();
+            return 0;
         case WM_POWERBROADCAST:
             if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
                 G.clock.reset();                                  // the clocks may disagree about the time spent asleep: not a clock step
@@ -2664,9 +2667,71 @@ bool parseArgs(ShotArgs& sa, bool& isShot) {
 }
 #endif // MERIDIAN_DEV
 
+static void cliPrintLine(const std::wstring& line) {
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD ftype = (hOut && hOut != INVALID_HANDLE_VALUE) ? GetFileType(hOut) : FILE_TYPE_UNKNOWN;
+    if (ftype == FILE_TYPE_UNKNOWN) {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+        hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        ftype = (hOut && hOut != INVALID_HANDLE_VALUE) ? GetFileType(hOut) : FILE_TYPE_UNKNOWN;
+    }
+    if (!hOut || hOut == INVALID_HANDLE_VALUE || ftype == FILE_TYPE_UNKNOWN) return;
+    const std::wstring full = line + L"\r\n";
+    DWORD mode = 0;
+    if (ftype == FILE_TYPE_CHAR && GetConsoleMode(hOut, &mode)) {
+        DWORD wr = 0;
+        WriteConsoleW(hOut, full.c_str(), (DWORD)full.size(), &wr, nullptr);
+    } else {
+        const std::string utf8 = util::narrow(full);
+        DWORD wr = 0;
+        WriteFile(hOut, utf8.data(), (DWORD)utf8.size(), &wr, nullptr);
+    }
+}
+
+static bool tryHandleSaverCli(int& exitCodeOut) {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv || argc < 2) { if (argv) LocalFree(argv); return false; }
+    const bool isInstall = _wcsicmp(argv[1], L"--install-screensaver") == 0;
+    const bool isRemove = _wcsicmp(argv[1], L"--remove-screensaver") == 0;
+    if (!isInstall && !isRemove) { LocalFree(argv); return false; }
+
+    if (isInstall) {
+        const wchar_t* minArg = (argc >= 3) ? argv[2] : nullptr;
+        const saver::CliResult res = saver::cliInstall(minArg);
+        if (!res.notice.empty()) cliPrintLine(res.notice);
+        cliPrintLine(L"");
+        if (res.ok) {
+            cliPrintLine(L"  " + res.message);
+            cliPrintLine(L"  Any key, click or mouse move closes it.");
+            cliPrintLine(L"");
+            cliPrintLine(L"  - Try it now:  double-click Meridian.scr  (or right-click it and choose Test)");
+            cliPrintLine(L"  - Keep this folder where it is. If you move it, run this file again.");
+            cliPrintLine(L"  - Wait time:   run this file again with a number (1 to 60), for example   Install-ScreenSaver.bat 10");
+            cliPrintLine(L"  - Sleep too:   in Meridian, Settings, Away, can put the PC to sleep after Meridian has been on for a while");
+            cliPrintLine(L"  - Remove it:   run Remove-ScreenSaver.bat  (it puts your earlier screen saver back)");
+            cliPrintLine(L"  - If it never starts, sign out of Windows and in again once.");
+        } else {
+            cliPrintLine(res.message);
+        }
+        exitCodeOut = res.ok ? 0 : 1;
+    } else {
+        const saver::CliResult res = saver::cliRemove();
+        cliPrintLine(res.message);
+        exitCodeOut = res.ok ? 0 : 1;
+    }
+    LocalFree(argv);
+    return true;
+}
+
 } // namespace
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
+    // Headless screen saver registration CLI invoked by Install-ScreenSaver.bat / Remove-ScreenSaver.bat (runs natively without cmd.exe registry expansion).
+    {
+        int cliRc = 0;
+        if (tryHandleSaverCli(cliRc)) return cliRc;
+    }
     // Windows runs a screen saver as "Meridian.scr /s" (see saver.h). With no switch none of the saver code is used.
     HWND saverParent = nullptr;
     const saver::Mode runMode = saver::modeFromCommandLine(&saverParent);
@@ -2713,10 +2778,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
     G.app.tzAt = localOffset;
     G.app.sysTzAt = localOffset;                                            // wall-clock DST rules for alarms & display
     if (!G.saver && G.app.timer.alarmOn) {
-        const int savedMode = G.app.timer.mode;
         G.app.setNow(unixNow(), localOffset(unixNow()), 1.0);
-        G.app.timer.alarmOn = false; G.app.timer.mode = 2; G.app.timerStartPause();
-        G.app.timer.mode = savedMode;
+        G.app.rearmAlarm();
     }
     if (firstRun) { G.app.located = false; saveSettings(); }      // a new install looks for its location once, at start
 

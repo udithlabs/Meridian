@@ -66,6 +66,44 @@ int main() {
         }
     if (bad) { printf("FAIL sweep: %d bad answers\n", bad); ++fails; }
 
+    // Manual wall-clock adjustments vs small NTP boundary ticks (adjustAlarmForClockStep)
+    {
+        // Alarm for 07:00 EST on 2026-01-15 (= 12:00 UTC), armed at 06:00 EST (= 11:00 UTC)
+        const double t6 = utc(2026, 1, 15, 11, 0);
+        const double t7 = utc(2026, 1, 15, 12, 0);
+        double at = util::nextLocalClockTime(t6, 7 * 60, eastern);
+        int tz = eastern(t6);
+        if (std::fabs(at - t7) > 0.5) { printf("FAIL clockstep setup\n"); ++fails; }
+
+        // Forward manual jump +2h (06:00 -> 08:00): re-arms to tomorrow 07:00 instead of ringing immediately at 08:00
+        double atFwd = at; int tzFwd = tz;
+        const bool rearmedFwd = util::adjustAlarmForClockStep(t6 + 7200.0, +7200.0, 7 * 60, atFwd, tzFwd, eastern);
+        if (!rearmedFwd || std::fabs(atFwd - (t7 + 86400.0)) > 0.5) {
+            printf("FAIL clockstep forward +2h: rearmed=%d at=%.0f\n", (int)rearmedFwd, atFwd); ++fails;
+        }
+
+        // Backward manual jump -24h (Jan 15 06:00 -> Jan 14 06:00): pulls alarm back to Jan 14 07:00 (not 25h late)
+        double atBack = at; int tzBack = tz;
+        const bool rearmedBack = util::adjustAlarmForClockStep(t6 - 86400.0, -86400.0, 7 * 60, atBack, tzBack, eastern);
+        if (!rearmedBack || std::fabs(atBack - (t7 - 86400.0)) > 0.5) {
+            printf("FAIL clockstep backward -24h: rearmed=%d at=%.0f\n", (int)rearmedBack, atBack); ++fails;
+        }
+
+        // Backward jump within same morning (06:00 -> 05:00): stays Jan 15 07:00
+        double atBack1h = at; int tzBack1h = tz;
+        util::adjustAlarmForClockStep(t6 - 3600.0, -3600.0, 7 * 60, atBack1h, tzBack1h, eastern);
+        if (std::fabs(atBack1h - t7) > 0.5) {
+            printf("FAIL clockstep backward -1h: at=%.0f\n", atBack1h); ++fails;
+        }
+
+        // Small forward NTP tick (+0.5s) right across 07:00:00 (06:59:59.8 -> 07:00:00.3): must NOT skip today's alarm!
+        double atNtp = at; int tzNtp = tz;
+        const bool rearmedNtp = util::adjustAlarmForClockStep(t7 + 0.3, +0.5, 7 * 60, atNtp, tzNtp, eastern);
+        if (rearmedNtp || std::fabs(atNtp - t7) > 0.5) {
+            printf("FAIL clockstep NTP +0.5s skipped alarm: rearmed=%d at=%.0f\n", (int)rearmedNtp, atNtp); ++fails;
+        }
+    }
+
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }

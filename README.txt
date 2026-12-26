@@ -1,8 +1,8 @@
-MERIDIAN 3.0.5.4 "Atlas"  -  Sonnet Edition  -  an always-on clock for Windows
-==============================================================================
+MERIDIAN 3.0.5.5 "Solstice"  -  Sonnet Edition  -  an always-on clock for Windows
+=================================================================================
 
 Run Meridian.exe to start (keep the "themes" folder next to it to use theme packs), or install via
-Meridian-Setup-3.0.5.4.exe.
+Meridian-Setup-3.0.5.5.exe.
 Building from source: run build.bat (Windows, MinGW-w64) or build.sh (Linux cross-compile) to produce
 Meridian.exe; the setup wizard is built from setup\ (a small C++ program, no installer framework): see setup\BUILD.txt.
 
@@ -293,8 +293,8 @@ Away: Meridian on, then sleep or shut down (updated in 3.0.5.3)
   times, it wins; Meridian does not keep the PC awake while it is the screen saver. If you put a newer Meridian.exe in the folder, switch Away
   off and on again (or run the setup) so that Meridian.scr is the new version too. Remove-ScreenSaver.bat clears both Away values as well.
 
-Setup file (Meridian-Setup-3.0.5.4.exe, a separate download next to this zip)
-  If you would rather have a real installer than a folder, run Meridian-Setup-3.0.5.4.exe. It is a 64-bit graphical wizard drawn by Meridian's own
+Setup file (Meridian-Setup-3.0.5.5.exe, a separate download next to this zip)
+  If you would rather have a real installer than a folder, run Meridian-Setup-3.0.5.5.exe. It is a 64-bit graphical wizard drawn by Meridian's own
   code (same fonts, same Moon), one file with nothing unpacked beside it, and it needs NO administrator rights: it installs for you alone into
   %LOCALAPPDATA%\Programs\Meridian (or a folder you pick). The pages:
     Welcome        greets you by name, with tonight's real Moon (phase and all) drawn from the same astronomy code as the app
@@ -312,13 +312,13 @@ Setup file (Meridian-Setup-3.0.5.4.exe, a separate download next to this zip)
   Meridian is listed in Settings > Apps. Uninstalling there (or running uninstall.exe from the install folder) shows a Moon that wanes, puts your
   old screen saver back (only if it is still Meridian's), takes away the shortcuts and the start-up entry, and asks whether to keep your
   settings, places and notes (your own theme packs are always left alone).
-  Run Meridian-Setup-3.0.5.4.exe again once Meridian is installed, and its first page offers Update and Uninstall (opening uninstall.exe in an install folder goes straight to removing that folder):
+  Run Meridian-Setup-3.0.5.5.exe again once Meridian is installed, and its first page offers Update and Uninstall (opening uninstall.exe in an install folder goes straight to removing that folder):
   Update brings an older Meridian (2.6.x too, also one made by the old NSIS setup) up to date, or puts the files back, and keeps your settings
   (one click; its away times are kept too, and Customise > Next > While you're away > Next > Place & alerts changes them);
   Uninstall is the same as in Settings > Apps (it asks about your settings); Customise and What's new are links beside the buttons.
   The application and setup are unsigned. If Windows blocks either file, check your organization's
   software policy or obtain a publisher-signed build.
-  For scripts: Meridian-Setup-3.0.5.4.exe /S installs silently with the defaults (exit code 0 = fine, 1 = damaged package / not installed,
+  For scripts: Meridian-Setup-3.0.5.5.exe /S installs silently with the defaults (exit code 0 = fine, 1 = damaged package / not installed,
   2 = failed, 3 = Meridian would not close, 4 = it is already running, 5 = completed with non-fatal integration or cleanup warnings);  /D=C:\Tools\Meridian picks the folder;  /ScreenSaver=5 also sets the screen saver
   (5 minutes, 1-60);  /SleepAfter=60 sleeps (default) or shuts down after Meridian has been on 60 more minutes (20-120; turns screen saver on
   too, 10 minutes unless /ScreenSaver says otherwise);  /Shutdown (or /PowerAction=shutdown) shuts down instead of sleeping;  /NoSleep turns
@@ -326,6 +326,41 @@ Setup file (Meridian-Setup-3.0.5.4.exe, a separate download next to this zip)
   /UseGPS  /NoGPS  /Earthquakes[=500]  /NoEarthquakes  /NoQuakeSound  /Storms[=1500]  /NoStorms configure opt-in location and alerts.
   Uninstall from a script: "<folder>\uninstall.exe" /uninstall /S  (add /DeleteSettings to remove settings too).
   Building the setup yourself: see setup\BUILD.txt in the source.
+
+New in 3.0.5.5 "Solstice"  (26 December 2026)
+  Solstice. Brings location-based astronomical, Earth, and lunar Sky Events (including Supermoon, Micromoon, Blue Moon,
+  and Black Moon) with multi-page Today & Sky Events pagination, calm 3-hour default polling with opt-in Live switches for
+  Earthquakes and Storms, a streamlined GNU GPLv3 release package, and a full security, DST, clock-step, and installer
+  hardening pass:
+  - Location-Based Sky, Lunar & Earth Events + Multi-Page Pagination (Settings > Sky Events): defaults Only visible from my
+    location to ON (filtering eclipses, meteor showers, and planetary events to your hemisphere and region while displaying
+    where each event is visible), expands to 19 IMO annual meteor showers, adds Supermoon, Micromoon, Calendar & Seasonal
+    Blue Moon, Black Moon (with Sky Dome Moon halo & chip), Venus Greatest Brilliancy, and Blood Moon labels, removes
+    holiday/Poya suppression on upcoming lunar events, sorts upcoming events ahead of recent past ones, and paginates Today
+    and Sky Events across unlimited < > pages (1 / N, 2 / N, ...) so high-count custom events and busy event schedules stay
+    reachable. Today & World also add hemisphere-aware solstices/equinoxes (+1-day Shortest/Longest day tomorrow notices),
+    Earth Perihelion & Aphelion, Equilux, Earliest/Latest Sunrise & Sunset, Zero Shadow Day (Lahaina Noon), Midnight Sun /
+    Polar Night transitions, King Tide, and dynamic annual global sky days (Earth Hour, International Dark Sky Week,
+    Astronomy Day, and NASA Observe the Moon Night).
+  - Calm 3-Hour Default Polling + Opt-In Live Switches (Settings > Weather, World): Earthquakes and Tropical Storms now
+    check calmly every 3 hours by default when enabled, with opt-in Live switches (both OFF by default) for 60-second live
+    seismic alerts and 30-minute live storm tracking — and zero network traffic when the master switches are off.
+  - Streamlined Seasonal Packs & GNU GPLv3 License: Meridian is now licensed under the GNU General Public License v3.0
+    (GPLv3; third-party notices remain intact in licenses\), and Setup / portable archives now bundle the two annual
+    seasonal packs (Halloween and New Year) cleanly while retiring legacy GTA VI and Christmas pack files on upgrade.
+  - DST Precision, Clock-Step Alarms & World Resilience: weather parsing and daily bucketing across Open-Meteo, Bright Sky,
+    and NWS now resolve per-sample UTC offsets across spring-forward and fall-back transitions instead of shifting by an
+    hour; Today calculates true 23h/24h/25h civil midnights and per-instant phase dates on DST transition nights; armed
+    wall-clock alarms re-arm cleanly on manual forward/backward clock adjustments without skipping tiny NTP ticks across
+    the alarm second; WM_TIMECHANGE wakes Meridian immediately on clock or timezone changes; and World tab polling now
+    rejects truncated WinHTTP streams, schedules refreshes on monotonic ticks immune to clock jumps, and hardens its
+    night-lights cache writes.
+  - Security & Installer Hardening: Install-ScreenSaver.bat and Remove-ScreenSaver.bat now delegate directly to native
+    Win32 CLI handlers inside Meridian.exe (--install-screensaver / --remove-screensaver) so registry values are never
+    expanded into cmd.exe command lines and Meridian.scr removal verifies file ownership; Setup's installer and uninstaller
+    reject NTFS junctions and symbolic links at the install root or any ancestor folder (while keeping OneDrive cloud-file
+    ancestors working) and revalidate targets before directory creation, moves, and deletions; and crash-restart / screen
+    saver Configure process launches pass explicit executable paths via CreateProcessW.
 
 New in 3.0.5.4 "Atlas"  (20 December 2026)
   Atlas. Introduces a brand-new high-detail architectural World orbital & cartographic tab (replacing the standalone Widgets

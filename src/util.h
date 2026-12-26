@@ -163,6 +163,22 @@ inline double nextLocalClockTime(double now, int minuteOfDay, OffsetAt offsetAt)
     return now + 86400.0;                                                          // cannot happen with real time zones
 }
 
+// Re-evaluates an armed wall-clock alarm after the system clock is stepped by `step` seconds (landing at `now`):
+// - Backward steps (step < 0) always re-arm against `now` so rolling back a day never leaves the alarm 24h+ late
+//   (when the alarm is still later today, nextLocalClockTime returns the same instant).
+// - Forward steps (step > 0) re-arm if the jump leaped more than 60s past `alarmAt`, so manual forward jumps do not
+//   ring immediately while tiny NTP ticks across the alarm second still ring on time instead of skipping 24 hours.
+template <class OffsetAt>
+inline bool adjustAlarmForClockStep(double now, double step, int alarmMinutes, double& alarmAt, int& alarmTz, OffsetAt offsetAt) {
+    if (step == 0.0 || alarmAt <= 0.0) return false;
+    if (step < 0.0 || now > alarmAt + 60.0) {
+        alarmAt = nextLocalClockTime(now, alarmMinutes, offsetAt);
+        alarmTz = offsetAt(now);
+        return true;
+    }
+    return false;
+}
+
 // A date at the start of some text: "2027-03-14 Exam" (happens once) or "12-25 Christmas" (every year: y comes back 0). Returns how many
 // characters it used, or 0 when it is not a real date. The date must be followed by a space or the end ("12-25-2027" is refused).
 inline int parseEventDatePrefix(const char* p, int& y, int& m, int& d) {

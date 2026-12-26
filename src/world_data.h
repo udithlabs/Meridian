@@ -792,7 +792,8 @@ private:
 
     static bool httpGet(const wchar_t* host, const wchar_t* path, std::string& out, const std::atomic<bool>& stop, size_t maxBytes = 2u * 1024u * 1024u) {
         out.clear();
-        HINTERNET hSess = WinHttpOpen(L"Meridian/3.0.5.4", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        HINTERNET hSess = WinHttpOpen(L"Meridian/3.0.5.5", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!hSess) hSess = WinHttpOpen(L"Meridian/3.0.5.5", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!hSess) return false;
         WinHttpSetTimeouts(hSess, 6000, 8000, 8000, 12000);
         HINTERNET hConn = WinHttpConnect(hSess, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
@@ -806,15 +807,21 @@ private:
             WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &ssz, WINHTTP_NO_HEADER_INDEX);
             if (status == 200) {
                 char buf[16384];
-                DWORD avail = 0;
-                while (!stop.load() && WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+                bool readOk = true;
+                for (;;) {
+                    if (stop.load()) { readOk = false; break; }
+                    DWORD avail = 0;
+                    if (!WinHttpQueryDataAvailable(hReq, &avail)) { readOk = false; break; }
+                    if (avail == 0) break;
                     const DWORD want = std::min<DWORD>(avail, sizeof(buf));
                     DWORD got = 0;
-                    if (!WinHttpReadData(hReq, buf, want, &got) || got == 0) break;
-                    if (out.size() + got > maxBytes) { out.clear(); break; }
+                    if (!WinHttpReadData(hReq, buf, want, &got)) { readOk = false; break; }
+                    if (got == 0) break;
+                    if (out.size() + got > maxBytes) { readOk = false; break; }
                     out.append(buf, got);
                 }
-                ok = !stop.load() && !out.empty();
+                if (!readOk) out.clear();
+                ok = readOk && !stop.load() && !out.empty();
             }
         }
         WinHttpCloseHandle(hReq);
@@ -829,11 +836,16 @@ private:
         return (double)(u.QuadPart - 116444736000000000ULL) / 1e7;
     }
 
+    static double monoNowSec() {
+        return (double)GetTickCount64() / 1000.0;
+    }
+
     static void workerLoop(std::shared_ptr<Shared> sh) {
         double nextSats = 0.0, nextCrew = 0.0, nextOv = 0.0, nextEarth = 0.0;
         static const int kNorads[SAT_COUNT] = {25544, 48274, 20580, 43013, 25994};
         while (!sh->stop.load()) {
             const double now = unixNowSec();
+            const double mono = monoNowSec();
             bool wSats, wCrew, wOv, wEarth;
             std::wstring cDir;
             {
@@ -844,7 +856,7 @@ private:
             sh->wake.store(false);
 
             // 1. CelesTrak GP elements (refreshed at most every 6 hours to respect CelesTrak etiquette)
-            if (wSats && now >= nextSats && !sh->stop.load()) {
+            if (wSats && mono >= nextSats && !sh->stop.load()) {
                 bool anyOk = false;
                 for (int i = 0; i < SAT_COUNT && !sh->stop.load(); ++i) {
                     wchar_t path[128];
@@ -861,11 +873,11 @@ private:
                         }
                     }
                 }
-                nextSats = now + (anyOk ? 6.0 * 3600.0 : 900.0);
+                nextSats = monoNowSec() + (anyOk ? 6.0 * 3600.0 : 900.0);
             }
 
             // 2. People in space (refreshed every 6 hours)
-            if (wCrew && now >= nextCrew && !sh->stop.load()) {
+            if (wCrew && mono >= nextCrew && !sh->stop.load()) {
                 std::string body;
                 bool ok = false;
                 if (httpGet(L"corquaid.github.io", L"/international-space-station-APIs/JSON/people-in-space.json", body, sh->stop, 131072)) {
@@ -879,11 +891,11 @@ private:
                         ok = true;
                     }
                 }
-                nextCrew = now + (ok ? 6.0 * 3600.0 : 1200.0);
+                nextCrew = monoNowSec() + (ok ? 6.0 * 3600.0 : 1200.0);
             }
 
             // 3. NOAA SWPC OVATION aurora probability grid (refreshed every 30 min)
-            if (wOv && now >= nextOv && !sh->stop.load()) {
+            if (wOv && mono >= nextOv && !sh->stop.load()) {
                 std::string body;
                 bool ok = false;
                 if (httpGet(L"services.swpc.noaa.gov", L"/json/ovation_aurora_latest.json", body, sh->stop, 1800000)) {
@@ -895,31 +907,42 @@ private:
                         ok = true;
                     }
                 }
-                nextOv = now + (ok ? 1800.0 : 600.0);
+                nextOv = monoNowSec() + (ok ? 1800.0 : 600.0);
             }
 
             // 4. Opt-in NASA GIBS VIIRS Black Marble night-lights JPEG (cached once per 7 days)
             // (Global earthquakes & tropical storms share Meridian's core quakes::Poller and StormWorker — zero duplicate downloads!)
-            if (wEarth && !cDir.empty() && now >= nextEarth && !sh->stop.load()) {
+            if (wEarth && !cDir.empty() && mono >= nextEarth && !sh->stop.load()) {
+                const DWORD dirAttr = GetFileAttributesW(cDir.c_str());
+                const bool safeDir = (dirAttr != INVALID_FILE_ATTRIBUTES && (dirAttr & FILE_ATTRIBUTE_DIRECTORY) != 0 && (dirAttr & FILE_ATTRIBUTE_REPARSE_POINT) == 0);
                 const std::wstring dst = cDir + L"\\world_earth_bm.jpg";
                 bool haveFile = false;
                 WIN32_FILE_ATTRIBUTE_DATA fad{};
-                if (GetFileAttributesExW(dst.c_str(), GetFileExInfoStandard, &fad) && fad.nFileSizeLow > 4000) {
+                if (safeDir && GetFileAttributesExW(dst.c_str(), GetFileExInfoStandard, &fad) &&
+                    !(fad.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && fad.nFileSizeLow > 4000) {
                     haveFile = true;
                 }
-                if (!haveFile) {
+                if (safeDir && !haveFile) {
                     std::string jpg;
                     if (httpGet(L"gibs.earthdata.nasa.gov",
                                 L"/wms/epsg4326/best/wms.cgi?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=VIIRS_Black_Marble&CRS=EPSG:4326&BBOX=-90,-180,90,180&WIDTH=1920&HEIGHT=960&FORMAT=image/jpeg&TIME=2016-01-01",
                                 jpg, sh->stop, 2u * 1024u * 1024u) && jpg.size() > 4000 && (uint8_t)jpg[0] == 0xFF && (uint8_t)jpg[1] == 0xD8) {
                         const std::wstring tmp = dst + L".tmp";
-                        HANDLE hf = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                        if (hf != INVALID_HANDLE_VALUE) {
-                            DWORD wr = 0;
-                            WriteFile(hf, jpg.data(), (DWORD)jpg.size(), &wr, nullptr);
-                            CloseHandle(hf);
-                            if (wr == jpg.size() && MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING)) haveFile = true;
-                            else DeleteFileW(tmp.c_str());
+                        const DWORD tmpAttr = GetFileAttributesW(tmp.c_str());
+                        const DWORD dstAttr = GetFileAttributesW(dst.c_str());
+                        const bool pathsSafe =
+                            (tmpAttr == INVALID_FILE_ATTRIBUTES || !(tmpAttr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) &&
+                            (dstAttr == INVALID_FILE_ATTRIBUTES || !(dstAttr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)));
+                        if (pathsSafe) {
+                            HANDLE hf = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+                            if (hf != INVALID_HANDLE_VALUE) {
+                                DWORD wr = 0;
+                                const bool wOk = WriteFile(hf, jpg.data(), (DWORD)jpg.size(), &wr, nullptr) != FALSE && wr == jpg.size() && FlushFileBuffers(hf) != FALSE;
+                                CloseHandle(hf);
+                                if (wOk && MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) haveFile = true;
+                                else DeleteFileW(tmp.c_str());
+                            }
                         }
                     }
                 }
@@ -930,7 +953,7 @@ private:
                         ++sh->data.earthImgGen;
                     }
                 }
-                nextEarth = now + (haveFile ? 24.0 * 3600.0 : 1800.0);
+                nextEarth = monoNowSec() + (haveFile ? 24.0 * 3600.0 : 1800.0);
             }
 
             // Sleep quietly in short 250ms ticks so shutdown or Settings toggle wakes immediately

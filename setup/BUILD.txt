@@ -17,7 +17,7 @@ To build:
   2. Windows (MinGW-w64 with g++ and windres on PATH, and Python 3):   build-setup.bat
      Linux (mingw-w64 cross compiler, python3):                      ./build.sh
   The result is Meridian-Setup-<version>.exe in this folder. Change the version across the seven setup files: here, setup_main.cpp, install.cpp,
-  setup.rc, setup.manifest, and the two build scripts (search for "3.0.5.4").
+  setup.rc, setup.manifest, and the two build scripts (search for "3.0.5.5").
 
 What the finished setup does
   - installs for the current user only (no administrator needed) into %LOCALAPPDATA%\Programs\Meridian, or a folder you pick
@@ -31,8 +31,8 @@ What the finished setup does
     because a running program cannot delete itself
 
 Command line
-  Meridian-Setup-3.0.5.4.exe /S                 silent install, default choices (exit code 0 = fine, 1 = damaged package / not installed, 2 = failed, 3 = Meridian would not close, 4 = already running, 5 = completed with non-fatal integration/cleanup warnings)
-  Meridian-Setup-3.0.5.4.exe /S /D=C:\Tools\Meridian other folder (supports quotes or unquoted paths)
+  Meridian-Setup-3.0.5.5.exe /S                 silent install, default choices (exit code 0 = fine, 1 = damaged package / not installed, 2 = failed, 3 = Meridian would not close, 4 = already running, 5 = completed with non-fatal integration/cleanup warnings)
+  Meridian-Setup-3.0.5.5.exe /S /D=C:\Tools\Meridian other folder (supports quotes or unquoted paths)
   /ScreenSaver=5   also make it the screen saver after 5 minutes (1-60)     /StartWithWindows   also open it when you sign in
   /SleepAfter=60   also sleep (default) or shut down after Meridian has been on 60 more minutes (20-120; turns the screen saver on too)
   /Shutdown        use graceful Shut down instead of Sleep when the away timer expires (same as /PowerAction=shutdown; default is /PowerAction=sleep)

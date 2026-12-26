@@ -211,7 +211,7 @@ static LONG WINAPI crashFilter(EXCEPTION_POINTERS* ep) {
         si.cb = sizeof si;
         PROCESS_INFORMATION pi;
         ZeroMemory(&pi, sizeof pi);
-        if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+        if (CreateProcessW(g_exePath, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
     }
     return EXCEPTION_EXECUTE_HANDLER;                                  // end this copy quietly, without Windows' crash window
 }

@@ -1,6 +1,6 @@
 <div align="center">
 
-# Meridian — 3.0.5.4 "Atlas"
+# Meridian — 3.0.5.5 "Solstice"
 
 **A quiet, always-on clock, live orbital world monitor, 3D sky & solar system planetarium, weather studio, and focus sanctuary for Windows.**
 
@@ -8,7 +8,7 @@
 [![Language](https://img.shields.io/badge/C%2B%2B17-Direct2D%20%2F%20DirectWrite-1a2233?style=flat-square)](src/)
 [![Dependencies](https://img.shields.io/badge/runtime%20DLLs-zero-1e3a2f?style=flat-square)](build.bat)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-1e3a2f?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/badge/version-3.0.5.4%20%22Atlas%22-c89d54?style=flat-square)](../../releases)
+[![Release](https://img.shields.io/badge/version-3.0.5.5%20%22Solstice%22-c89d54?style=flat-square)](../../releases)
 
 *Single-file native C++17 executable · No Electron · No browser engine · Zero external DLLs · Settles to 1 FPS at rest*
 
@@ -90,7 +90,20 @@ Choose your focus sanctuary in **Settings → Focus**: classic **Focus Studio** 
 
 ---
 
-## What's New in 3.0.5.4 "Atlas"
+## What's New in 3.0.5.5 "Solstice"
+
+- **Location-Based Astronomical, Lunar & Earth Events + Unlimited Pagination (`Settings → Sky Events`)**
+  - **Only visible from my location** now defaults to **ON**, filtering eclipses, meteor showers, and planetary events to your hemisphere and region while annotating geographic visibility (*e.g. "Visible in: Europe, Africa"*).
+  - Expands to **19 IMO annual meteor showers**, adds **Supermoon / Micromoon / Calendar & Seasonal Blue Moon / Black Moon** (with Sky Dome Moon halo & chip), **Venus Greatest Brilliancy**, and **Blood Moon** labels, stops holidays/Poya from suppressing lunar events, sorts upcoming events ahead of recent past ones, and paginates **Today** and **Sky Events** across unlimited `<` `>` pages (`1 / N`, `2 / N`, …).
+  - Enriches **Today** & **World** with hemisphere-aware solstices/equinoxes (+1-day *"Shortest/Longest day tomorrow"* notices), Earth **Perihelion & Aphelion**, **Equilux**, **Earliest/Latest Sunrise & Sunset**, **Zero Shadow Day (Lāhainā Noon)**, **Midnight Sun / Polar Night**, **King Tide**, and annual global sky days (*Earth Hour*, *International Dark Sky Week*, *Astronomy Day*, *NASA Observe the Moon Night*).
+- **Calm 3-Hour Default Polling + Opt-In Live Switches (`Settings → Weather`, `World`)**
+  - Earthquakes and Tropical Storms now poll calmly every **3 hours** by default when enabled, with opt-in **Live** switches (both **OFF by default**) for **60-second** live seismic alerts and **30-minute** live storm tracking — and **zero network requests** when disabled.
+- **Security, DST & Resilience Hardening + GNU GPLv3**
+  - **Native Screen Saver CLI:** `Install-ScreenSaver.bat` and `Remove-ScreenSaver.bat` delegate directly to native Win32 Registry handlers in `Meridian.exe` (`--install-screensaver` / `--remove-screensaver`), eliminating `cmd.exe` registry expansion and verifying `Meridian.scr` ownership before deletion.
+  - **DST & Clock-Step Precision:** Weather forecasts and daily bucketing across Open-Meteo, Bright Sky, and NWS resolve per-sample UTC offsets across DST transitions; `Today` uses exact 23h/24h/25h civil midnights; wall-clock alarms re-arm cleanly on manual clock steps without skipping NTP boundary ticks; `WM_TIMECHANGE` wakes Meridian immediately; and World polling rejects truncated WinHTTP streams and uses monotonic schedules.
+  - **Hardened Installer & License:** Setup rejects NTFS junctions/symlinks at the install root or ancestor folders (preserving OneDrive cloud-file ancestors), revalidates targets before directory creates/moves/deletes, bundles the streamlined **Halloween** and **New Year** seasonal packs, and ships under the **GNU General Public License v3.0 (GPLv3)**.
+
+### Core Highlights (Atlas & Beacon)
 
 - **World Tab — Live Orbital & Cartographic Earth Monitor (Key `5`, `Settings → World`)**
   - Replaces the standalone Widgets face (Sky's rotating widgets panel remains intact) with a high-detail **Natural Earth 1:50m** vector atlas featuring 3-tier coastal bathymetry, 6-tier topographic elevation contours, country borders, major lakes, adaptive Day/Night continent & ocean labels, bold typography, edge-to-edge polar latitude expansion on `16:10` and `3:2` screens, and a dedicated aspect-locked **Observatory Deck** when windowed.
@@ -134,7 +147,7 @@ Choose your focus sanctuary in **Settings → Focus**: classic **Focus Studio** 
   - Spring-eased hover bloom, specular sheen, tactile press squish, elastic rebound, caustic click ripples, and gliding active pills across buttons, sliders, dock, and Settings — running at full refresh rate during motion and settling back to **1 FPS** at rest.
 - **Privacy-First Defaults & Screen Saver Mode**
   - Defaults cleanly to **Greenwich (`UTC+00:00`)** with Celsius & km/h units. System GPS, Earthquake Alerts (with embedded CC0 FCC WEA dual-tone alert audio), and Tropical Storm tracking are strictly opt-in and make **zero requests when disabled**.
-  - Includes a transactional Windows installer (`Meridian-Setup-3.0.5.4.exe`) with opt-in **Place & alerts** weather preloading, **Away** idle Sleep or graceful Shut down, and full Windows Screen Saver integration (`Install-ScreenSaver.bat` / `Remove-ScreenSaver.bat`).
+  - Includes a transactional Windows installer (`Meridian-Setup-3.0.5.5.exe`) with opt-in **Place & alerts** weather preloading, **Away** idle Sleep or graceful Shut down, and native Win32 Windows Screen Saver integration (`Install-ScreenSaver.bat` / `Remove-ScreenSaver.bat`).
 
 ---
 
@@ -144,8 +157,8 @@ Grab the latest release from the [**Releases**](../../releases) page:
 
 | File | Description |
 | :--- | :--- |
-| **`Meridian-Setup-3.0.5.4.exe`** | Recommended Windows installer with Liquid Glass UI, Start Menu shortcut, Place & alerts onboarding, Away Sleep/Shut down, bundled Halloween & New Year packs, and rollback-safe upgrades. |
-| **`Meridian-3.0.5.4.zip`** | Portable ZIP — extract anywhere and run `Meridian.exe`. |
+| **`Meridian-Setup-3.0.5.5.exe`** | Recommended Windows installer with Liquid Glass UI, Start Menu shortcut, Place & alerts onboarding, Away Sleep/Shut down, bundled Halloween & New Year packs, and rollback-safe upgrades. |
+| **`Meridian-3.0.5.5.zip`** | Portable ZIP — extract anywhere and run `Meridian.exe`. |
 | **`Meridian.exe`** | Standalone single-file executable (Windows 10 / 11, 64-bit). |
 
 ---
@@ -176,7 +189,7 @@ Meridian compiles to a static, dependency-free 64-bit Windows executable with **
 set MERIDIAN_WERROR=1
 build.bat
 
-:: Build Meridian-Setup-3.0.5.4.exe (installer)
+:: Build Meridian-Setup-3.0.5.5.exe (installer)
 cd setup
 build-setup.bat
 ```
@@ -203,7 +216,7 @@ bash tests/run_all.sh
 
 Pushing to GitHub automatically runs [`.github/workflows/build.yml`](.github/workflows/build.yml):
 1. **`portable-tests`** — Runs all 21 C++ unit tests on Ubuntu with AddressSanitizer and UndefinedBehaviorSanitizer.
-2. **`cross-build`** — Cross-compiles release `Meridian.exe`, dev `Meridian-dev.exe`, and `Meridian-Setup-3.0.5.4.exe` with `-Werror` and verifies no dev flags leak into the release binary.
+2. **`cross-build`** — Cross-compiles release `Meridian.exe`, dev `Meridian-dev.exe`, and `Meridian-Setup-3.0.5.5.exe` with `-Werror` and verifies no dev flags leak into the release binary.
 3. **`windows-build`** — Compiles natively on `windows-latest` with MSYS2 MinGW-w64 (`build.bat` & `setup\build-setup.bat`) and runs the Windows integration test suite.
 4. **`wine-smoke`** — Renders every face, theme, and Settings tab off-screen under Wine.
 
@@ -216,4 +229,4 @@ Pushing to GitHub automatically runs [`.github/workflows/build.yml`](.github/wor
 - **Map Data (Public Domain):** Natural Earth 1:50m coastlines, borders, lakes, and bathymetry/topography.
 - **Visual Simulations (MIT):** GPU curl-noise smoke adapted from `zlollo/realistic-webgl-smoke` / `ashima/webgl-noise`; ASCII sharks simulation ported from `stackedlol/ascii-sharks`.
 - **Emergency Alert Audio (CC0 1.0):** Embedded Wireless Emergency Alert (WEA) dual-tone attention signal.
-- All third-party license texts are bundled in [`licenses/`](licenses/), and the full manual & version history from 1.x through 3.0.5.4 "Atlas" live in [`README.txt`](README.txt).
+- All third-party license texts are bundled in [`licenses/`](licenses/), and the full manual & version history from 1.x through 3.0.5.5 "Solstice" live in [`README.txt`](README.txt).

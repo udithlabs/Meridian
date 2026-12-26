@@ -466,6 +466,21 @@ static void armAlarm(App& a) {
     a.timer.alarmTz = off(a.now);
 }
 
+void App::rearmAlarm() {
+    if (timer.alarmOn) armAlarm(*this);
+}
+
+void App::onClockStep(double step) {
+    if (step == 0.0) return;
+    if (timer.running) timer.endAt += step;
+    if (timer.swRunning) timer.swStart += step;
+    if (focus.running) focus.endAt += step;
+    if (!isSaver && timer.alarmOn && !timer.ringing && timer.alarmAt > 0.0) {
+        auto off = [this](double t) -> int { return sysTzAt ? sysTzAt(t) : (tzAt ? tzAt(t) : tzOff); };
+        util::adjustAlarmForClockStep(now, step, timer.alarmMinutes, timer.alarmAt, timer.alarmTz, off);
+    }
+}
+
 void App::timerTick() {
     bool persistNow = false;
     if (timer.running && now >= timer.endAt) {

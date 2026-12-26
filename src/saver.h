@@ -126,4 +126,17 @@ bool setIdlePolicy(int minutes, IdleAction action, const TestEnv* env = nullptr)
 void setSleepAfter(int minutes);            // 0 = off (delegates atomically to setIdlePolicy)
 void setIdleAction(IdleAction action);      // Sleep (default) or Shutdown (delegates atomically to setIdlePolicy)
 
+struct CliResult {
+    bool ok = false;
+    int minutes = 5;                        // effective wait minutes (for install)
+    bool wasOurs = false;                   // true when remove undid a Meridian registration
+    bool restoredBackup = false;            // true when remove restored a saved prior screen saver
+    std::wstring notice;                    // non-fatal note (e.g., invalid minutes defaulted to 5)
+    std::wstring message;                   // primary outcome or error message
+};
+// Native Win32 registry & file handlers invoked by Install-ScreenSaver.bat / Remove-ScreenSaver.bat
+// so registry values are never expanded into cmd.exe command lines.
+CliResult cliInstall(const wchar_t* minutesArg, const TestEnv* env = nullptr);
+CliResult cliRemove(const TestEnv* env = nullptr);
+
 } // namespace saver

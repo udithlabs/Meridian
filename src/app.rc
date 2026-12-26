@@ -19,8 +19,8 @@ IDR_FONT_TOKYO      RCDATA "../assets/fonts/ViaodaLibre-Regular.ttf"
 IDR_WORLD_MAP       RCDATA "../assets/world_map_50m.bin"
 
 1 VERSIONINFO
-FILEVERSION 3,0,5,4
-PRODUCTVERSION 3,0,5,4
+FILEVERSION 3,0,5,5
+PRODUCTVERSION 3,0,5,5
 FILEOS 0x4
 FILETYPE 0x1
 BEGIN
@@ -29,13 +29,13 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "Meridian"
-      VALUE "FileDescription", "Meridian 3.0.5.4 ""Atlas"" - always-on sky clock (Sonnet Edition)"
-      VALUE "FileVersion", "3.0.5.4"
+      VALUE "FileDescription", "Meridian 3.0.5.5 ""Solstice"" - always-on sky clock (Sonnet Edition)"
+      VALUE "FileVersion", "3.0.5.5"
       VALUE "InternalName", "Meridian"
       VALUE "LegalCopyright", "Copyright (C) 2026 Meridian Contributors (GNU GPLv3). Fonts: SIL OFL 1.1. Weather: Open-Meteo. Alert tone: CC0."
       VALUE "OriginalFilename", "Meridian.exe"
       VALUE "ProductName", "Meridian - Sonnet Edition"
-      VALUE "ProductVersion", "3.0.5.4"
+      VALUE "ProductVersion", "3.0.5.5"
     END
   END
   BLOCK "VarFileInfo"

@@ -62,8 +62,8 @@ inline const char* clockFontName(int f) {
 }
 
 // The version shown in Settings > About. Change it here (and in src/app.rc) when you make a new build.
-constexpr const char* MERIDIAN_VERSION = "3.0.5.4";
-constexpr const char* MERIDIAN_CODENAME = "Atlas";
+constexpr const char* MERIDIAN_VERSION = "3.0.5.5";
+constexpr const char* MERIDIAN_CODENAME = "Solstice";
 // An "edition" is a name for one hand-made line of the app (the Astra Edition is another one). It is shown in Settings > About and in the setup.
 constexpr const char* MERIDIAN_EDITION = "Sonnet Edition";
 
@@ -690,6 +690,8 @@ public:
         return (liveTimerActive() ? 1 : 0) + (liveStopwatchActive() ? 1 : 0) + (liveAlarmActive() ? 1 : 0);
     }
     void timerTick();                       // detects completion / alarm
+    void rearmAlarm();                      // re-evaluates an armed wall-clock alarm for current `now` and system TZ
+    void onClockStep(double step);          // shifts elapsed countdown/stopwatch/focus and re-arms wall-clock alarms on clock steps
     void timerStartPause();
     void timerReset();
     void timerAdjust(double deltaSec);

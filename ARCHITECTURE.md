@@ -1,17 +1,17 @@
 # Meridian Architecture Index
 
 ## 1. Overview & Tech Stack
-- **App:** Meridian `3.0.5.4` "Atlas" (Sonnet Edition) — native Windows always-on sky clock, screensaver (`.scr`), and single-file setup installer.
+- **App:** Meridian `3.0.5.5` "Solstice" (Sonnet Edition) — native Windows always-on sky clock, screensaver (`.scr`), and single-file setup installer.
 - **Core Stack:** C++17, Win32, Direct2D, DirectWrite, WIC, OpenGL 3.3 (dynamic `opengl32.dll` load for Incense Focus), WinHTTP, Windows Media Foundation (dynamic load), `winmm` (`waveOut`), `ktmw32` (installer).
 - **Toolchain:** MinGW-w64 `g++ 13.2.0` (`-std=c++17 -O2 -static -mwindows`, 0 external DLLs), `windres`, and Python `3.13.7` (installer packing & offline theme generators).
 
 ## 2. Commands & Config Paths
 - **App Release Build:** `cmd /c "set MERIDIAN_WERROR=1 && build.bat"` (POSIX cross-build: `./build.sh`). Output: `Meridian.exe`.
 - **Dev Build & Headless Shot/Bench:** `set MERIDIAN_DEV=1` then `build.bat` -> `build-dev/Meridian-dev.exe --shot out.png --size 1920x1080 --tz +5:30 --time "2026-12-13 15:35:00" --pack newyear` (or `--bench`). Never ship `build-dev/`.
-- **Installer Build:** `cmd /c "setup\build-setup.bat"` (runs `setup/pack.py`, packs 117 files -> `setup/Meridian-Setup-3.0.5.4.exe`; POSIX: `setup/build.sh`).
+- **Installer Build:** `cmd /c "setup\build-setup.bat"` (runs `setup/pack.py`, packs 44 files -> `setup/Meridian-Setup-3.0.5.5.exe`; POSIX: `setup/build.sh`).
 - **Tests & Audits:** Portable unit suite (21 tests, Linux/macOS & Windows MinGW): `bash tests/run_all.sh`. Windows audit suite (12 groups): compile & run `tests/audit_300_test.cpp` with `build/*.o`. Wine smoke: `tests/smoke_wine.sh`.
 - **Screensaver Scripts:** `Install-ScreenSaver.bat`, `Remove-ScreenSaver.bat` (installs/removes `Meridian.scr` copy).
-- **Key Config/Manifest/Build Paths:** `src/app.h` (version/enums/state), `src/app.rc` & `src/resource.h` (RCDATA/VERSIONINFO), `assets/app.manifest`, `setup/setup.rc`, `setup/resource.h`, `setup/setup.manifest`, `setup/payload.h`, `build.bat`, `build.sh`, `setup/build-setup.bat`, `setup/pack.py`, `.github/workflows/build.yml`, `themes/{newyear,gta6,halloween,_template}/theme.json`.
+- **Key Config/Manifest/Build Paths:** `src/app.h` (version/enums/state), `src/app.rc` & `src/resource.h` (RCDATA/VERSIONINFO), `assets/app.manifest`, `setup/setup.rc`, `setup/resource.h`, `setup/setup.manifest`, `setup/payload.h`, `build.bat`, `build.sh`, `setup/build-setup.bat`, `setup/pack.py`, `.github/workflows/build.yml`, `themes/{newyear,halloween,_template}/theme.json`.
 
 ## 3. Source File Index
 - `src/main.cpp` (2654): `WinMain`, WndProc, `onKeyDown`/input, settings hooks, worker threads, dev `runShot`/`--bench`.

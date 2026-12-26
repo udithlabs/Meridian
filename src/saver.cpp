@@ -380,9 +380,21 @@ void refreshWindowsSaver(const TestEnv* env = nullptr) {
     if (CreateProcessW(app.c_str(), cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
 }
 
+// Reject a reparse point (junction or symbolic link) on the folder itself before writing or deleting Meridian.scr.
+bool isSafeSaverDir(const std::wstring& dir) {
+    if (dir.empty()) return false;
+    const DWORD attr = GetFileAttributesW(dir.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) return false;
+    return (attr & FILE_ATTRIBUTE_DIRECTORY) != 0 && (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+}
+
 // Windows only starts files called .scr: make Meridian.scr (a copy of this exe) beside it, verifying ownership before replacing any
 // existing Meridian.scr and using an exclusive unique staging file so user files like Meridian.scr.new are never touched (B02).
 bool makeScr(const std::wstring& dir, const std::wstring& exe, const std::wstring& scr, std::wstring* problem) {
+    if (!isSafeSaverDir(dir)) {
+        if (problem) *problem = L"Meridian cannot install the screen saver into a linked folder (junction or symbolic link). Move Meridian into a regular folder first.";
+        return false;
+    }
     uint32_t exeSz = 0, exeCrc = 0;
     DWORD exeErr = 0;
     if (hashRegularFile(exe, exeSz, exeCrc, &exeErr) != HashRes::Ok) {
@@ -713,7 +725,7 @@ void configure(HWND parent) {
     si.cb = sizeof si;
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof pi);
-    if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+    if (CreateProcessW(target.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
 }
 
 Away readAway(const TestEnv* env) {
@@ -880,6 +892,115 @@ bool setAway(bool on, int minutes, std::wstring* problem, const TestEnv* env) {
         regDelTree(kBackupKey, env);
     }
     return true;
+}
+
+static void removeOwnedSaverFiles(const std::wstring& dir, const std::wstring& exe, const std::wstring& scr) {
+    if (!isSafeSaverDir(dir)) return;
+    uint32_t exeSz = 0, exeCrc = 0;
+    const bool haveExe = (hashRegularFile(exe, exeSz, exeCrc) == HashRes::Ok);
+    uint32_t scrSz = 0, scrCrc = 0;
+    const HashRes hr = hashRegularFile(scr, scrSz, scrCrc);
+    if (hr == HashRes::Ok) {
+        const bool owned = (haveExe && scrSz == exeSz && scrCrc == exeCrc) ||
+                           matchesInstallManifest(dir, scrSz, scrCrc) ||
+                           matchesSaverOwnerFile(dir, scrSz, scrCrc);
+        if (owned) DeleteFileW(scr.c_str());
+    }
+    const std::wstring ownerPath = dir + L"\\" + kSaverOwnerFile;
+    std::string txt;
+    if (readSmallTextFile(ownerPath, txt) && txt.rfind("MERIDIAN_SAVER_V1\n", 0) == 0) {
+        DeleteFileW(ownerPath.c_str());
+    }
+}
+
+CliResult cliInstall(const wchar_t* minutesArg, const TestEnv* env) {
+    CliResult r;
+    int minutes = 5;
+    if (minutesArg && *minutesArg) {
+        std::wstring s(minutesArg);
+        while (!s.empty() && (s.front() == L' ' || s.front() == L'\t')) s.erase(0, 1);
+        while (!s.empty() && (s.back() == L' ' || s.back() == L'\t')) s.pop_back();
+        if (!s.empty()) {
+            bool allDigits = true;
+            for (wchar_t c : s) if (c < L'0' || c > L'9') { allDigits = false; break; }
+            if (!allDigits) {
+                r.notice = L"That is not a number of minutes, so 5 is used.";
+                minutes = 5;
+            } else {
+                size_t nz = 0;
+                while (nz + 1 < s.size() && s[nz] == L'0') ++nz;
+                const std::wstring trimmed = s.substr(nz);
+                unsigned long long val = 0;
+                for (wchar_t c : trimmed) {
+                    val = val * 10ull + (unsigned long long)(c - L'0');
+                    if (val > 999ull) break;
+                }
+                if (val < (unsigned long long)kAwayMinMinutes) {
+                    r.notice = L"That is not a number of minutes, so 5 is used.";
+                    minutes = 5;
+                } else if (val > (unsigned long long)kAwayMaxMinutes) {
+                    r.notice = L"The wait can be 1 to 60 minutes, so 60 is used.";
+                    minutes = kAwayMaxMinutes;
+                } else {
+                    minutes = (int)val;
+                }
+            }
+        }
+    }
+    r.minutes = minutes;
+    std::wstring problem;
+    if (!setAway(true, minutes, &problem, env)) {
+        r.ok = false;
+        r.message = problem.empty() ? L"Windows would not take the setting. You can still pick it by hand: right-click Meridian.scr and choose Install." : problem;
+        return r;
+    }
+    r.ok = true;
+    r.wasOurs = true;
+    r.message = L"Done. Windows will start the Meridian screen saver after " + std::to_wstring(minutes) + L" minutes without keyboard or mouse use.";
+    return r;
+}
+
+CliResult cliRemove(const TestEnv* env) {
+    CliResult r;
+    const std::wstring exe = exeFile(env), dir = exeFolder(env), scr = dir.empty() ? L"" : (dir + L"\\Meridian.scr");
+    if (dir.empty() || exe.empty()) {
+        r.ok = false;
+        r.message = L"Meridian could not find its own folder.";
+        return r;
+    }
+    std::wstring cur;
+    const RegReadStatus curSt = regGetStrStatus(kDesktopKey, L"SCRNSAVE.EXE", cur, nullptr, env);
+    if (curSt == RegReadStatus::Error) {
+        r.ok = false;
+        r.message = L"Windows denied reading the current screen saver setting.";
+        return r;
+    }
+    if (curSt != RegReadStatus::Ok || !sameFilePath(cur, scr)) {
+        r.ok = true;
+        r.wasOurs = false;
+        r.message = L"Windows is not set to use this Meridian screen saver, so no setting was changed.";
+        return r;
+    }
+    std::wstring saved;
+    regGetStr(kBackupKey, L"Saved", saved, nullptr, env);
+    const bool hadBackup = (saved == L"1");
+
+    std::wstring problem;
+    if (!setAway(false, 0, &problem, env)) {
+        r.ok = false;
+        r.wasOurs = true;
+        r.message = problem.empty() ? L"Windows rejected restoring your earlier screen saver setting." : problem;
+        return r;
+    }
+    (void)setIdlePolicy(0, IdleAction::Sleep, env);
+    removeOwnedSaverFiles(dir, exe, scr);
+    r.ok = true;
+    r.wasOurs = true;
+    r.restoredBackup = hadBackup;
+    r.message = hadBackup
+        ? L"Windows no longer starts the Meridian screen saver, and your earlier screen saver settings are back."
+        : L"Windows no longer starts the Meridian screen saver. To use another one: Settings, Personalization, Lock screen, Screen saver settings.";
+    return r;
 }
 
 } // namespace saver

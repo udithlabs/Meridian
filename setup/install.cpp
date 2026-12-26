@@ -27,8 +27,8 @@ static const wchar_t* DESKTOP_KEY   = L"Control Panel\\Desktop";
 static const wchar_t* BACKUP_KEY    = L"Software\\Meridian\\ScreenSaverBackup";
 static const wchar_t* APP_KEY       = L"Software\\Meridian";
 static const wchar_t* SAVER_KEY     = L"Software\\Meridian\\Saver";      // SleepAfterMinutes lives here; Meridian reads it when it runs as the screen saver
-static const char* APP_VERSION      = "3.0.5.4";
-static const wchar_t* APP_CODENAME  = L"Atlas";
+static const char* APP_VERSION      = "3.0.5.5";
+static const wchar_t* APP_CODENAME  = L"Solstice";
 
 // ------------------------------------------------------------------ small helpers
 static std::string narrow(const std::wstring& w) {
@@ -413,13 +413,67 @@ static bool regDelTree(const wchar_t* key, const RegOps* ops = nullptr) {
 static bool dirRegisteredAsInstall(const std::wstring& dir, const RegOps* ops);
 
 // ------------------------------------------------------------------ files
+static bool isCloudReparseTag(DWORD tag) {
+    return (tag & 0xFFFF0FFFu) == 0x9000001Au; // IO_REPARSE_TAG_CLOUD* (OneDrive / Cloud Files placeholders, not directory redirections)
+}
+static bool hasBlockingReparseAttr(const std::wstring& path, DWORD attr, bool allowCloudAncestor) {
+    if (!(attr & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    if (!allowCloudAncestor) return true;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW(path.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return true; // fail closed when tag cannot be inspected
+    FindClose(h);
+    return !isCloudReparseTag(fd.dwReserved0);
+}
+// Rejects any junction, symbolic link, mount point, or non-directory at the install/settings root itself
+// or along any existing ancestor component leading to it (preventing installs/removals from following links outside the selected folder).
+static bool safeRootDir(const std::wstring& rootIn) {
+    std::wstring root = trimSlash(rootIn);
+    for (auto& c : root) if (c == L'/') c = L'\\';
+    if (root.empty()) return false;
+    size_t start = 0;
+    if (root.size() >= 3 && ((root[0] >= L'A' && root[0] <= L'Z') || (root[0] >= L'a' && root[0] <= L'z')) && root[1] == L':' && root[2] == L'\\') {
+        start = 3;
+    } else if (root.size() >= 5 && root[0] == L'\\' && root[1] == L'\\' && root[2] != L'\\' && root[2] != L'?' && root[2] != L'.') {
+        const size_t s1 = root.find(L'\\', 2);
+        if (s1 == std::wstring::npos) return false;
+        const size_t s2 = root.find(L'\\', s1 + 1);
+        if (s2 == std::wstring::npos) return false;
+        start = s2 + 1;
+    } else {
+        return false;
+    }
+    size_t pos = start;
+    while (pos <= root.size()) {
+        const size_t next = root.find(L'\\', pos);
+        const bool isLeaf = (next == std::wstring::npos);
+        const std::wstring cur = isLeaf ? root : root.substr(0, next);
+        if (cur.size() > start) {
+            const DWORD attr = GetFileAttributesW(cur.c_str());
+            if (attr == INVALID_FILE_ATTRIBUTES) {
+                const DWORD err = GetLastError();
+                if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return false;
+            } else {
+                if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) return false;
+                if (hasBlockingReparseAttr(cur, attr, /*allowCloudAncestor=*/!isLeaf)) return false;
+            }
+        }
+        if (isLeaf) break;
+        pos = next + 1;
+    }
+    return true;
+}
 static void clearReadOnly(const std::wstring& p) { SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL); }
 static bool makeDirs(const std::wstring& d) {
-    if (dirExists(d)) return true;
+    if (!safeRootDir(d)) return false;
+    if (dirExists(d)) return safeRootDir(d);
     int r = SHCreateDirectoryExW(nullptr, d.c_str(), nullptr);
-    return r == ERROR_SUCCESS || r == ERROR_ALREADY_EXISTS || dirExists(d);
+    if (!(r == ERROR_SUCCESS || r == ERROR_ALREADY_EXISTS || dirExists(d))) return false;
+    return dirExists(d) && safeRootDir(d);
 }
 static bool deleteFile(const std::wstring& p) {
+    const std::wstring par = parentDir(p);
+    if (!par.empty() && !safeRootDir(par)) { SetLastError(ERROR_ACCESS_DENIED); return false; }
     const DWORD attr = GetFileAttributesW(p.c_str());
     if (attr == INVALID_FILE_ATTRIBUTES) {
         const DWORD err = GetLastError();
@@ -429,6 +483,7 @@ static bool deleteFile(const std::wstring& p) {
     if ((attr & FILE_ATTRIBUTE_READONLY) && !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) clearReadOnly(p);
     if (DeleteFileW(p.c_str())) return true;
     Sleep(150);
+    if (!par.empty() && !safeRootDir(par)) { SetLastError(ERROR_ACCESS_DENIED); return false; }
     return DeleteFileW(p.c_str()) != 0;
 }
 static bool readWhole(const std::wstring& p, std::vector<uint8_t>& out) {
@@ -470,10 +525,10 @@ static bool deleteTree(const std::wstring& dir) {
     if (!RemoveDirectoryW(dir.c_str())) allOk = false;
     return allOk && !dirExists(dir);
 }
-// The selected root can be a user-chosen alias. No payload component below it can redirect a write or removal.
+// Neither the selected root nor any component below it may redirect writes or removals via a junction or symbolic link.
 static bool safeChildPath(const std::wstring& root, const std::wstring& relative) {
-    if (relative.empty()) return false;
-    std::wstring path = root;
+    if (relative.empty() || !safeRootDir(root)) return false;
+    std::wstring path = trimSlash(root);
     size_t start = 0;
     for (;;) {
         const size_t stop = relative.find_first_of(L"\\/", start);
@@ -494,7 +549,12 @@ static bool safeChildPath(const std::wstring& root, const std::wstring& relative
 
 static std::wstring writeNewFile(const std::wstring& path, const void* data, size_t n) {
     if (!makeDirs(parentDir(path))) return L"I could not create the folder " + parentDir(path) + L".";
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const DWORD preAttr = GetFileAttributesW(path.c_str());
+    if (preAttr != INVALID_FILE_ATTRIBUTES && (preAttr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        return L"Could not stage " + exeName(path) + L": target is a folder or symbolic link.";
+    }
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (h == INVALID_HANDLE_VALUE) return L"Could not stage " + exeName(path) + L": " + lastErrorText(GetLastError()) + L".";
     size_t done = 0; bool ok = true; DWORD err = 0;
     while (done < n) {
@@ -1443,6 +1503,9 @@ static std::wstring commitStagedFilesImpl(const std::wstring& dirIn, const std::
         if (!makeDirs(parentDir(target))) {
             return failWithRollback(L"I could not create the folder " + parentDir(target) + L".");
         }
+        if (!safeChildPath(dir, rel) || !safeChildPath(stageDir, rel) || !safeChildPath(bakDir, rel)) {
+            return failWithRollback(L"Cannot safely replace a linked or inaccessible payload path.");
+        }
         const bool hadOld = fileExists(target);
         rec.entries.push_back({rel, hadOld});
         if (!writeTxRecord(dir, rec)) {
@@ -1452,6 +1515,9 @@ static std::wstring commitStagedFilesImpl(const std::wstring& dirIn, const std::
         if (hadOld) {
             if (!makeDirs(parentDir(backup))) {
                 return failWithRollback(L"Could not prepare backup for " + exeName(target) + L".");
+            }
+            if (!safeChildPath(dir, rel) || !safeChildPath(bakDir, rel)) {
+                return failWithRollback(L"Cannot safely back up a linked or inaccessible payload path.");
             }
             SetFileAttributesW(target.c_str(), FILE_ATTRIBUTE_NORMAL);
             bool moved = false; DWORD err = 0;
@@ -1464,6 +1530,9 @@ static std::wstring commitStagedFilesImpl(const std::wstring& dirIn, const std::
             if (!moved) {
                 return failWithRollback(L"Could not replace " + exeName(target) + L": " + lastErrorText(err) + L". Close any program using it and try again.");
             }
+        }
+        if (!safeChildPath(dir, rel) || !safeChildPath(stageDir, rel)) {
+            return failWithRollback(L"Cannot safely place a linked or inaccessible payload path.");
         }
         bool placed = false; DWORD placeErr = 0;
         for (int tries = 0; tries < 3 && !placed; ++tries) {
@@ -1650,6 +1719,9 @@ static std::wstring recoverPendingTransactionImpl(const std::wstring& dirIn, con
     if (postOut) *postOut = TxPostInfo{};
     const std::wstring dir = trimSlash(dirIn);
     if (dir.empty() || !dirExists(dir)) return L"";
+    if (!safeRootDir(dir)) {
+        return L"Cannot recover inside a linked folder (junction or symbolic link): " + dir + L".";
+    }
     TxRecord rec;
     if (!readTxRecord(dir, rec)) {
         const std::wstring log = dir + L"\\" + TX_LOG_NAME;
@@ -2203,6 +2275,9 @@ static std::wstring retireOldInstall(const Payload& pl, const std::wstring& oldD
     leftBehindOut.clear();
     if (oldUninstSafeOut) *oldUninstSafeOut = true;
     if (oldDir.empty() || !dirExists(oldDir)) return L"";
+    if (!safeRootDir(oldDir)) {
+        return L"Cannot safely retire a linked previous install folder (junction or symbolic link): " + oldDir + L".";
+    }
     const std::wstring recErr = recoverPendingTransaction(oldDir, ops);
     if (!recErr.empty()) return recErr;
     std::vector<ManifestEntry> manifest;
@@ -2515,9 +2590,11 @@ std::wstring registerAndRetireMove(const Payload& pl, const std::wstring& dirIn,
                                    const RegOps* ops, std::vector<std::wstring>* warnings) {
     const std::wstring dir = trimSlash(dirIn);
     const std::wstring prevDir = trimSlash(prevDirIn);
+    if (!safeRootDir(dir)) return L"Cannot register a linked install folder (junction or symbolic link). Choose a regular folder instead.";
     const DirectoryMatch match = prevDir.empty() ? DirectoryMatch::same : compareDirectories(dir, prevDir);
     if (match == DirectoryMatch::unknown) return L"Cannot identify both install folders. The previous files have been retained.";
     if (match == DirectoryMatch::different) {
+        if (!safeRootDir(prevDir)) return L"Cannot safely retire a linked previous install folder (junction or symbolic link).";
         const std::wstring prevRecErr = recoverPendingTransaction(prevDir, ops);
         if (!prevRecErr.empty()) return prevRecErr;
         std::vector<ManifestEntry> prevMan;
@@ -2566,6 +2643,10 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
     dir = trimSlash(dir);
     if (dir.size() > 210) {
         res.error = L"That folder path is too long. Choose a shorter one.";
+        return res;
+    }
+    if (!safeRootDir(dir)) {
+        res.error = L"Setup cannot install into a linked folder (junction or symbolic link). Choose a regular folder instead.";
         return res;
     }
     const Existing prev = detect(ops);
@@ -2661,6 +2742,10 @@ InstallResult installEx(const Payload& pl, const Options& o, const Progress& pr,
         }
     }
     if (movedDir && dirExists(effectivePrevDir)) {
+        if (!safeRootDir(effectivePrevDir)) {
+            res.error = L"Setup cannot safely retire the previous linked install folder (" + effectivePrevDir + L").";
+            return res;
+        }
         std::vector<ManifestEntry> oldMan;
         const ManifestStatus oms = readInstallManifest(effectivePrevDir, oldMan);
         if (oms == ManifestStatus::BlockedOrCorrupt) {
@@ -3119,6 +3204,10 @@ UninstallResult uninstallEx(const Payload& pl, const std::wstring& dirIn, bool d
         return ures;
     }
     dir = trimSlash(dir); exe = dir + L"\\Meridian.exe";
+    if (!safeRootDir(dir)) {
+        ures.error = L"Setup cannot safely uninstall from a linked folder (junction or symbolic link): " + dir + L".";
+        return ures;
+    }
     const bool hadPendingTx = hasPendingTransaction(dir);
     const std::wstring recovery = recoverPendingTransactionImpl(dir, ops, deferSelfUninstall);
     if (!recovery.empty()) { ures.error = recovery; return ures; }

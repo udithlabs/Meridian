@@ -35,8 +35,8 @@
 using gfx::Color; using gfx::rgb; using gfx::Align;
 using gfx::F_DISPLAY; using gfx::F_LIGHT; using gfx::F_MEDIUM; using gfx::F_SERIF; using gfx::F_SERIF_I; using gfx::F_MONO; using gfx::F_MONO_M;
 
-static const wchar_t* VERSION_W  = L"3.0.5.4";
-static const wchar_t* CODENAME_W = L"Atlas";
+static const wchar_t* VERSION_W  = L"3.0.5.5";
+static const wchar_t* CODENAME_W = L"Solstice";
 
 // ------------------------------------------------------------------ look
 static const int   W = 860, H = 540;                  // the window, in 96-dpi units (it is scaled for the screen)
@@ -294,7 +294,7 @@ struct App {
                 std::shared_ptr<SetupLocJob> j;
                 ~ExitGuard() { j->exited.store(true, std::memory_order_release); }
             } guard{job};
-            locate::Found f = locate::findEx("Meridian-Setup/3.0.5.4", mode, &job->cancelled);
+            locate::Found f = locate::findEx("Meridian-Setup/3.0.5.5", mode, &job->cancelled);
             std::lock_guard<std::mutex> l(job->mu);
             job->res = std::move(f);
             job->done = true;
@@ -2562,7 +2562,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
             // 7. Working (progress)
             app.page = Page::Working; app.progShown = 0.62;
             EnterCriticalSection(&app.cs);
-            app.progLog = {{0.0, L"Getting ready"}, {0.25, L"Installing Meridian 3.0.5.4"}, {0.62, L"Setting up Start menu and screen saver"}};
+            app.progLog = {{0.0, L"Getting ready"}, {0.25, L"Installing Meridian 3.0.5.5"}, {0.62, L"Setting up Start menu and screen saver"}};
             LeaveCriticalSection(&app.cs);
             snap(L"setup_working");
             // 8. Done (with preloaded weather + alerts + Shut down summary)
@@ -2666,7 +2666,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
                     SendMessageW(th, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
                     if (app.errScrollTarget >= beforeW - 1.f) failStep = 24;
                 }
-                app.mode = Mode::Install; app.ex.found = true; app.ex.version = L"3.0.5.4"; app.ex.dir = L"C:\\MeridianNonExistentTestDir";
+                app.mode = Mode::Install; app.ex.found = true; app.ex.version = L"3.0.5.5"; app.ex.dir = L"C:\\MeridianNonExistentTestDir";
                 app.opt.dir = app.ex.dir; app.uninstallFromSetup = false; app.cleanupFromDone = false;
                 app.go(Page::Welcome);
                 // Click Customise link on Update screen
