@@ -349,12 +349,16 @@ inline void drawPixelAnalogClock(Gfx& g, float cx, float cy, float radius, const
 
 // ---------------------------------------------------------------- Astronomical Day/Night & Current Midnight Helpers
 struct GlobalSolarInfo {
-    double lonMid = 0.0;
+    double lonMid = 0.0;          // daily 00:00 solar midnight longitude (-180..+180)
     double sunLatRad = 0.0;
     double sunLonRad = 0.0;
     bool isRollout = false, allReached = false;
     int waveYear = 2027;
+    double waveLonDeg = 180.0;    // Jan 1 00:00 New Year wave frontier (+180 -> -180 during rollout)
+    double hoursToUtcJan1 = 0.0;  // positive before Jan 1 00:00 UTC, negative after
+    int waveZones = 0;            // strictly monotonic 0..24 zones already in waveYear
     std::string midLabel;
+    std::string waveLabel;
 };
 
 inline GlobalSolarInfo computeGlobalSolar(double now, int targetYear = 2027) {
@@ -375,13 +379,47 @@ inline GlobalSolarInfo computeGlobalSolar(double now, int targetYear = 2027) {
                   : util::fmt("00:00 UTC%c%d", midTzH > 0 ? '+' : '-', std::abs(midTzH));
 
     const double jan1Utc = astro::daysFromCivil(targetYear, 1, 1) * 86400.0;
-    if (now >= jan1Utc - 14.0 * 3600.0 && now < jan1Utc + 12.0 * 3600.0) {
+    const double hoursToUtcJan1 = (jan1Utc - now) / 3600.0;
+    info.hoursToUtcJan1 = hoursToUtcJan1;
+    if (hoursToUtcJan1 <= 14.0 && hoursToUtcJan1 > -12.0) {
         info.isRollout = true;
+        const double elapsedH = 14.0 - hoursToUtcJan1; // 0..26h across UTC+14 -> UTC-12
+        info.waveZones = std::max(1, std::min(24, (int)std::floor(elapsedH * 24.0 / 26.0) + 1));
+        if (hoursToUtcJan1 > 12.0) {
+            info.waveLonDeg = 180.0;
+            const int leadH = (hoursToUtcJan1 <= 13.0) ? 13 : 14;
+            info.waveLabel = util::fmt("%04d \xC2\xB7 UTC+%d", targetYear, leadH);
+        } else {
+            info.waveLonDeg = std::max(-180.0, std::min(180.0, hoursToUtcJan1 * 15.0));
+            const int wTzH = (int)std::lround(hoursToUtcJan1);
+            info.waveLabel = (wTzH == 0)
+                ? util::fmt("%04d \xC2\xB7 UTC+0", targetYear)
+                : util::fmt("%04d \xC2\xB7 UTC%c%d", targetYear, wTzH > 0 ? '+' : '-', std::abs(wTzH));
+        }
     } else {
         util::LocalTime U = util::toLocal(now, 0);
-        if (U.m == 1 && U.d <= 7) { info.allReached = true; info.waveYear = U.y; }
+        if (hoursToUtcJan1 <= -12.0 || (U.m == 1 && U.d <= 7)) {
+            info.allReached = true;
+            info.waveYear = (U.m == 1 && U.d <= 7) ? U.y : targetYear;
+            info.waveLonDeg = -180.0;
+            info.waveZones = 24;
+            info.waveLabel = util::fmt("ALL IN %04d", info.waveYear);
+        } else {
+            info.waveLonDeg = 180.0;
+            info.waveZones = 0;
+            info.waveLabel = util::fmt("0/24 IN %04d", targetYear);
+        }
     }
     return info;
+}
+
+// Returns whether a map coordinate (latDeg, lonDeg) has already crossed into waveYear during/after the New Year rollout.
+inline bool pointInNewYearWave(double latDeg, double lonDeg, const GlobalSolarInfo& w) {
+    if (w.allReached) return true;
+    if (!w.isRollout) return false;
+    // New Zealand observes NZDT (UTC+13) on Dec 31 -> lights up right at 11:00 UTC along with Samoa/Tonga.
+    if (w.hoursToUtcJan1 <= 13.0 && lonDeg >= 165.0 && latDeg <= -30.0) return true;
+    return lonDeg >= w.waveLonDeg;
 }
 
 inline float solarElevationSin(double latDeg, double lonDeg, const GlobalSolarInfo& w) {

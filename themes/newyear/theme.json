@@ -2,7 +2,7 @@
   "id": "newyear",
   "name": "New Year Dot Matrix",
   "author": "Meridian",
-  "description": "A real physical LED dot-matrix countdown to the New Year backed by a live ASCII sharks & schooling fish ocean simulation, UTC/Local toggle, dot-matrix clock, year progress LEDs, and a live global midnight-meridian map. Appears automatically from 1 December to 7 January each year.",
+  "description": "A real physical LED dot-matrix countdown to the New Year backed by a live ASCII sharks & schooling fish ocean simulation, UTC/Local toggle, dot-matrix clock, year progress LEDs, and a switchable Global Day/Night + live East-to-West New Year Wave map. Appears automatically from 1 December to 7 January each year.",
   "version": 1,
   "yearly": true,
   "starts": "12-01",

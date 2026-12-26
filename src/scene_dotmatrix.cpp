@@ -342,14 +342,30 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
     std::fill(dm.mapG.begin(), dm.mapG.end(), 0.f);
     std::fill(dm.mapB.begin(), dm.mapB.end(), 0.f);
 
-    const int nextIdx = (selIdx + 1) % dm_art::COUNTRY_COUNT;
-    const int afterIdx = (selIdx + 2) % dm_art::COUNTRY_COUNT;
-    const auto& selC = dm_art::COUNTRIES[selIdx];
+    const bool isRolloutOrDone = solar.isRollout || solar.allReached;
+    const auto itWave = a.packState.find("newyear/wave");
+    const bool waveMode = (itWave == a.packState.end()) ? isRolloutOrDone : (itWave->second.first > 0.5);
+    const auto itPrev = a.packState.find("newyear/waveprev");
+    const bool wavePreview = waveMode && !isRolloutOrDone && (itPrev != a.packState.end() && itPrev->second.first > 0.5);
+    const double jan1UtcAll = astro::daysFromCivil(targetYear, 1, 1) * 86400.0;
+    double effNow = now;
+    if (wavePreview) {
+        // 26-second animated New Year's Eve sweep (1s = 1h from Dec 31 10:00 UTC -> Jan 1 12:00 UTC)
+        const double elapsed = std::max(0.0, now - itPrev->second.second);
+        const double phaseH = std::fmod(elapsed * 1.15, 26.0);
+        effNow = (jan1UtcAll - 14.0 * 3600.0) + phaseH * 3600.0;
+    }
+    const GlobalSolarInfo effSolar = wavePreview ? computeGlobalSolar(effNow, targetYear) : solar;
+    const int effSelIdx = (wavePreview && !pinned) ? autoSpotlightCountry(effNow, targetYear, effSolar) : selIdx;
+
+    const int nextIdx = (effSelIdx + 1) % dm_art::COUNTRY_COUNT;
+    const int afterIdx = (effSelIdx + 2) % dm_art::COUNTRY_COUNT;
+    const auto& selC = dm_art::COUNTRIES[effSelIdx];
     const auto& nxtC = dm_art::COUNTRIES[nextIdx];
     const auto& aftC = dm_art::COUNTRIES[afterIdx];
-    const int selTzSec = landmarkCountryLiveTzSec(selIdx, now);
-    const int nxtTzSec = landmarkCountryLiveTzSec(nextIdx, now);
-    const int aftTzSec = landmarkCountryLiveTzSec(afterIdx, now);
+    const int selTzSec = landmarkCountryLiveTzSec(effSelIdx, effNow);
+    const int nxtTzSec = landmarkCountryLiveTzSec(nextIdx, effNow);
+    const int aftTzSec = landmarkCountryLiveTzSec(afterIdx, effNow);
     const std::string selTzStr = fmtTzOffset(selTzSec);
     const std::string selTzShort = fmtTzShort(selTzSec);
     const std::string nxtTzStr = fmtTzOffset(nxtTzSec);
@@ -358,13 +374,22 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
     if (uiActive) {
         App* ap = &a;
         a.packKeys.push_back({0x1B, [ap] { ap->packState["newyear/map"] = {0.0, ap->now}; }});
-        auto stepC = [ap, selIdx](int delta) {
-            int n = (selIdx + delta + dm_art::COUNTRY_COUNT) % dm_art::COUNTRY_COUNT;
+        auto stepC = [ap, effSelIdx](int delta) {
+            int n = (effSelIdx + delta + dm_art::COUNTRY_COUNT) % dm_art::COUNTRY_COUNT;
             ap->packState["newyear/country"] = {(double)n, ap->now};
         };
         a.packKeys.push_back({0x09, [stepC] { stepC(+1); }}); // Tab
         a.packKeys.push_back({0x26, [stepC] { stepC(-1); }}); // Up
         a.packKeys.push_back({0x28, [stepC] { stepC(+1); }}); // Down
+        a.packKeys.push_back({'W', [ap, waveMode] {
+            ap->packState["newyear/wave"] = {waveMode ? 0.0 : 1.0, ap->now};
+            if (waveMode) ap->packState["newyear/waveprev"] = {0.0, ap->now};
+        }});
+        if (waveMode && !isRolloutOrDone) {
+            a.packKeys.push_back({'V', [ap, wavePreview] {
+                ap->packState["newyear/waveprev"] = {wavePreview ? 0.0 : 1.0, ap->now};
+            }});
+        }
     }
 
     // Compute exact top & bottom chrome bounds FIRST so the LED world map fits perfectly with zero voids or collisions!
@@ -405,9 +430,8 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
     }
 
     const float cp = (float)dm.mapCp;
-    const bool showInlineLegend = (W < 1100.f || portrait);
-    const float mapAreaTop = topZoneEnd + clampf(34.f * s, 26.f, 44.f); // room for MIDNIGHT badge above map
-    const float mapAreaBot = dockTopY - clampf((showInlineLegend ? 50.f : 32.f) * s, showInlineLegend ? 40.f : 24.f, showInlineLegend ? 58.f : 38.f);
+    const float mapAreaTop = topZoneEnd + clampf(34.f * s, 26.f, 44.f); // room for frontier badge above map
+    const float mapAreaBot = dockTopY - clampf(54.f * s, 44.f, 64.f);   // room for UTC ruler + inline legend & mode switch
     const int availCols = std::max(44, (int)std::floor((W - edgeX * 2.f) / cp));
     const int availRows = std::max(18, (int)std::floor(std::max(100.f, mapAreaBot - mapAreaTop) / cp));
     int mw = std::min(availCols, (int)std::lround(availRows * 2.25f));
@@ -418,7 +442,10 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
     int oyMax = std::max(oyMin, (int)std::floor((mapAreaBot - mh * cp) / cp));
     int oy = clampi((int)std::lround(((mapAreaTop + mapAreaBot) * 0.5f - mh * cp * 0.5f) / cp), oyMin, oyMax);
     float mapX0 = ox * cp, mapY0 = oy * cp, mapW = mw * cp, mapH = mh * cp;
-    int midCol = ox + (int)std::lround((solar.lonMid + 180.0) / 360.0 * mw);
+    const bool showWaveFrontier = waveMode && effSolar.isRollout;
+    const double lineLon = waveMode ? effSolar.waveLonDeg : solar.lonMid;
+    const bool drawLineOnGrid = !waveMode || showWaveFrontier;
+    int midCol = ox + (int)std::lround((lineLon + 180.0) / 360.0 * mw);
 
     for (int gy = 0; gy < mh; ++gy) {
         int srcR = std::min(dm_art::WORLD_HD_H - 1, (gy * dm_art::WORLD_HD_H) / mh);
@@ -427,33 +454,82 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
             int srcC = std::min(dm_art::WORLD_HD_W - 1, (gx * dm_art::WORLD_HD_W) / mw);
             if (!dm_art::worldLandHD(srcC, srcR)) continue;
             double cLon = -180.0 + ((gx + 0.5) / (double)mw) * 360.0;
-            float sinAlt = solarElevationSin(cLat, cLon, solar);
-            float dayT = clampf((sinAlt + 0.08f) / 0.16f, 0.f, 1.f);
-            float sunBoost = clampf(sinAlt, 0.f, 1.f);
-            float twilight = clampf(1.f - std::fabs(sinAlt) / 0.10f, 0.f, 1.f);
-            float dR = 1.08f + 0.24f * sunBoost, dG = 0.54f + 0.28f * sunBoost, dB = 0.08f + 0.14f * sunBoost;
-            float nR = 0.08f + 0.10f * twilight, nG = 0.58f + 0.16f * twilight, nB = 1.18f - 0.12f * twilight;
-            float r0 = nR + (dR - nR) * dayT + twilight * 0.18f;
-            float g0 = nG + (dG - nG) * dayT + twilight * 0.06f;
-            float b0 = nB + (dB - nB) * dayT;
-            double dLonM = std::fabs(astro::norm180(cLon - solar.lonMid));
-            float nearM = clampf(1.f - (float)dLonM / 7.5f, 0.f, 1.f);
+            float r0 = 0.f, g0 = 0.f, b0 = 0.f;
+            if (waveMode) {
+                const bool reached = pointInNewYearWave(cLat, cLon, effSolar);
+                if (reached) {
+                    // Celebratory warm champagne-gold LEDs + subtle twinkling firework sparkles on continents already in targetYear
+                    const float latGlow = 0.90f + 0.18f * std::cos((float)astro::rad(cLat));
+                    r0 = 1.12f * latGlow;
+                    g0 = 0.68f * latGlow;
+                    b0 = 0.14f * latGlow;
+                    const uint32_t h0 = (uint32_t)(gx * 73856093u ^ gy * 19349663u ^ 0x5A17u);
+                    if ((h0 & 31u) == 0u) {
+                        const float sp = std::max(0.f, std::sin((float)(now * 3.4 + (h0 >> 5) * 0.37)));
+                        const float spark = sp * sp * sp * sp;
+                        r0 += spark * 0.45f;
+                        g0 += spark * 0.42f;
+                        b0 += spark * 0.34f;
+                    }
+                    if (effSolar.isRollout) {
+                        const double dLonW = std::max(0.0, cLon - effSolar.waveLonDeg);
+                        const float crest = clampf(1.f - (float)dLonW / 10.0f, 0.f, 1.f);
+                        r0 += crest * 0.38f;
+                        g0 += crest * 0.34f;
+                        b0 += crest * 0.24f;
+                    }
+                } else {
+                    // Cool calm sapphire-blue LEDs for regions still counting down to New Year
+                    const float latDepth = 0.86f + 0.16f * std::cos((float)astro::rad(cLat));
+                    r0 = 0.08f * latDepth;
+                    g0 = 0.46f * latDepth;
+                    b0 = 1.06f * latDepth;
+                    if (effSolar.isRollout) {
+                        const double dLonW = std::max(0.0, effSolar.waveLonDeg - cLon);
+                        const float pre = clampf(1.f - (float)dLonW / 6.0f, 0.f, 1.f);
+                        r0 += pre * 0.14f;
+                        g0 += pre * 0.22f;
+                        b0 += pre * 0.28f;
+                    }
+                }
+            } else {
+                float sinAlt = solarElevationSin(cLat, cLon, solar);
+                float dayT = clampf((sinAlt + 0.08f) / 0.16f, 0.f, 1.f);
+                float sunBoost = clampf(sinAlt, 0.f, 1.f);
+                float twilight = clampf(1.f - std::fabs(sinAlt) / 0.10f, 0.f, 1.f);
+                float dR = 1.08f + 0.24f * sunBoost, dG = 0.54f + 0.28f * sunBoost, dB = 0.08f + 0.14f * sunBoost;
+                float nR = 0.08f + 0.10f * twilight, nG = 0.58f + 0.16f * twilight, nB = 1.18f - 0.12f * twilight;
+                r0 = nR + (dR - nR) * dayT + twilight * 0.18f;
+                g0 = nG + (dG - nG) * dayT + twilight * 0.06f;
+                b0 = nB + (dB - nB) * dayT;
+                double dLonM = std::fabs(astro::norm180(cLon - solar.lonMid));
+                float nearM = clampf(1.f - (float)dLonM / 7.5f, 0.f, 1.f);
+                r0 += nearM * 0.45f;
+                g0 += nearM * 0.40f;
+                b0 += nearM * 0.35f;
+            }
             int i = (oy + gy) * dm.mapCols + (ox + gx);
             if (i >= 0 && i < dm.mapCols * dm.mapRows) {
-                dm.mapR[i] = r0 + nearM * 0.45f;
-                dm.mapG[i] = g0 + nearM * 0.40f;
-                dm.mapB[i] = b0 + nearM * 0.35f;
+                dm.mapR[i] = r0;
+                dm.mapG[i] = g0;
+                dm.mapB[i] = b0;
             }
         }
     }
-    {
+    if (drawLineOnGrid) {
         float p = 0.80f + 0.20f * std::sin((float)(now * 3.2));
         for (int gy = oy - 1; gy <= oy + mh - 1; ++gy) {
             if (gy >= 0 && gy < dm.mapRows && midCol >= 0 && midCol < dm.mapCols) {
                 int i = gy * dm.mapCols + midCol;
-                dm.mapR[i] = std::max(dm.mapR[i], 1.25f * p);
-                dm.mapG[i] = std::max(dm.mapG[i], 1.32f * p);
-                dm.mapB[i] = std::max(dm.mapB[i], 1.45f * p);
+                if (waveMode) {
+                    dm.mapR[i] = std::max(dm.mapR[i], 1.45f * p);
+                    dm.mapG[i] = std::max(dm.mapG[i], 1.24f * p);
+                    dm.mapB[i] = std::max(dm.mapB[i], 0.86f * p);
+                } else {
+                    dm.mapR[i] = std::max(dm.mapR[i], 1.25f * p);
+                    dm.mapG[i] = std::max(dm.mapG[i], 1.32f * p);
+                    dm.mapB[i] = std::max(dm.mapB[i], 1.45f * p);
+                }
             }
         }
     }
@@ -551,53 +627,141 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
                actLbl, mulA(T.goldCore, op), Align::Center, 0.05f);
     }
 
-    // Compact inline Day/Night/Midnight legend beneath ruler on square/narrow/portrait windows
-    if (showInlineLegend) {
-        const float ly = tickY + clampf(18.f * s, 14.f, 22.f);
-        const float lfs = clampf(9.0f * s, 7.4f, 10.4f);
-        const std::wstring wMid = Ws(solar.midLabel);
-        const float wDay = g.textWidth(F_MONO, lfs, L"DAYLIGHT", 0.06f);
-        const float wNgt = g.textWidth(F_MONO, lfs, L"NIGHT", 0.06f);
-        const float wMd  = g.textWidth(F_MONO_M, lfs, wMid, 0.06f);
-        const float totW = (6.f * s + 4.f * s + wDay) + 18.f * s + (6.f * s + 4.f * s + wNgt) + 18.f * s + (2.f * s + 6.f * s + wMd);
-        float lx = (W - totW) * 0.5f;
-        const float capH = g.capHeight(F_MONO, lfs);
-        g.fillRect(lx, ly - 5.5f * s, 5.5f * s, 5.5f * s, mulA(emberize(rgb(0xFF9424), emb), op));
-        g.text(F_MONO, lfs, lx + 9.5f * s, ly + capH * 0.1f, L"DAYLIGHT", withA(T.goldAccent, 0.90f * op), Align::Left, 0.06f);
-        lx += 10.f * s + wDay + 18.f * s;
-        g.fillRect(lx, ly - 5.5f * s, 5.5f * s, 5.5f * s, mulA(emberize(rgb(0x2894E8), emb), op));
-        g.text(F_MONO, lfs, lx + 9.5f * s, ly + capH * 0.1f, L"NIGHT", mulA(emberize(rgb(0x62C8FF), emb), op), Align::Left, 0.06f);
-        lx += 10.f * s + wNgt + 18.f * s;
-        g.fillRect(lx, ly - 7.f * s, 1.8f * s, 8.f * s, mulA(emberize(rgb(0xF5FAFF), emb), op));
-        g.text(F_MONO_M, lfs, lx + 7.5f * s, ly + capH * 0.1f, wMid, withA(emberize(rgb(0xF5FAFF), emb), 0.92f * op), Align::Left, 0.06f);
+    // Inline Map Legend + Mode Switch ([DAY/NIGHT | 2027 WAVE] + optional [PREVIEW]) centered cleanly beneath UTC ruler
+    {
+        const float barY = tickY + clampf(13.f * s, 10.f, 16.f);
+        const float pillH = clampf(21.f * s, 17.f, 24.f);
+        const float midY = barY + pillH * 0.5f;
+        const float lfs = clampf(9.2f * s, 7.6f, 10.6f);
+        const float capH = g.capHeight(F_MONO_M, lfs);
+
+        const std::wstring leg1 = waveMode ? Ws(util::fmt("IN %04d", targetYear)) : L"DAYLIGHT";
+        const std::wstring leg2 = waveMode ? L"WAITING" : L"NIGHT";
+        const float wLeg1 = 10.f * s + g.textWidth(F_MONO_M, lfs, leg1, 0.06f);
+        const float wLeg2 = 10.f * s + g.textWidth(F_MONO, lfs, leg2, 0.06f);
+        const float legGap = 14.f * s;
+        const float legTotW = wLeg1 + legGap + wLeg2;
+
+        const std::wstring lblDn = L"DAY / NIGHT";
+        const std::wstring lblWv = Ws(util::fmt("%04d WAVE", targetYear));
+        const float bPad = clampf(9.f * s, 6.f, 12.f);
+        const float wDn = g.textWidth(F_MONO_M, lfs, lblDn, 0.07f) + bPad * 2.f;
+        const float wWv = g.textWidth(F_MONO_M, lfs, lblWv, 0.07f) + bPad * 2.f;
+        const float segW = wDn + wWv;
+        const bool showPreviewBtn = waveMode && !isRolloutOrDone;
+        const std::wstring lblPrv = wavePreview ? L"STOP PREVIEW" : L"PREVIEW WAVE";
+        const float wPrv = showPreviewBtn ? (g.textWidth(F_MONO_M, lfs, lblPrv, 0.07f) + bPad * 2.f) : 0.f;
+        const float ctrlGap = 18.f * s;
+        const float prvGap = showPreviewBtn ? 8.f * s : 0.f;
+        const float totalBarW = legTotW + ctrlGap + segW + prvGap + wPrv;
+        float bx = std::max(edgeX, (W - totalBarW) * 0.5f);
+
+        // Legend swatches
+        g.fillRect(bx, midY - 3.f * s, 6.f * s, 6.f * s, mulA(waveMode ? T.goldAccent : emberize(rgb(0xFF9424), emb), op));
+        g.text(F_MONO_M, lfs, bx + 10.f * s, midY + capH * 0.5f, leg1, withA(T.goldAccent, 0.94f * op), Align::Left, 0.06f);
+        bx += wLeg1 + legGap;
+        g.fillRect(bx, midY - 3.f * s, 6.f * s, 6.f * s, mulA(emberize(rgb(0x2894E8), emb), op));
+        g.text(F_MONO, lfs, bx + 10.f * s, midY + capH * 0.5f, leg2, mulA(emberize(rgb(0x62C8FF), emb), op), Align::Left, 0.06f);
+        bx += wLeg2 + ctrlGap;
+
+        // Segmented DAY / NIGHT | 2027 WAVE toggle
+        const float segX = bx;
+        const bool hDn = hov(segX, barY, wDn, pillH);
+        const bool hWv = hov(segX + wDn, barY, wWv, pillH);
+        g.fillRect(segX, barY, segW, pillH, mulA(emberize(rgb(0x04070E, 0.92f), emb), op));
+        if (!waveMode) g.fillRect(segX, barY, wDn, pillH, withA(MP.secondaryAccent, 0.24f * op));
+        else g.fillRect(segX + wDn, barY, wWv, pillH, withA(T.goldAccent, 0.24f * op));
+        g.strokeRoundRect(segX, barY, segW, pillH, 0.f, withA(waveMode ? T.goldAccent : MP.secondaryAccent, 0.62f * op), 1.f);
+        g.line(segX + wDn, barY + 2.f, segX + wDn, barY + pillH - 2.f, withA(T.graphInk, 0.55f * op), 1.f, false);
+        g.text(F_MONO_M, lfs, segX + wDn * 0.5f, midY + capH * 0.5f, lblDn,
+               mulA(!waveMode ? MP.secondaryBright : (hDn ? T.pearlInk : T.slateInk), op), Align::Center, 0.07f);
+        g.text(F_MONO_M, lfs, segX + wDn + wWv * 0.5f, midY + capH * 0.5f, lblWv,
+               mulA(waveMode ? T.goldCore : (hWv ? T.pearlInk : T.slateInk), op), Align::Center, 0.07f);
+        if (uiActive) {
+            App* ap = &a;
+            a.addAction(segX, barY, wDn, pillH, [ap] {
+                ap->packState["newyear/wave"] = {0.0, ap->now};
+                ap->packState["newyear/waveprev"] = {0.0, ap->now};
+            }, 0);
+            a.addAction(segX + wDn, barY, wWv, pillH, [ap] {
+                ap->packState["newyear/wave"] = {1.0, ap->now};
+            }, 0);
+        }
+
+        // Optional PREVIEW WAVE toggle (only when in Wave mode before Dec 31 rollout)
+        if (showPreviewBtn) {
+            const float prvX = segX + segW + prvGap;
+            const bool hPrv = hov(prvX, barY, wPrv, pillH);
+            g.fillRect(prvX, barY, wPrv, pillH, withA(T.goldAccent, (wavePreview ? 0.28f : (hPrv ? 0.18f : 0.10f)) * op));
+            g.strokeRoundRect(prvX, barY, wPrv, pillH, 0.f, withA(T.goldAccent, (wavePreview || hPrv ? 0.88f : 0.52f) * op), 1.f);
+            g.text(F_MONO_M, lfs, prvX + wPrv * 0.5f, midY + capH * 0.5f, lblPrv,
+                   mulA(wavePreview ? T.goldCore : (hPrv ? T.goldCore : T.goldAccent), op), Align::Center, 0.07f);
+            if (uiActive) {
+                App* ap = &a;
+                a.addAction(prvX, barY, wPrv, pillH, [ap, wavePreview] {
+                    ap->packState["newyear/waveprev"] = {wavePreview ? 0.0 : 1.0, ap->now};
+                }, 0);
+            }
+        }
     }
 
-    // Crisp Current Midnight (00:00) meridian line + pinned hard-edged badge
+    // Crisp Frontier Line (Midnight 00:00 in Day/Night mode; 2027 WAVE frontier in Wave mode) + pinned hard-edged badge
     {
-        float midPx = mapX0 + (float)((solar.lonMid + 180.0) / 360.0) * mapW;
-        g.glowEllipse(midPx, mapY0 + mapH * 0.5f, 14.f * s, mapH * 0.50f, emberize(rgb(0xB8E8FF), emb), 0.18f * op);
-        g.line(midPx, mapY0 - 6.f * s, midPx, mapY0 + mapH, withA(emberize(rgb(0x88DCFF), emb), 0.48f * op), 2.8f * s, false);
-        g.line(midPx, mapY0 - 6.f * s, midPx, mapY0 + mapH, withA(emberize(rgb(0xF5FAFF), emb), 0.96f * op), 1.3f * s, false);
-        std::wstring mTag = Ws(util::fmt("MIDNIGHT  \xC2\xB7  %s", solar.midLabel.c_str()));
         float mfs = clampf(9.4f * s, 7.6f, 11.f);
-        float mw0 = g.textWidth(F_MONO_M, mfs, mTag, 0.06f) + 14.f * s, mh0 = 18.f * s;
-        float mbx = clampf(midPx - mw0 * 0.5f, edgeX, W - edgeX - mw0);
+        float mh0 = 18.f * s;
         float mby = std::max(topZoneEnd + 4.f * s, mapY0 - mh0 - 6.f * s);
-        g.fillRect(mbx, mby, mw0, mh0, mulA(emberize(rgb(0x04070E, 0.92f), emb), op));
-        g.strokeRoundRect(mbx, mby, mw0, mh0, 0.f, withA(emberize(rgb(0xD8F2FF), emb), 0.72f * op), 1.f);
-        g.text(F_MONO_M, mfs, mbx + mw0 * 0.5f, mby + mh0 * 0.5f + g.capHeight(F_MONO_M, mfs) * 0.5f,
-               mTag, mulA(emberize(rgb(0xF5FAFF), emb), op), Align::Center, 0.06f);
+        if (waveMode) {
+            if (effSolar.isRollout) {
+                float wavePx = mapX0 + (float)((effSolar.waveLonDeg + 180.0) / 360.0) * mapW;
+                g.glowEllipse(wavePx, mapY0 + mapH * 0.5f, 16.f * s, mapH * 0.50f, T.goldAccent, 0.24f * op);
+                g.line(wavePx, mapY0 - 6.f * s, wavePx, mapY0 + mapH, withA(T.goldAccent, 0.62f * op), 3.0f * s, false);
+                g.line(wavePx, mapY0 - 6.f * s, wavePx, mapY0 + mapH, withA(T.goldCore, 0.96f * op), 1.4f * s, false);
+                std::wstring mTag = Ws(wavePreview
+                    ? util::fmt("PREVIEW  \xC2\xB7  %s  \xC2\xB7  %d/24 ZONES", effSolar.waveLabel.c_str(), effSolar.waveZones)
+                    : util::fmt("NEW YEAR WAVE  \xC2\xB7  %s  \xC2\xB7  %d/24 ZONES", effSolar.waveLabel.c_str(), effSolar.waveZones));
+                float mw0 = g.textWidth(F_MONO_M, mfs, mTag, 0.06f) + 16.f * s;
+                float mbx = clampf(wavePx - mw0 * 0.5f, edgeX, W - edgeX - mw0);
+                g.fillRect(mbx, mby, mw0, mh0, mulA(emberize(rgb(0x0A0804, 0.92f), emb), op));
+                g.strokeRoundRect(mbx, mby, mw0, mh0, 0.f, withA(T.goldAccent, 0.85f * op), 1.f);
+                g.text(F_MONO_M, mfs, mbx + mw0 * 0.5f, mby + mh0 * 0.5f + g.capHeight(F_MONO_M, mfs) * 0.5f,
+                       mTag, mulA(T.goldCore, op), Align::Center, 0.06f);
+            } else {
+                std::wstring mTag = Ws(effSolar.allReached
+                    ? util::fmt("ALL 24 TIMEZONES IN %04d", effSolar.waveYear)
+                    : util::fmt("0 / 24 IN %04d  \xC2\xB7  WAVE BEGINS DEC 31 10:00 UTC", targetYear));
+                float mw0 = g.textWidth(F_MONO_M, mfs, mTag, 0.06f) + 18.f * s;
+                float mbx = clampf((W - mw0) * 0.5f, edgeX, W - edgeX - mw0);
+                g.fillRect(mbx, mby, mw0, mh0, mulA(emberize(rgb(0x04070E, 0.92f), emb), op));
+                g.strokeRoundRect(mbx, mby, mw0, mh0, 0.f, withA(effSolar.allReached ? T.goldAccent : MP.secondaryAccent, 0.72f * op), 1.f);
+                g.text(F_MONO_M, mfs, mbx + mw0 * 0.5f, mby + mh0 * 0.5f + g.capHeight(F_MONO_M, mfs) * 0.5f,
+                       mTag, mulA(effSolar.allReached ? T.goldCore : T.pearlInk, op), Align::Center, 0.06f);
+            }
+        } else {
+            float midPx = mapX0 + (float)((solar.lonMid + 180.0) / 360.0) * mapW;
+            g.glowEllipse(midPx, mapY0 + mapH * 0.5f, 14.f * s, mapH * 0.50f, emberize(rgb(0xB8E8FF), emb), 0.18f * op);
+            g.line(midPx, mapY0 - 6.f * s, midPx, mapY0 + mapH, withA(emberize(rgb(0x88DCFF), emb), 0.48f * op), 2.8f * s, false);
+            g.line(midPx, mapY0 - 6.f * s, midPx, mapY0 + mapH, withA(emberize(rgb(0xF5FAFF), emb), 0.96f * op), 1.3f * s, false);
+            std::wstring mTag = Ws(util::fmt("MIDNIGHT  \xC2\xB7  %s", solar.midLabel.c_str()));
+            float mw0 = g.textWidth(F_MONO_M, mfs, mTag, 0.06f) + 14.f * s;
+            float mbx = clampf(midPx - mw0 * 0.5f, edgeX, W - edgeX - mw0);
+            g.fillRect(mbx, mby, mw0, mh0, mulA(emberize(rgb(0x04070E, 0.92f), emb), op));
+            g.strokeRoundRect(mbx, mby, mw0, mh0, 0.f, withA(emberize(rgb(0xD8F2FF), emb), 0.72f * op), 1.f);
+            g.text(F_MONO_M, mfs, mbx + mw0 * 0.5f, mby + mh0 * 0.5f + g.capHeight(F_MONO_M, mfs) * 0.5f,
+                   mTag, mulA(emberize(rgb(0xF5FAFF), emb), op), Align::Center, 0.06f);
+        }
     }
 
     // Precompute selected pin callout rect so non-selected 3-letter tags never draw through it, and draw selected pin LAST!
     const float selPx = mapX0 + (float)((selC.lon + 180.0) / 360.0) * mapW;
     const float selPy = mapY0 + (float)((78.0 - selC.lat) / 136.0) * mapH;
-    const util::LocalTime cLoc = util::toLocal(now, selTzSec);
+    const util::LocalTime cLoc = util::toLocal(effNow, selTzSec);
+    const bool selInNewYear = (effNow + selTzSec >= jan1UtcAll);
     const int cDispH = a.st.h24 ? cLoc.hh : ((cLoc.hh % 12 == 0) ? 12 : (cLoc.hh % 12));
     const std::string selCallTop = util::fmt("%s  \xC2\xB7  %02d:%02d%s", selC.city, cDispH, cLoc.mm,
                                              a.st.h24 ? "" : (cLoc.hh < 12 ? " AM" : " PM"));
+    const std::string selCallSub = selInNewYear ? util::fmt("IN %04d  \xC2\xB7  %s", targetYear, selTzStr.c_str()) : selTzStr;
     const float scfs = clampf(11.4f * s, 8.8f, 13.f), szfs = clampf(9.6f * s, 7.6f, 11.f);
-    const float sCallLw = std::max(g.textWidth(F_MONO_M, scfs, Ws(selCallTop), 0.06f), g.textWidth(F_MONO, szfs, Ws(selTzStr), 0.05f));
+    const float sCallLw = std::max(g.textWidth(F_MONO_M, scfs, Ws(selCallTop), 0.06f), g.textWidth(F_MONO, szfs, Ws(selCallSub), 0.05f));
     const float sCallW = sCallLw + 20.f * s, sCallH = clampf(38.f * s, 30.f, 42.f);
     const bool sFlipL = (selPx + 18.f * s + sCallW > W - edgeX);
     const float sCallX = clampf(sFlipL ? (selPx - 18.f * s - sCallW) : (selPx + 18.f * s), edgeX, W - edgeX - sCallW);
@@ -607,7 +771,7 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
         return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
     };
 
-    const double jan1Utc = astro::daysFromCivil(targetYear, 1, 1) * 86400.0;
+    const double jan1Utc = jan1UtcAll;
     int hoveredNonSel = -1;
     for (int i = 0; i < dm_art::COUNTRY_COUNT; ++i) {
         const auto& ct = dm_art::COUNTRIES[i];
@@ -620,22 +784,26 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
                 ap->packState["newyear/country"] = {(double)i, ap->now};
             }, 0);
         }
-        if (i == selIdx) continue;
+        if (i == effSelIdx) continue;
         bool isHov = uiActive && a.mouseInside && std::hypot(a.mouseX - px0, a.mouseY - py0) <= hitR;
         if (isHov) { hoveredNonSel = i; continue; }
-        g.glow(px0, py0, 11.f * s, T.pearlInk, 0.24f * op);
-        g.strokeCircle(px0, py0, 5.f * s, withA(T.pearlInk, 0.45f * op), 1.f);
-        g.fillCircle(px0, py0, 2.7f * s, mulA(T.pearlInk, op));
+        const int cTz = landmarkCountryLiveTzSec(i, effNow);
+        const bool cInNy = (effNow + cTz >= jan1Utc);
+        const Color pinCol = cInNy ? T.goldAccent : (waveMode ? MP.secondaryBright : T.pearlInk);
+        const Color pinCore = cInNy ? T.goldCore : T.pearlInk;
+        g.glow(px0, py0, (cInNy ? 16.f : 11.f) * s, pinCol, (cInNy ? 0.42f : 0.24f) * op);
+        g.strokeCircle(px0, py0, (cInNy ? 6.2f : 5.f) * s, withA(pinCol, (cInNy ? 0.82f : 0.45f) * op), cInNy ? 1.2f : 1.f);
+        g.fillCircle(px0, py0, (cInNy ? 3.2f : 2.7f) * s, mulA(pinCore, op));
         bool above = (std::strcmp(ct.code3, "GBR") == 0);
         float mfs = clampf(8.6f * s, 7.0f, 9.8f);
         float cw0 = g.textWidth(F_MONO_M, mfs, Ws(ct.code3), 0.08f);
         float tagW = cw0 + 8.f * s, tagH = 13.f * s;
         float tagX = px0 - tagW * 0.5f, tagY = above ? (py0 - 19.f * s) : (py0 + 7.f * s);
         if (!rectsOverlap(tagX, tagY, tagW, tagH, sCallX - 4.f, sCallY - 4.f, sCallW + 8.f, sCallH + 8.f)) {
-            g.fillRect(tagX, tagY, tagW, tagH, mulA(emberize(rgb(0x050912, 0.84f), emb), op));
-            g.strokeRoundRect(tagX, tagY, tagW, tagH, 0.f, withA(T.graphInk, 0.45f * op), 0.8f);
+            g.fillRect(tagX, tagY, tagW, tagH, mulA(emberize(cInNy ? rgb(0x140E05, 0.90f) : rgb(0x050912, 0.84f), emb), op));
+            g.strokeRoundRect(tagX, tagY, tagW, tagH, 0.f, withA(cInNy ? T.goldAccent : T.graphInk, (cInNy ? 0.78f : 0.45f) * op), 0.85f);
             g.text(F_MONO_M, mfs, px0, tagY + tagH * 0.5f + g.capHeight(F_MONO_M, mfs) * 0.5f,
-                   Ws(ct.code3), withA(T.pearlInk, 0.84f * op), Align::Center, 0.08f);
+                   Ws(ct.code3), withA(cInNy ? T.goldCore : T.pearlInk, 0.90f * op), Align::Center, 0.08f);
         }
     }
     // Draw selected country pin + radar rings + gold callout cleanly on top
@@ -651,48 +819,40 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
         g.fillRect(selPx - 2.5f * s, selPy - 2.5f * s, 5.f * s, 5.f * s, mulA(T.goldAccent, op));
         drawHardCard(g, sCallX, sCallY, sCallW, sCallH, T, true, false, op);
         g.text(F_MONO_M, scfs, sCallX + 10.f * s, sCallY + sCallH * 0.42f, Ws(selCallTop), mulA(T.pearlInk, op), Align::Left, 0.06f);
-        g.text(F_MONO, szfs, sCallX + 10.f * s, sCallY + sCallH * 0.78f, Ws(selTzStr), mulA(T.goldAccent, op), Align::Left, 0.05f);
+        g.text(F_MONO, szfs, sCallX + 10.f * s, sCallY + sCallH * 0.78f, Ws(selCallSub), mulA(selInNewYear ? T.goldCore : T.goldAccent, op), Align::Left, 0.05f);
     }
     // Draw hovered non-selected pin tooltip above everything
     if (hoveredNonSel >= 0) {
         const auto& ct = dm_art::COUNTRIES[hoveredNonSel];
-        const int hTz = landmarkCountryLiveTzSec(hoveredNonSel, now);
+        const int hTz = landmarkCountryLiveTzSec(hoveredNonSel, effNow);
+        const bool hInNy = (effNow + hTz >= jan1Utc);
+        const double hRem = (jan1Utc - hTz) - effNow;
         const float px0 = mapX0 + (float)((ct.lon + 180.0) / 360.0) * mapW;
         const float py0 = mapY0 + (float)((78.0 - ct.lat) / 136.0) * mapH;
-        g.glow(px0, py0, 22.f * s, MP.secondaryAccent, 0.45f * op);
-        g.strokeCircle(px0, py0, 10.5f * s, withA(MP.secondaryBright, 0.88f * op), 1.2f);
-        g.fillCircle(px0, py0, 4.5f * s, mulA(MP.secondaryAccent, op));
+        const Color hCol = hInNy ? T.goldAccent : MP.secondaryAccent;
+        g.glow(px0, py0, 22.f * s, hCol, 0.48f * op);
+        g.strokeCircle(px0, py0, 10.5f * s, withA(hInNy ? T.goldCore : MP.secondaryBright, 0.88f * op), 1.2f);
+        g.fillCircle(px0, py0, 4.5f * s, mulA(hCol, op));
         g.fillCircle(px0, py0, 1.8f * s, mulA(T.pearlInk, op));
-        util::LocalTime cl = util::toLocal(now, hTz);
+        util::LocalTime cl = util::toLocal(effNow, hTz);
         const int hhH = a.st.h24 ? cl.hh : ((cl.hh % 12 == 0) ? 12 : (cl.hh % 12));
-        std::wstring tip = Ws(util::fmt("%s  \xC2\xB7  %02d:%02d%s  \xC2\xB7  %s", ct.city, hhH, cl.mm,
-                                        a.st.h24 ? "" : (cl.hh < 12 ? " AM" : " PM"), fmtTzShort(hTz).c_str()));
+        std::wstring tip = Ws(hInNy
+            ? util::fmt("%s  \xC2\xB7  %02d:%02d%s  \xC2\xB7  IN %04d", ct.city, hhH, cl.mm, a.st.h24 ? "" : (cl.hh < 12 ? " AM" : " PM"), targetYear)
+            : util::fmt("%s  \xC2\xB7  %02d:%02d%s  \xC2\xB7  T-%s", ct.city, hhH, cl.mm, a.st.h24 ? "" : (cl.hh < 12 ? " AM" : " PM"), fmtTMinus(hRem).c_str()));
         float tfs = clampf(10.0f * s, 8.2f, 11.4f), tw = g.textWidth(F_MONO_M, tfs, tip, 0.06f);
         float tipH = 22.f * s;
         float bx = clampf(px0 - tw * 0.5f - 10.f * s, edgeX, W - edgeX - tw - 20.f * s);
         float by = clampf(py0 - 34.f * s, topZoneEnd + 6.f * s, dockTopY - tipH - 6.f * s);
-        drawHardCard(g, bx, by, tw + 20.f * s, tipH, T, false, true, op);
-        g.text(F_MONO_M, tfs, bx + 10.f * s, by + tipH * 0.5f + g.capHeight(F_MONO_M, tfs) * 0.5f, tip, mulA(T.pearlInk, op), Align::Left, 0.06f);
+        drawHardCard(g, bx, by, tw + 20.f * s, tipH, T, hInNy, !hInNy, op);
+        g.text(F_MONO_M, tfs, bx + 10.f * s, by + tipH * 0.5f + g.capHeight(F_MONO_M, tfs) * 0.5f, tip, mulA(hInNy ? T.goldCore : T.pearlInk, op), Align::Left, 0.06f);
     }
 
     // Top Instrument Strip
     g.vGradientRect(0, 0, W, 64.f * s, mulA(emberize(rgb(0x04070D, 0.90f), emb), op), mulA(emberize(rgb(0x04070D, 0.f), emb), op));
     const float topCy = topY + barH * 0.5f, tfs = clampf(12.f * s, 9.5f, 13.5f);
     drawHardLedSquare(g, edgeX + 5.f * s, topCy, 3.2f * s, T.goldAccent, T.goldCore, true, 0.75f, op);
-    std::wstring wTitle = L"GLOBAL DAY / NIGHT";
+    std::wstring wTitle = waveMode ? Ws(util::fmt("GLOBAL %04d WAVE", targetYear)) : L"GLOBAL DAY / NIGHT";
     g.text(F_MONO_M, tfs, edgeX + 18.f * s, topCy + g.capHeight(F_MONO_M, tfs) * 0.5f, wTitle, mulA(T.pearlInk, op), Align::Left, 0.12f);
-    if (!showInlineLegend) {
-        float lx = edgeX + 34.f * s + g.textWidth(F_MONO_M, tfs, wTitle, 0.12f);
-        float lfs = clampf(9.6f * s, 8.2f, 11.f);
-        g.fillRect(lx, topCy - 3.f * s, 6.f * s, 6.f * s, mulA(emberize(rgb(0xFF9424), emb), op));
-        g.text(F_MONO, lfs, lx + 10.f * s, topCy + 3.5f * s, L"DAYLIGHT", withA(T.goldAccent, 0.94f * op), Align::Left, 0.06f);
-        lx += g.textWidth(F_MONO, lfs, L"DAYLIGHT", 0.06f) + 20.f * s;
-        g.fillRect(lx, topCy - 3.f * s, 6.f * s, 6.f * s, mulA(emberize(rgb(0x2894E8), emb), op));
-        g.text(F_MONO, lfs, lx + 10.f * s, topCy + 3.5f * s, L"NIGHT", mulA(emberize(rgb(0x62C8FF), emb), op), Align::Left, 0.06f);
-        lx += g.textWidth(F_MONO, lfs, L"NIGHT", 0.06f) + 20.f * s;
-        g.fillRect(lx, topCy - 5.f * s, 2.f * s, 10.f * s, mulA(emberize(rgb(0xF5FAFF), emb), op));
-        g.text(F_MONO_M, lfs, lx + 8.f * s, topCy + 3.5f * s, Ws(solar.midLabel), withA(emberize(rgb(0xF5FAFF), emb), 0.92f * op), Align::Left, 0.06f);
-    }
     drawSegmentedTzBar(c, tzBarY, barH, T, MP, targetYear, useLocal, uiActive, emb, op);
     const float clsW = clampf(132.f * s, 96.f, 146.f), clsX = W - edgeX - clsW;
     const bool cHov = hov(clsX, topY, clsW, barH);
@@ -705,7 +865,11 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
         a.addAction(clsX, topY, clsW, barH, [ap] { ap->packState["newyear/map"] = {0.0, ap->now}; }, 0);
     }
 
-    const int zonesReached = solar.allReached ? 24 : std::max(0, std::min(24, (int)std::floor((180.0 - solar.lonMid) / 15.0) + (solar.isRollout ? 1 : 0)));
+    // In Wave mode (or during real rollout/Jan 1-7), show exact monotonic zones already in targetYear (0..24);
+    // in Day/Night mode before rollout, show daily zones past today's 00:00 midnight.
+    const int dailyZones = std::max(0, std::min(24, (int)std::floor((180.0 - solar.lonMid) / 15.0)));
+    const bool showWaveZones = waveMode || effSolar.isRollout || effSolar.allReached;
+    const int zonesReached = showWaveZones ? effSolar.waveZones : dailyZones;
     const float px = clampf(14.f * s, 10.f, 18.f), hfs = clampf(10.0f * s, 8.0f, 11.6f);
     const float rfs = clampf(9.4f * s, 7.6f, 11.0f), vfs = clampf(11.2f * s, 8.8f, 12.8f);
 
@@ -742,13 +906,14 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
 
         g.line(clkX + px, footDivY, clkX + clkW - px, footDivY, withA(T.graphInk, 0.30f * op), 1.f, false);
         const float ffs = clampf(9.0f * s, 7.4f, 10.6f);
-        const std::wstring zLbl = Ws(solar.isRollout ? util::fmt("ZONES IN %04d", targetYear)
-                                                     : util::fmt("%s  \xC2\xB7  %d/24 ZONES", fmtTzShort(activeTzSec).c_str(), zonesReached));
+        const std::wstring zLbl = Ws(showWaveZones
+            ? util::fmt("%d/24 ZONES IN %04d", zonesReached, targetYear)
+            : util::fmt("%s  \xC2\xB7  %d/24 PAST 00:00", fmtTzShort(activeTzSec).c_str(), zonesReached));
         g.text(F_MONO, ffs, clkX + px, clkY + clkH - clampf(19.f * s, 16.f, 22.f),
                g.ellipsize(F_MONO, ffs, zLbl, std::max(40.f, clkW - px * 2.f - 44.f * s), 0.04f),
                mulA(T.slateInk, op), Align::Left, 0.04f);
         g.text(F_MONO_M, ffs, clkX + clkW - px, clkY + clkH - clampf(19.f * s, 16.f, 22.f),
-               useLocal ? L"SYSTEM" : Ws(selC.code3), mulA(T.goldAccent, op), Align::Right, 0.06f);
+               wavePreview ? L"PREVIEW" : (useLocal ? L"SYSTEM" : Ws(selC.code3)), mulA(T.goldAccent, op), Align::Right, 0.06f);
         const float barW0 = clkW - px * 2.f;
         const float barY0 = clkY + clkH - clampf(10.f * s, 8.f, 12.f);
         g.fillRect(clkX + px, barY0, barW0, 3.5f * s, mulA(emberize(rgb(0x101A28), emb), op));
@@ -763,7 +928,7 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
         const float splitX = std::floor(spotX + spotW * splitRatio);
         g.line(splitX, spotY + 10.f * s, splitX, spotY + spotH - 10.f * s, withA(T.goldAccent, 0.28f * op), 1.f, false);
 
-        const double cRem = (jan1Utc - selTzSec) - now;
+        const double cRem = (jan1Utc - selTzSec) - effNow;
         const bool cReached = cRem <= 0.0;
         const float lx0 = spotX + clampf(16.f * s, 11.f, 20.f);
         const float rxLim = splitX - clampf(12.f * s, 8.f, 14.f);
@@ -779,11 +944,11 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
         g.text(F_MONO_M, clampf(11.f * s, 9.f, 12.5f), navX + navW * 0.75f, bY + bH * 0.72f, L"\x203A", mulA(hNx ? T.goldAccent : T.pearlInk, op), Align::Center);
         if (uiActive) {
             App* ap = &a;
-            a.addAction(navX, bY, navW * 0.5f, bH, [ap, selIdx] {
-                ap->packState["newyear/country"] = {(double)((selIdx + dm_art::COUNTRY_COUNT - 1) % dm_art::COUNTRY_COUNT), ap->now};
+            a.addAction(navX, bY, navW * 0.5f, bH, [ap, effSelIdx] {
+                ap->packState["newyear/country"] = {(double)((effSelIdx + dm_art::COUNTRY_COUNT - 1) % dm_art::COUNTRY_COUNT), ap->now};
             }, 0);
-            a.addAction(navX + navW * 0.5f, bY, navW * 0.5f, bH, [ap, selIdx] {
-                ap->packState["newyear/country"] = {(double)((selIdx + 1) % dm_art::COUNTRY_COUNT), ap->now};
+            a.addAction(navX + navW * 0.5f, bY, navW * 0.5f, bH, [ap, effSelIdx] {
+                ap->packState["newyear/country"] = {(double)((effSelIdx + 1) % dm_art::COUNTRY_COUNT), ap->now};
             }, 0);
         }
         float hdrRight = navX - 8.f * s;
@@ -803,9 +968,9 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
         const float shFs = clampf(9.6f * s, 7.8f, 11.2f);
         const float leftHdrMaxW = std::max(24.f, hdrRight - lx0);
         std::wstring fullTag = Ws(cReached ? util::fmt("JUST HIT %04d", targetYear)
-                                           : util::fmt("%02d / %02d  \xC2\xB7  SPOTLIGHT", selIdx + 1, dm_art::COUNTRY_COUNT));
+                                           : util::fmt("%02d / %02d  \xC2\xB7  SPOTLIGHT", effSelIdx + 1, dm_art::COUNTRY_COUNT));
         std::wstring shortTag = Ws(cReached ? util::fmt("%04d LIVE", targetYear)
-                                            : util::fmt("%02d / %02d", selIdx + 1, dm_art::COUNTRY_COUNT));
+                                            : util::fmt("%02d / %02d", effSelIdx + 1, dm_art::COUNTRY_COUNT));
         std::wstring drawTag = (g.textWidth(F_MONO_M, shFs, fullTag, 0.08f) <= leftHdrMaxW)
             ? fullTag
             : g.ellipsize(F_MONO_M, shFs, shortTag, leftHdrMaxW, 0.08f);
@@ -847,7 +1012,7 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
         const float artW = std::max(30.f, (spotX + spotW - 7.f * s) - artX);
         const float artH = std::max(30.f, spotH - 14.f * s);
         g.pushClip(artX, artY, artW, artH);
-        dm.drawLandmarkPanel(g, artX, artY, artW, artH, selIdx, now, cReached, emb, op);
+        dm.drawLandmarkPanel(g, artX, artY, artW, artH, effSelIdx, now, cReached, emb, op);
         const float vigW = std::min(artW * 0.10f, 12.f * s), stripW = std::max(1.f, vigW * 0.25f);
         for (int vi = 0; vi < 4; ++vi) {
             float va = 0.44f * (1.f - (float)vi * 0.25f) * (1.f - (float)vi * 0.25f);
@@ -870,7 +1035,7 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
     {
         const bool nHov = hov(nxtX, nxtY, nxtW, nxtH);
         drawHardCard(g, nxtX, nxtY, nxtW, nxtH, T, false, nHov, op);
-        const double nRem = (jan1Utc - nxtTzSec) - now;
+        const double nRem = (jan1Utc - nxtTzSec) - effNow;
         const float hdrY = nxtY + clampf(20.f * s, 16.f, 23.f);
         g.text(F_MONO_M, hfs, nxtX + px, hdrY, L"UP NEXT", mulA(T.slateInk, op), Align::Left, 0.12f);
         g.text(F_MONO_M, hfs, nxtX + nxtW - px, hdrY, L"NEXT \x203A", mulA(nHov ? T.goldAccent : MP.secondaryAccent, op), Align::Right, 0.08f);
@@ -1235,8 +1400,12 @@ void drawDotMatrixNewYear(Ctx& c, const themes::Pack& /*pk*/, float opacity) {
     auto drawMiniMapCard = [&](float x, float y, float w0, float h0) {
         const bool isHov = hov(x, y, w0, h0);
         drawHardCard(g, x, y, w0, h0, T, false, isHov, op);
+        const auto itW = a.packState.find("newyear/wave");
+        const bool miniWave = (itW == a.packState.end()) ? (solar.isRollout || solar.allReached) : (itW->second.first > 0.5);
         const float px = clampf(14.f * s, 9.f, 18.f), hfs = clampf(10.2f * s, 8.f, 11.8f);
-        g.text(F_MONO_M, hfs, x + px, y + clampf(21.f * s, 16.f, 24.f), L"GLOBAL DAY / NIGHT", mulA(T.slateInk, op), Align::Left, 0.12f);
+        g.text(F_MONO_M, hfs, x + px, y + clampf(21.f * s, 16.f, 24.f),
+               miniWave ? Ws(util::fmt("GLOBAL %04d WAVE", targetYear)) : L"GLOBAL DAY / NIGHT",
+               mulA(T.slateInk, op), Align::Left, 0.12f);
         const float exW = clampf(72.f * s, 54.f, 80.f), exH = clampf(19.f * s, 15.f, 22.f);
         const float exX = x + w0 - px - exW, exY = y + clampf(9.f * s, 7.f, 12.f);
         g.fillRect(exX, exY, exW, exH, withA(isHov ? T.goldAccent : MP.secondaryAccent, (isHov ? 0.24f : 0.14f) * op));
@@ -1251,7 +1420,6 @@ void drawDotMatrixNewYear(Ctx& c, const themes::Pack& /*pk*/, float opacity) {
         const float mp = std::min((w0 - px * 2.f) / 72.f, std::max(1.f, (mBot - mTop)) / 32.f);
         const float mgw = mp * 72.f, mgh = mp * 32.f;
         const float mx0 = x + (w0 - mgw) * 0.5f, my0 = mTop + ((mBot - mTop) - mgh) * 0.5f;
-        const float midU = (float)((solar.lonMid + 180.0) / 360.0);
         const float dotSz = std::max(1.5f, mp * 0.72f);
         for (int r = 0; r < 32; ++r) {
             double cLat = 78.0 - ((r + 0.5) / 32.0) * 136.0;
@@ -1262,29 +1430,49 @@ void drawDotMatrixNewYear(Ctx& c, const themes::Pack& /*pk*/, float opacity) {
                     continue;
                 }
                 double cLon = -180.0 + (c0 + 0.5) * (360.0 / 72.0);
-                float sinAlt = solarElevationSin(cLat, cLon, solar);
-                float dayT = clampf((sinAlt + 0.08f) / 0.16f, 0.f, 1.f);
-                float sunBoost = clampf(sinAlt, 0.f, 1.f);
-                Color nightCol = emberize(rgb(0x2894E8, 0.92f), emb);
-                Color dayCol   = emberize(lerp(rgb(0xFF8C1A, 0.96f), rgb(0xFFBE4F, 0.98f), sunBoost * 0.75f), emb);
-                g.fillRect(cx - dotSz * 0.5f, cy - dotSz * 0.5f, dotSz, dotSz, mulA(lerp(nightCol, dayCol, dayT), op));
+                if (miniWave) {
+                    const bool inNy = pointInNewYearWave(cLat, cLon, solar);
+                    Color col = inNy ? emberize(rgb(0xFFAE34, 0.98f), emb) : emberize(rgb(0x2884DE, 0.90f), emb);
+                    g.fillRect(cx - dotSz * 0.5f, cy - dotSz * 0.5f, dotSz, dotSz, mulA(col, op));
+                } else {
+                    float sinAlt = solarElevationSin(cLat, cLon, solar);
+                    float dayT = clampf((sinAlt + 0.08f) / 0.16f, 0.f, 1.f);
+                    float sunBoost = clampf(sinAlt, 0.f, 1.f);
+                    Color nightCol = emberize(rgb(0x2894E8, 0.92f), emb);
+                    Color dayCol   = emberize(lerp(rgb(0xFF8C1A, 0.96f), rgb(0xFFBE4F, 0.98f), sunBoost * 0.75f), emb);
+                    g.fillRect(cx - dotSz * 0.5f, cy - dotSz * 0.5f, dotSz, dotSz, mulA(lerp(nightCol, dayCol, dayT), op));
+                }
             }
         }
-        const float bx = mx0 + midU * mgw;
-        g.glowEllipse(bx, my0 + mgh * 0.5f, 8.f * s, mgh * 0.52f, emberize(rgb(0xE8F6FF), emb), 0.24f * op);
-        g.line(bx, my0 - 1.f, bx, my0 + mgh + 1.f, withA(emberize(rgb(0xF5FAFF), emb), 0.96f * op), 1.3f, false);
+        if (!miniWave || solar.isRollout) {
+            const double ln = miniWave ? solar.waveLonDeg : solar.lonMid;
+            const float bx = mx0 + (float)((ln + 180.0) / 360.0) * mgw;
+            g.glowEllipse(bx, my0 + mgh * 0.5f, 8.f * s, mgh * 0.52f, miniWave ? T.goldAccent : emberize(rgb(0xE8F6FF), emb), 0.24f * op);
+            g.line(bx, my0 - 1.f, bx, my0 + mgh + 1.f, withA(miniWave ? T.goldCore : emberize(rgb(0xF5FAFF), emb), 0.96f * op), 1.3f, false);
+        }
 
         g.line(x + px, footLineY, x + w0 - px, footLineY, withA(T.graphInk, 0.32f * op), 1.f, false);
         const float fy = y + h0 - clampf(11.5f * s, 8.5f, 13.5f), ffs = clampf(9.0f * s, 7.4f, 10.4f);
-        g.fillRect(x + px, fy - 6.f * s, 5.5f * s, 5.5f * s, mulA(emberize(rgb(0xFF9424), emb), op));
-        g.text(F_MONO, ffs, x + px + 9.f * s, fy, L"DAY", withA(T.pearlInk, 0.88f * op), Align::Left, 0.05f);
-        const float nx0 = x + px + 40.f * s;
-        g.fillRect(nx0, fy - 6.f * s, 5.5f * s, 5.5f * s, mulA(emberize(rgb(0x2894E8), emb), op));
-        g.text(F_MONO, ffs, nx0 + 9.f * s, fy, L"NIGHT", withA(T.pearlInk, 0.82f * op), Align::Left, 0.05f);
-        std::wstring wMid = Ws(solar.midLabel);
-        float mw0 = g.textWidth(F_MONO_M, ffs, wMid, 0.04f);
-        g.text(F_MONO_M, ffs, x + w0 - px, fy, wMid, withA(emberize(rgb(0xF5FAFF), emb), 0.92f * op), Align::Right, 0.04f);
-        g.fillRect(x + w0 - px - mw0 - 7.f * s, fy - 7.f * s, 1.8f * s, 8.f * s, withA(emberize(rgb(0xF5FAFF), emb), 0.95f * op));
+        if (miniWave) {
+            const std::wstring wIn = Ws(util::fmt("IN %04d", targetYear));
+            g.fillRect(x + px, fy - 6.f * s, 5.5f * s, 5.5f * s, mulA(T.goldAccent, op));
+            g.text(F_MONO, ffs, x + px + 9.f * s, fy, wIn, withA(T.goldCore, 0.94f * op), Align::Left, 0.05f);
+            const float nx0 = x + px + 14.f * s + g.textWidth(F_MONO, ffs, wIn, 0.05f);
+            g.fillRect(nx0, fy - 6.f * s, 5.5f * s, 5.5f * s, mulA(emberize(rgb(0x2894E8), emb), op));
+            g.text(F_MONO, ffs, nx0 + 9.f * s, fy, L"WAIT", withA(T.pearlInk, 0.82f * op), Align::Left, 0.05f);
+            std::wstring wMid = Ws(util::fmt("%d/24 ZONES", solar.waveZones));
+            g.text(F_MONO_M, ffs, x + w0 - px, fy, wMid, withA(T.goldCore, 0.94f * op), Align::Right, 0.04f);
+        } else {
+            g.fillRect(x + px, fy - 6.f * s, 5.5f * s, 5.5f * s, mulA(emberize(rgb(0xFF9424), emb), op));
+            g.text(F_MONO, ffs, x + px + 9.f * s, fy, L"DAY", withA(T.pearlInk, 0.88f * op), Align::Left, 0.05f);
+            const float nx0 = x + px + 40.f * s;
+            g.fillRect(nx0, fy - 6.f * s, 5.5f * s, 5.5f * s, mulA(emberize(rgb(0x2894E8), emb), op));
+            g.text(F_MONO, ffs, nx0 + 9.f * s, fy, L"NIGHT", withA(T.pearlInk, 0.82f * op), Align::Left, 0.05f);
+            std::wstring wMid = Ws(solar.midLabel);
+            float mw0 = g.textWidth(F_MONO_M, ffs, wMid, 0.04f);
+            g.text(F_MONO_M, ffs, x + w0 - px, fy, wMid, withA(emberize(rgb(0xF5FAFF), emb), 0.92f * op), Align::Right, 0.04f);
+            g.fillRect(x + w0 - px - mw0 - 7.f * s, fy - 7.f * s, 1.8f * s, 8.f * s, withA(emberize(rgb(0xF5FAFF), emb), 0.95f * op));
+        }
         if (uiActive) {
             App* ap = &a;
             a.addAction(x, y, w0, h0, [ap] { ap->packState["newyear/map"] = {1.0, ap->now}; }, 0);
