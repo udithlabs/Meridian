@@ -1,4 +1,4 @@
-// Sky events within a few days: meteor showers, planet meetings, oppositions, planet parades, solar and lunar eclipses.
+// Sky events within a few days: meteor showers, supermoons, blue moons, planet meetings, oppositions, planet parades, solar and lunar eclipses.
 // Everything is computed from the astronomy core (no data files, no network). Portable C++.
 #pragma once
 #include "astro.h"
@@ -7,7 +7,7 @@
 
 namespace skyev {
 
-enum Kind { METEOR = 0, CONJUNCTION, MOON_NEAR, OPPOSITION, ELONGATION, BRILLIANCY, PARADE, SOLAR_ECLIPSE, LUNAR_ECLIPSE };
+enum Kind { METEOR = 0, CONJUNCTION, MOON_NEAR, OPPOSITION, ELONGATION, BRILLIANCY, PARADE, SOLAR_ECLIPSE, LUNAR_ECLIPSE, LUNAR_SPECIAL };
 const int MOON_ID = 100;                       // body id for the Moon in Event::bodies (planets use astro::Planet ids)
 
 struct Detail { std::string label, value; };   // value may contain time tokens {t:UNIX}, formatted by the UI
@@ -33,7 +33,7 @@ struct Event {
 };
 
 struct Options {
-    bool meteors = true, planets = true, eclipses = true;
+    bool meteors = true, planets = true, eclipses = true, lunar = true;
     bool onlyVisible = true;                   // hide events not visible from the observer's location
     double windowDays = 5.0;                   // list events that peak within this many days (and those still under way)
 };

@@ -356,7 +356,7 @@ void App::refreshEvents(bool force) {
     if (!force && key == eventsKey && std::fabs(t - eventsAt) < 600.0 &&
         std::fabs(st.geo.lat - eventsLat) < 1e-9 && std::fabs(st.geo.lon - eventsLon) < 1e-9) return;
     eventsAt = t; eventsKey = key; eventsLat = st.geo.lat; eventsLon = st.geo.lon;
-    skyev::Options o; o.meteors = st.evMeteors; o.planets = st.evPlanets; o.eclipses = st.evEclipses; o.onlyVisible = st.evOnlyVisible; o.windowDays = std::max(1, std::min(30, st.evDays));
+    skyev::Options o; o.meteors = st.evMeteors; o.planets = st.evPlanets; o.eclipses = st.evEclipses; o.lunar = st.evEclipses; o.onlyVisible = st.evOnlyVisible; o.windowDays = std::max(1, std::min(30, st.evDays));
     events = skyev::find(t, st.geo, o);
     hoverEvent = -1;
     hasNextEvent = false;

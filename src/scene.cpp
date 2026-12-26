@@ -341,7 +341,7 @@ void App::renderSky(Gfx& g, int w, int h) {
     }
 
     float todayTop = listTop + 14 * s;
-    drawSkyPanel(c, xL, todayTop, wL, weatherY - todayTop - 18 * s);
+    drawSkyPanel(c, xL, todayTop, wL, (st.elWeather ? weatherY : bottomY) - todayTop - 18 * s);
     if (st.elWeather) drawWeatherBlock(c, xL, weatherY, wL, weatherH);
     drawSpaceFront(c);                                          // Galaxy: once a day, a saucer
 }

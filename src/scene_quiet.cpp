@@ -2798,7 +2798,7 @@ void quietFxStep(App& a) {
         float hz = std::max(std::max(a.qfx[5], 0.16f * a.qfx[6]), 0.34f * a.qfx[7]);
         hz = std::max(hz, std::max(0.26f * a.qfx[8], 0.18f * a.qfx[9]));
         gl *= 1.f - 0.55f * a.qfx[5] * (1.f - 0.65f * std::max(a.qfx[7], a.qfx[10]));
-        const float m = a.st.weatherMood && !a.packHoldsColours() ? a.st.moodStrength : 0.f;     // a theme pack (Halloween, Christmas, New Year ...) always keeps its own colours
+        const float m = a.st.weatherMood && !a.packHoldsColours() ? a.st.moodStrength : 0.f;     // a theme pack (Halloween, New Year ...) always keeps its own colours
         a.gloom = clamp01(gl * m); a.haze = clamp01(hz * m);
     }
     // if frames keep arriving later than planned this PC is struggling: draw less until they keep up, and creep back up when they do

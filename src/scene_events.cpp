@@ -23,6 +23,7 @@ Color kindColor(skyev::Kind k) {
         case skyev::BRILLIANCY: return rgb(0xFFE39E);
         case skyev::PARADE: return rgb(0xE2A8FF);
         case skyev::SOLAR_ECLIPSE: return rgb(0xFFC24D);
+        case skyev::LUNAR_SPECIAL: return rgb(0xB8CEFF);
         default: return rgb(0xFF7A52);
     }
 }
@@ -36,6 +37,7 @@ const char* kindLabel(skyev::Kind k) {
         case skyev::BRILLIANCY: return "GREATEST BRILLIANCY";
         case skyev::PARADE: return "PLANET PARADE";
         case skyev::SOLAR_ECLIPSE: return "SOLAR ECLIPSE";
+        case skyev::LUNAR_SPECIAL: return "LUNAR EVENT";
         default: return "LUNAR ECLIPSE";
     }
 }
@@ -140,6 +142,14 @@ std::string chipName(const skyev::Event& e) {
         case skyev::METEOR: return util::upper(skyev::showerName(e.shower));
         case skyev::OPPOSITION: return util::upper(astro::planetName(e.bodies[0])) + " OPPOSITION";
         case skyev::ELONGATION: return util::upper(astro::planetName(e.bodies[0])) + " ELONGATION";
+        case skyev::LUNAR_SPECIAL:
+            if (e.title.find("Super Blue") != std::string::npos) return "SUPER BLUE MOON";
+            if (e.title.find("Super") != std::string::npos) return "SUPERMOON";
+            if (e.title.find("Micro Blue") != std::string::npos) return "MICRO BLUE MOON";
+            if (e.title.find("Micro") != std::string::npos) return "MICROMOON";
+            if (e.title.find("Blue") != std::string::npos) return "BLUE MOON";
+            if (e.title.find("Black") != std::string::npos) return "BLACK MOON";
+            return util::upper(e.title);
         default: return util::upper(e.title);
     }
 }
@@ -344,6 +354,23 @@ void drawLunarEclipse(Ctx& c, const skyev::Event& e, int idx, float cx, float cy
     }
 }
 
+void drawLunarSpecial(Ctx& c, const skyev::Event& e, int idx, float cx, float cy, float R, bool labels, float moonSize) {
+    App& a = c.a; Gfx& g = c.g; const Palette& P = c.P; const float s = c.s;
+    if (a.moon.appAlt < -0.7 || a.lunarShadow.active) return;
+    if (e.title.find("Black") != std::string::npos) return;
+    Color col = tint(P, kindColor(e.kind));
+    Pt mp = dp(cx, cy, R, std::max(0.0, a.moon.appAlt), a.moon.hor.az);
+    const bool hov = a.hoverOn && a.hoverEvent == idx;
+    const float al = proximity(a, e);
+    const float pu = pulse(a);
+    const float mr = moonSize * 0.5f + 7.f * s;
+    g.glow(mp.x, mp.y, mr * 1.9f, col, (0.11f + (hov ? 0.11f : 0.f)) * al);
+    g.strokeCircle(mp.x, mp.y, mr, withA(col, (0.42f + 0.25f * pu + (hov ? 0.25f : 0.f)) * al), std::max(1.f, 1.3f * s));
+    g.strokeCircle(mp.x, mp.y, mr + 5.f * s * (0.6f + pu), withA(col, 0.18f * al), std::max(1.f, 1.f * s));
+    if (labels) labelInward(g, s, cx, cy, mp.x, mp.y, mr + 12 * s, chipName(e), withA(col, 0.9f * al));
+    addRoundHit(a, mp.x, mp.y, mr + 10.f * s, idx);
+}
+
 // the Sun seen through a lens: shows how much of it the Moon covers
 void drawSolarInset(Ctx& c, const skyev::Event& e, int idx, float cx, float cy, float R, bool labels, float sunX, float sunY) {
     App& a = c.a; Gfx& g = c.g; const Palette& P = c.P; const float s = c.s;
@@ -466,6 +493,7 @@ void drawEventsAbove(Ctx& c, float cx, float cy, float R, bool labels, float moo
             case skyev::CONJUNCTION: case skyev::MOON_NEAR: case skyev::PARADE: case skyev::OPPOSITION: case skyev::ELONGATION: case skyev::BRILLIANCY:
                 drawGroup(c, e, (int)i, cx, cy, R, labels, true, skyA); break;
             case skyev::LUNAR_ECLIPSE: drawLunarEclipse(c, e, (int)i, cx, cy, R, labels, moonSize, true); break;
+            case skyev::LUNAR_SPECIAL: drawLunarSpecial(c, e, (int)i, cx, cy, R, labels, moonSize); break;
             case skyev::SOLAR_ECLIPSE: if (sunUp && e.active(a.now) && e.visible) drawSolarInset(c, e, (int)i, cx, cy, R, labels, sunX, sunY); break;
             default: break;
         }
@@ -479,7 +507,7 @@ void drawEventChips(Ctx& c, float x, float y, float w) {
     struct Chip { int idx; std::wstring text; float w; };
     std::vector<Chip> chips;
     float total = 0;
-    const int maxChips = 3;
+    const int maxChips = 4;
     int shown = 0;
     for (size_t i = 0; i < a.events.size() && shown < maxChips; ++i) {
         const skyev::Event& e = a.events[i];

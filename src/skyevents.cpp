@@ -662,6 +662,142 @@ void addSolar(std::vector<Event>& out, double now, const Geo& g, const Options& 
     }
 }
 
+std::string fmtKm(double km) {
+    long long n = (long long)std::llround(km);
+    if (n >= 1000) return S("%lld,%03lld km", n / 1000, n % 1000);
+    return S("%lld km", n);
+}
+
+// Relative orbital closeness of the Moon at instant t (1.0 = nearest perigee, 0.0 = nearest apogee; Fred Espenak 90% rule).
+double lunarPerigeeRatio(double t) {
+    static const Geo g0;
+    double dMin = 1e9, dMax = 0.0;
+    for (double x = t - 15.0 * DAY; x <= t + 15.0 * DAY; x += 12.0 * HOUR) {
+        double dk = moonInfo(x, g0).distKm;
+        if (dk < dMin) dMin = dk;
+        if (dk > dMax) dMax = dk;
+    }
+    double dm = moonInfo(t, g0).distKm;
+    return (dMax > dMin + 100.0) ? (dMax - dm) / (dMax - dMin) : 0.5;
+}
+
+bool isSeasonalBlueMoon(int year, double fullT) {
+    double prevS = seasonInstant(year - 1, 3), nextS = seasonInstant(year + 1, 0);
+    for (int yr = year - 1; yr <= year + 1; ++yr) {
+        for (int w = 0; w < 4; ++w) {
+            double s = seasonInstant(yr, w);
+            if (s <= fullT && s > prevS) prevS = s;
+            if (s > fullT && s < nextS) nextS = s;
+        }
+    }
+    int total = 0, idx = 0;
+    for (double f = nextPhaseTime(prevS + 60.0, 2); f < nextS; f = nextPhaseTime(f + 5.0 * DAY, 2)) {
+        ++total;
+        if (std::fabs(f - fullT) < 12.0 * HOUR) idx = total;
+    }
+    return total == 4 && idx == 3;
+}
+
+const char* traditionalFullMoonName(int year, int month, double fullT) {
+    const double sepEq = seasonInstant(year, 2);
+    const double prevF = prevPhaseTime(fullT - HOUR, 2);
+    const double nextF = nextPhaseTime(fullT + HOUR, 2);
+    if (std::fabs(fullT - sepEq) <= std::fabs(prevF - sepEq) && std::fabs(fullT - sepEq) <= std::fabs(nextF - sepEq))
+        return "Harvest Moon";
+    if (std::fabs(prevF - sepEq) <= std::fabs(fullT - sepEq) &&
+        std::fabs(prevF - sepEq) <= std::fabs(prevPhaseTime(prevF - HOUR, 2) - sepEq) &&
+        std::fabs(fullT - sepEq) < 46.0 * DAY && fullT > sepEq)
+        return "Hunter's Moon";
+    static const char* kMonthly[12] = {
+        "Wolf Moon", "Snow Moon", "Worm Moon", "Pink Moon", "Flower Moon", "Strawberry Moon",
+        "Buck Moon", "Sturgeon Moon", "Corn Moon", "Hunter's Moon", "Beaver Moon", "Cold Moon"
+    };
+    return kMonthly[(month - 1 + 12) % 12];
+}
+
+// Special lunar events: Supermoon, Micromoon, Calendar/Seasonal Blue Moon, and Black Moon.
+void addLunarSpecials(std::vector<Event>& out, double now, const Geo& g, const Options& o) {
+    const double a = now - 12 * HOUR, b = now + o.windowDays * DAY + 12 * HOUR;
+    for (double t = nextPhaseTime(a - 2 * DAY, 2); t <= b; t = nextPhaseTime(t + 5 * DAY, 2)) {
+        if (t + 6 * HOUR < now || t > now + o.windowDays * DAY) continue;
+        const MoonInfo m = moonInfo(t, g);
+        const double pr = lunarPerigeeRatio(t);
+        const bool isSuper = (m.distKm <= 360000.0 || pr >= 0.90);
+        const bool isMicro = (!isSuper && (m.distKm >= 404500.0 || pr <= 0.10));
+        int y = 0, mo = 0, dy = 0, py = 0, pmo = 0, pdy = 0;
+        civilFromDays((long long)std::floor(t / DAY), y, mo, dy);
+        const double pt = prevPhaseTime(t - HOUR, 2);
+        civilFromDays((long long)std::floor(pt / DAY), py, pmo, pdy);
+        const bool calBlue = (py == y && pmo == mo);
+        const bool seaBlue = !calBlue && isSeasonalBlueMoon(y, t);
+        const bool isBlue = calBlue || seaBlue;
+        if (!isSuper && !isMicro && !isBlue) continue;
+
+        Event e;
+        e.kind = LUNAR_SPECIAL;
+        e.tPeak = t; e.tStart = t - 12 * HOUR; e.tEnd = t + 12 * HOUR;
+        e.bodies[0] = MOON_ID; e.nBodies = 1;
+        if (isSuper && isBlue) e.title = "Super Blue Moon";
+        else if (isSuper) e.title = "Super Full Moon";
+        else if (isMicro && isBlue) e.title = "Micro Blue Moon";
+        else if (isMicro) e.title = "Micro Full Moon";
+        else if (seaBlue) e.title = "Seasonal Blue Moon";
+        else e.title = "Blue Moon";
+
+        const char* trad = traditionalFullMoonName(y, mo, t);
+        const std::string distStr = fmtKm(m.distKm);
+        for (double x = t - 18 * HOUR; x <= t + 18 * HOUR; x += 1800.0) {
+            if (moonInfo(x, g).hor.alt > 1.0) { e.visible = true; break; }
+        }
+        e.region = e.visible ? ("Worldwide \xC2\xB7 visible from " + placeLabel(g)) : "Worldwide (below polar horizon here)";
+        if (isSuper) e.subtitle = S("%s  \xC2\xB7  %s away  \xC2\xB7  full at %s", trad, distStr.c_str(), TT(t).c_str());
+        else if (isMicro) e.subtitle = S("%s  \xC2\xB7  %s away (apogee)  \xC2\xB7  full at %s", trad, distStr.c_str(), TT(t).c_str());
+        else e.subtitle = S("%s  \xC2\xB7  full at %s", calBlue ? "Second Full Moon this month" : "Third of four Full Moons this season", TT(t).c_str());
+
+        e.details.push_back({"Full Moon", DTT(t)});
+        e.details.push_back({"Distance", S("%s  \xC2\xB7  %s", distStr.c_str(),
+            isSuper ? "near perigee (~14% wider & ~30% brighter than apogee)"
+                    : isMicro ? "near apogee (farthest Full Moon in its orbit)"
+                              : "mid-orbit distance")});
+        if (trad) e.details.push_back({"Traditional name", trad});
+        if (isSuper && m.distKm <= 358500.0)
+            e.details.push_back({"Tides", "Perigean spring tide (king tide) \xE2\x80\x94 stronger high & low tides"});
+        e.details.push_back({"Visible in", e.region});
+        double tBest = 0, altBest = 0, azBest = 0;
+        if (bestTimeFor([&](double x) { return moonInfo(x, g).eq; }, t, g, -2.0, tBest, altBest, azBest) && altBest > 1.0)
+            e.details.push_back({"Highest in sky", S("%s  \xC2\xB7  %.0f\xC2\xB0 %s", DTT(tBest).c_str(), altBest, compass(azBest))});
+        e.details.push_back({"Tip", isSuper
+            ? "Looks biggest right as it rises above the eastern horizon around sunset"
+            : "Best viewed shortly after sunset as the Full Moon climbs in the east"});
+        out.push_back(e);
+    }
+
+    // Calendar Black Moon: second New Moon in the same month (darkest stargazing night)
+    for (double t = nextPhaseTime(a - 2 * DAY, 0); t <= b; t = nextPhaseTime(t + 5 * DAY, 0)) {
+        if (t + 6 * HOUR < now || t > now + o.windowDays * DAY) continue;
+        int y = 0, mo = 0, dy = 0, py = 0, pmo = 0, pdy = 0;
+        civilFromDays((long long)std::floor(t / DAY), y, mo, dy);
+        const double pt = prevPhaseTime(t - HOUR, 0);
+        civilFromDays((long long)std::floor(pt / DAY), py, pmo, pdy);
+        if (py != y || pmo != mo) continue;
+
+        Event e;
+        e.kind = LUNAR_SPECIAL;
+        e.tPeak = t; e.tStart = t - 12 * HOUR; e.tEnd = t + 12 * HOUR;
+        e.bodies[0] = MOON_ID; e.nBodies = 1;
+        e.title = "Black Moon";
+        e.subtitle = S("Second New Moon this month  \xC2\xB7  moonless dark skies at %s", TT(t).c_str());
+        for (double x = t - 18 * HOUR; x <= t + 18 * HOUR; x += 1800.0) {
+            if (sunInfo(x, g).hor.alt < -6.0) { e.visible = true; break; }
+        }
+        e.region = e.visible ? ("Worldwide \xC2\xB7 dark skies in " + placeLabel(g)) : "Worldwide (midnight sun here)";
+        e.details.push_back({"New Moon", DTT(t)});
+        e.details.push_back({"Visible in", e.region});
+        e.details.push_back({"Tip", "Zero moonlight all night \xE2\x80\x94 ideal conditions for faint stars and the Milky Way"});
+        out.push_back(e);
+    }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------- public
@@ -670,6 +806,7 @@ std::vector<Event> find(double now, const Geo& g, const Options& o) {
     if (o.meteors) addMeteors(ev, now, g, o);
     if (o.planets) addPlanets(ev, now, g, o);
     if (o.eclipses) { addLunar(ev, now, g, o); addSolar(ev, now, g, o); }
+    if (o.lunar) addLunarSpecials(ev, now, g, o);
     if (o.onlyVisible) {
         ev.erase(std::remove_if(ev.begin(), ev.end(), [](const Event& e) { return !e.visible; }), ev.end());
     }

@@ -6,6 +6,7 @@
 #include "astro.h"
 #include "daily.h"
 #include "dockanim.h"
+#include "holidays.h"
 #include "skyevents.h"
 #include "today.h"
 #include "weather.h"
@@ -620,6 +621,43 @@ int main() {
             CHECK(hasTitleSub(today::buildToday(in), "International Observe the Moon Night"));
             in.now = astro::daysFromCivil(2026, 10, 13) * 86400.0 + 12 * 3600.0;
             CHECK(hasDetailSub(today::buildToday(in), "Prime Meridian"));
+        }
+
+        // 9f. Special Lunar Events in Sky Events (Supermoon & Blue Moon) + no holiday suppression in Today
+        {
+            const double dec21 = astro::daysFromCivil(2026, 12, 21) * 86400.0 + 16.5 * 3600.0;
+            skyev::Options oAll; oAll.meteors = true; oAll.planets = true; oAll.eclipses = true; oAll.lunar = true; oAll.onlyVisible = true; oAll.windowDays = 5.0;
+            const auto cmbEv = skyev::find(dec21, colombo, oAll);
+            bool sawUrsids = false, sawSuper = false;
+            for (const auto& e : cmbEv) {
+                if (e.kind == skyev::METEOR && e.title.find("Ursids") != std::string::npos) sawUrsids = true;
+                if (e.kind == skyev::LUNAR_SPECIAL && e.title == "Super Full Moon" && e.visible && e.subtitle.find("356,") != std::string::npos) sawSuper = true;
+            }
+            CHECK(sawUrsids);
+            CHECK(sawSuper);
+
+            const double may29 = astro::daysFromCivil(2026, 5, 29) * 86400.0 + 12 * 3600.0;
+            const auto mayEv = skyev::find(may29, london, oAll);
+            bool sawBlue = false;
+            for (const auto& e : mayEv) if (e.kind == skyev::LUNAR_SPECIAL && e.title.find("Blue Moon") != std::string::npos) sawBlue = true;
+            CHECK(sawBlue);
+
+            const int prevMask = holiday::countries(), prevUk = holiday::ukNation();
+            holiday::setCountries(holiday::C_LK, prevUk);
+            today::Input in; in.geo = colombo; in.tzOff = 5 * 3600 + 1800; in.poya = true; in.omitMoonFill = true;
+            in.now = dec21;
+            const auto items21 = today::buildToday(in);
+            CHECK(hasTitleSub(items21, "Shortest day and longest night tomorrow"));
+            CHECK(hasTitleSub(items21, "Ursid"));
+            CHECK(hasTitleSub(items21, "Supermoon in 3 days"));
+            CHECK(hasTitleSub(items21, "Unduvap Poya in 2 days"));
+            CHECK(hasTitleSub(items21, "Christmas Day in 4 days"));
+
+            in.now = astro::daysFromCivil(2026, 12, 23) * 86400.0 + 10 * 3600.0;
+            const auto items23 = today::buildToday(in);
+            CHECK(hasTitleSub(items23, "Unduvap Poya"));
+            CHECK(hasTitleSub(items23, "Supermoon tomorrow"));
+            holiday::setCountries(prevMask, prevUk);
         }
     }
 

@@ -21,7 +21,7 @@ To build:
 
 What the finished setup does
   - installs for the current user only (no administrator needed) into %LOCALAPPDATA%\Programs\Meridian, or a folder you pick
-  - shortcuts, "open when I sign in", Halloween / Christmas / New Year packs, While-you're-away (Meridian as the screen saver after 1-60 minutes of no use,
+  - shortcuts, "open when I sign in", Halloween / New Year packs, While-you're-away (Meridian as the screen saver after 1-60 minutes of no use,
     then Sleep [default] or graceful Shut down after another 20-120 minutes, stored in HKCU\Software\Meridian\Saver as SleepAfterMinutes + IdleAction),
     and Place & alerts (opt-in Windows GPS location finder + preloaded weather cache, opt-in Earthquake alerts, and opt-in Named storm watch + radius)
   - adds itself to Settings > Apps; the uninstaller is a copy of the setup (uninstall.exe)
@@ -37,7 +37,7 @@ Command line
   /SleepAfter=60   also sleep (default) or shut down after Meridian has been on 60 more minutes (20-120; turns the screen saver on too)
   /Shutdown        use graceful Shut down instead of Sleep when the away timer expires (same as /PowerAction=shutdown; default is /PowerAction=sleep)
   /NoSleep         no sleep or shut-down step (removes an earlier one)
-  /NoDesktop  /NoStartMenu  /NoHalloween  /NoChristmas  /NoNewYear  leave those out
+  /NoDesktop  /NoStartMenu  /NoHalloween  /NoNewYear  leave those out
   /UseGPS  /NoGPS                                                    enable or disable opt-in Windows GPS/Wi-Fi location in settings.ini
   /Earthquakes[=500]  /NoEarthquakes  /NoQuakeSound                  opt-in USGS earthquake alerts (optional radius 100-5000 km) and siren toggle
   /Storms[=1500]  /NoStorms                                          opt-in named tropical storm tracking (optional radius 100-6000 km)

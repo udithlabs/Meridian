@@ -102,7 +102,7 @@ Choose your focus sanctuary in **Settings → Focus**: classic **Focus Studio** 
 - **Year-Round ASCII Tab & Seasonal Packs (`Settings → ASCII`, Key `7`)**
   - Architectural Obsidian & Gold typographic ASCII live clock with cursor-reactive RGB chromatic hover digits, 5 smooth 60 FPS transitions (*Sonnet* default, *Vertical Roll*, *Liquid Wave*, *Blur Dissolve*, *Clean Cipher*), 4 typefaces (*DM Mono*, *Sora Medium*, *Sora Light*, *Vector SDF*), 3 color harmonies (*Abyssal Pearl*, *Champagne Amber*, *Aurora Mint*), optional interactive ASCII sharks ocean backdrop, and a **Debloat** toggle that hides the bottom deck to center the clock.
   - Pairs an 11-country **LED Landmark World Clock** (animated `192×60` landmark dioramas with switchable no-seconds **Digital** or **Analog** pixel faces; automatically hides the duplicate clock to show full panoramic artwork for your local timezone), a **16-condition cursor-reactive live ASCII Weather & AQI card**, and a live **Global Day / Night** solar terminator + midnight meridian map.
-  - Includes the seasonal **New Year** architectural ASCII countdown (`1 Dec – 7 Jan`, full-screen Expanded Global Map with `Esc` collapse) and bundles the **Christmas · Winter Nocturne** theme pack (`1 Nov – 10 Jan`, 12 Advent nights + 14-zone Santa World Tracker) directly inside Setup and the portable ZIP.
+  - Includes the seasonal **New Year** architectural ASCII countdown (`1 Dec – 7 Jan`, full-screen Expanded Global Map with `Esc` collapse) and **Halloween** (`1 Oct – 3 Nov`) theme packs directly inside Setup and the portable ZIP.
 
 ---
 
@@ -143,7 +143,7 @@ Grab the latest release from the [**Releases**](../../releases) page:
 
 | File | Description |
 | :--- | :--- |
-| **`Meridian-Setup-3.0.5.4.exe`** | Recommended Windows installer with Liquid Glass UI, Start Menu shortcut, bundled Christmas pack, Place & alerts onboarding, Away Sleep/Shut down, and rollback-safe upgrades. |
+| **`Meridian-Setup-3.0.5.4.exe`** | Recommended Windows installer with Liquid Glass UI, Start Menu shortcut, Place & alerts onboarding, Away Sleep/Shut down, bundled Halloween & New Year packs, and rollback-safe upgrades. |
 | **`Meridian-3.0.5.4.zip`** | Portable ZIP — extract anywhere and run `Meridian.exe`. |
 | **`Meridian.exe`** | Standalone single-file executable (Windows 10 / 11, 64-bit). |
 

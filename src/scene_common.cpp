@@ -1638,17 +1638,21 @@ void drawWeatherBlock(Ctx& c, float x, float y, float w, float h) {
 }
 
 // ---------------------------------------------------------------- today list
-void drawTodayList(Ctx& c, float x, float y, float w, float h) {
+void drawTodayList(Ctx& c, float x, float y, float w, float h, int page, int totalPages) {
     Gfx& g = c.g; App& a = c.a; const Palette& P = c.P; const float s = c.s;
     const float rowH = 112 * s;
-    int n = std::max(1, std::min(3, (int)std::floor((h + 20 * s) / rowH)));
-    g.text(F_MONO, 14.f * s, x, y - 14 * s, L"TODAY", P.ink3, Align::Left, 0.22f);
+    const int n = std::max(1, std::min(5, (int)std::floor((h + 20 * s) / rowH)));
+    const float navReserve = std::max(90.f, 102.f * s);
+    const float hw = a.st.panelDots ? std::max(80.f * s, w - navReserve) : w;
+    const std::string head = totalPages > 1 ? fmt("TODAY  \xC2\xB7  %d / %d", page + 1, totalPages) : std::string("TODAY");
+    g.text(F_MONO, 14.f * s, x, y - 14 * s, g.ellipsize(F_MONO, 14.f * s, Ws(head), hw, 0.22f), P.ink3, Align::Left, 0.22f);
     if (a.todayItems.empty()) {
         g.text(F_SERIF_I, 34 * s, x, y + 40 * s, L"A quiet day.", P.ink2);
         return;
     }
+    const size_t start = (size_t)std::max(0, page) * (size_t)n;
     int shown = 0;
-    for (size_t i = 0; i < a.todayItems.size() && shown < n; ++i) {
+    for (size_t i = start; i < a.todayItems.size() && shown < n; ++i) {
         today::TodayItem it = a.todayItems[i];
         std::string tag = it.tag, title = it.title, detail = it.detail;
         if (tag == "ON THIS DAY") { tag += " · " + title; title = detail; detail.clear(); }

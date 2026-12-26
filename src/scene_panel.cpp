@@ -76,10 +76,10 @@ void drawInfoRow(Ctx& c, float x, float yy, float w, const Color& col, const std
     row(c, x, yy, w, col, tag, note, title, detail);
 }
 
-void drawEventsPanel(Ctx& c, float x, float y, float w, float h) {
+void drawEventsPanel(Ctx& c, float x, float y, float w, float h, int page, int totalPages) {
     Gfx& g = c.g; App& a = c.a; const Palette& P = c.P; const float s = c.s;
     const float rowH = 112 * s;
-    const int n = rowsFor(h, s);
+    const int n = rowsFor(h, s, 5);
     const float navReserve = std::max(90.f, 102.f * s);
     if (a.events.empty()) {
         header(c, x, y, "SKY EVENTS", a.st.panelDots ? std::max(80.f * s, w - navReserve) : w);
@@ -95,13 +95,17 @@ void drawEventsPanel(Ctx& c, float x, float y, float w, float h) {
         }
         return;
     }
-    header(c, x, y, a.events.size() > 1 ? fmt("SKY EVENTS  \xC2\xB7  %d COMING UP", (int)a.events.size()).c_str() : "SKY EVENTS", a.st.panelDots ? std::max(80.f * s, w - navReserve) : w);
-    for (int i = 0; i < n && i < (int)a.events.size(); ++i) {
-        const skyev::Event& e = a.events[i];
+    std::string ht = a.events.size() > 1 ? fmt("SKY EVENTS  \xC2\xB7  %d COMING UP", (int)a.events.size()) : std::string("SKY EVENTS");
+    if (totalPages > 1) ht += fmt("  \xC2\xB7  %d / %d", page + 1, totalPages);
+    header(c, x, y, ht.c_str(), a.st.panelDots ? std::max(80.f * s, w - navReserve) : w);
+    const size_t start = (size_t)std::max(0, page) * (size_t)n;
+    for (int i = 0; i < n && start + (size_t)i < a.events.size(); ++i) {
+        const size_t idx = start + (size_t)i;
+        const skyev::Event& e = a.events[idx];
         float yy = y + i * rowH;
         if (i > 0) g.line(x, yy - 18 * s, x + w, yy - 18 * s, P.line, std::max(1.f, s), false);
         row(c, x, yy, w, tint(P, eventKindColor(e.kind)), eventKindLabel(e.kind), eventWhenShort(a, e), e.title, eventText(a, e.subtitle));
-        addEventRowHit(a, x - 8 * s, yy - 6 * s, w + 16 * s, 100 * s, (int)(&e - &a.events[0]));
+        addEventRowHit(a, x - 8 * s, yy - 6 * s, w + 16 * s, 100 * s, (int)idx);
     }
 }
 
@@ -410,9 +414,20 @@ void drawSkyPanel(Ctx& c0, float x, float y, float w, float h) {
     App& a = c0.a; Gfx& g = c0.g; const float s = c0.s;
     const Settings& st = a.st;
 
+    const int perPage = rowsFor(h, s, 5);
+    const int todayPages = st.elToday ? std::max(1, std::min(6, ((int)a.todayItems.size() + perPage - 1) / perPage)) : 0;
+    const bool showEvents = st.elEvents && (!a.events.empty() || (!st.elToday && !st.elHolidays && !st.elWorld && st.pinned < 0));
+    const int evPages = showEvents ? std::max(1, std::min(6, ((int)a.events.size() + perPage - 1) / perPage)) : 0;
+
     std::vector<int> list;
-    if (st.elToday) list.push_back(PANEL_TODAY);
-    if (st.elEvents && (!a.events.empty() || (!st.elToday && !st.elHolidays && !st.elWorld && st.pinned < 0))) list.push_back(PANEL_EVENTS);
+    if (st.elToday) {
+        list.push_back(PANEL_TODAY);
+        for (int p = 1; p < todayPages; ++p) list.push_back(1000 + p);
+    }
+    if (showEvents) {
+        list.push_back(PANEL_EVENTS);
+        for (int p = 1; p < evPages; ++p) list.push_back(2000 + p);
+    }
     if (st.elHolidays && holiday::countries() != 0) list.push_back(PANEL_HOLIDAYS);       // no country on: no holiday page
     if (st.elWorld) list.push_back(PANEL_WORLD);
     if (st.pinned >= 0 && st.pinned != WG_ORRERY && !(st.pinned == WG_WORLD && st.elWorld)) list.push_back(PANEL_PINNED);
@@ -424,9 +439,11 @@ void drawSkyPanel(Ctx& c0, float x, float y, float w, float h) {
 
     g.pushClip(x - 60 * s, y - 40 * s, w + 120 * s, h + 52 * s);
     rotorDraw(c0, a.skyRot, 44 * s, [&](Ctx& c, int id) {
-        switch (id) {
-            case PANEL_TODAY: drawTodayList(c, x, y, w, h); break;
-            case PANEL_EVENTS: drawEventsPanel(c, x, y, w, h); break;
+        if (id == PANEL_TODAY) drawTodayList(c, x, y, w, h, 0, todayPages);
+        else if (id >= 1000 && id < 2000) drawTodayList(c, x, y, w, h, id - 1000, todayPages);
+        else if (id == PANEL_EVENTS) drawEventsPanel(c, x, y, w, h, 0, evPages);
+        else if (id >= 2000 && id < 3000) drawEventsPanel(c, x, y, w, h, id - 2000, evPages);
+        else switch (id) {
             case PANEL_HOLIDAYS: drawHolidayPanel(c, x, y, w, h); break;
             case PANEL_WORLD: drawWorldClocks(c, x, y, w, h); break;
             case PANEL_PINNED: drawWidgetTile(c, st.pinned, x, y - 2 * s, w, h + 2 * s); break;

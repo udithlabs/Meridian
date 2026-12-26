@@ -10,7 +10,7 @@ Where Meridian looks (first one wins if two packs have the same id):
     2.  %APPDATA%\Meridian\themes                            (type that in the Explorer address bar)
 
 What a pack adds
-    - its own TAB(S) in the dock (for example "Halloween" or "Christmas"). A pack's colours, fonts and artwork are used on its own tab only.
+    - its own TAB(S) in the dock (for example "Halloween" or "New Year"). A pack's colours, fonts and artwork are used on its own tab only.
       Sky, Quiet, Timer, Almanac and Widgets look exactly as they always do.
     - OPTIONAL: if theme.json says   "global": true   the pack can also be picked as a theme for every tab (Settings > Themes,
       or the T key), and its "backdrop" scene is drawn behind the other tabs. Leave it out (or false) for a tab-only pack.
@@ -134,7 +134,7 @@ For a countdown called X you get these names (formulas) and {tokens} (text):
 A countdown can also be a moment in a PLACE's time instead of the clock's:
     "countdowns": { "nz": { "at": "2026-11-19 00:00", "utc": 13 } }      midnight in UTC+13 (New Zealand), whatever time zone the clock is in
 "utc" is hours from UTC (-14 to 14, halves allowed like 5.5). The words above then show that moment on the clock's own time.
-The Christmas pack uses this: its fourteen Santa arrival zones are tracked across UTC time zones.
+A pack can use this to track arrival or countdown zones across UTC time zones.
 
 
 STATE: NUMBERS A CLICK CHANGES
@@ -245,7 +245,7 @@ map        a world map (or any shapes) made of country outlines that you light u
         { "type": "map", "src": "art/world.json", "x": 0.2, "y": 0.2, "w": 0.6, "countries": ["356"], "color": "#FF3E91/0.6", "opacity": "india_done" }
     The map file is JSON:  { "aspect": 2.9, "groups": [ { "id": "356", "name": "India", "rings": [ [x0, y0, x1, y1, ...], ... ] }, ... ] }
     every ring is a closed outline in a box from 0 to 1 across and 0 to 1 down (aspect = how many times wider than tall that box is). A group with  "open": true
-    is a set of lines, not a shape. Several groups may share one id. art/world.json in the Christmas pack is made from Natural Earth shapes.
+    is a set of lines, not a shape. Several groups may share one id. World map JSON files can be built from Natural Earth shapes.
 
 traffic    things that travel across the scene on their own, each trip a new height, direction and speed: planes, boats, a helicopter
 

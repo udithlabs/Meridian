@@ -150,6 +150,12 @@ double earthApsis(int year, bool aphelion, double& distKmOut) {
     return tp;
 }
 
+std::string fmtKm(double km) {
+    long long n = (long long)std::llround(km);
+    if (n >= 1000) return fmt("%lld,%03lld km", n / 1000, n % 1000);
+    return fmt("%lld km", n);
+}
+
 // Relative orbital closeness of the Moon at instant t (1.0 = nearest perigee, 0.0 = nearest apogee; Fred Espenak 90% rule).
 double lunarPerigeeRatio(double t) {
     static const Geo g0;
@@ -296,28 +302,30 @@ std::vector<TodayItem> buildToday(const Input& in) {
             if (w == 2) {
                 std::string title = isSuper ? "Super Full Moon" : isMicro ? "Micro Full Moon" : "Full Moon";
                 std::string detail = "at " + clock(t);
-                const int kmRound = (int)(std::round(m.distKm / 1000.0) * 1000);
                 if (isSuper) {
-                    detail += fmt(" \xC2\xB7 supermoon, %d km away", kmRound);
+                    detail += " \xC2\xB7 supermoon, " + fmtKm(m.distKm) + " away";
                     if (m.distKm <= 358500.0) detail += " \xC2\xB7 king tide";
                 } else if (isMicro) {
-                    detail += fmt(" \xC2\xB7 micromoon, %d km away", kmRound);
+                    detail += " \xC2\xB7 micromoon, " + fmtKm(m.distKm) + " away";
                 } else {
                     detail += " \xC2\xB7 fully lit";
                 }
                 double pt = prevPhaseTime(t - 3600.0, 2);
                 LocalTime pp = util::toLocal(pt, in.tzOff);
-                if (pp.m == pl.m && pp.y == pl.y) title += " \xC2\xB7 Blue Moon";
-                else if (isSeasonalBlueMoon(pl.y, t)) title += " \xC2\xB7 Seasonal Blue Moon";
+                const bool calBlue = (pp.m == pl.m && pp.y == pl.y);
+                const bool seaBlue = !calBlue && isSeasonalBlueMoon(pl.y, t);
+                const bool isBlue = calBlue || seaBlue;
+                if (calBlue) title += " \xC2\xB7 Blue Moon";
+                else if (seaBlue) title += " \xC2\xB7 Seasonal Blue Moon";
                 if (!lk) {
                     const char* trad = traditionalFullMoonName(pl.y, pl.m, t);
                     if (trad) detail += std::string(" \xC2\xB7 ") + trad;
                 }
-                if (poyaItem >= 0) {
-                    poyaNote = std::string(isSuper ? "Super Full Moon at " : isMicro ? "Micro Full Moon at " : "Full Moon at ") + clock(t);
+                if (poyaItem >= 0 && !isSuper && !isMicro && !isBlue) {
+                    poyaNote = "Full Moon at " + clock(t);
                 } else {
                     if (!poyaYesterday.empty()) detail += " \xC2\xB7 " + poyaYesterday;
-                    out.push_back({"MOON", title, detail, lk ? 70 : 92});
+                    out.push_back({"MOON", title, detail, (isSuper || isMicro || isBlue) ? 88 : (lk ? 70 : 92)});
                 }
             } else if (w == 0) {
                 std::string title = "New Moon";
@@ -332,38 +340,101 @@ std::vector<TodayItem> buildToday(const Input& in) {
                 out.push_back({"MOON", std::string(phaseTitles[w]) + " Moon", fmt("at %s \xC2\xB7 %s", clock(t).c_str(), phaseNote[w]), 85});
             }
         } else if (t >= d1 && t < d1 + 86400.0) {
-            if (w == 2 && poyaItem >= 0) poyaNote = "Full Moon tomorrow at " + clock(t);
-            else {
-                std::string soonTitle = std::string(phaseTitles[w]) + " tomorrow";
-                if (w == 2) {
-                    MoonInfo m = moonInfo(t, in.geo);
-                    if (m.distKm <= 360000.0 || lunarPerigeeRatio(t) >= 0.90) soonTitle = "Supermoon tomorrow";
+            LocalTime pl = util::toLocal(t, in.tzOff);
+            if (w == 2) {
+                MoonInfo m = moonInfo(t, in.geo);
+                const double pr = lunarPerigeeRatio(t);
+                const bool isSuper = (m.distKm <= 360000.0 || pr >= 0.90);
+                const bool isMicro = (!isSuper && (m.distKm >= 404500.0 || pr <= 0.10));
+                double pt = prevPhaseTime(t - 3600.0, 2);
+                LocalTime pp = util::toLocal(pt, in.tzOff);
+                const bool isBlue = (pp.m == pl.m && pp.y == pl.y) || isSeasonalBlueMoon(pl.y, t);
+                if (isSuper || isMicro || isBlue) {
+                    std::string soonTitle = (isSuper && isBlue) ? "Super Blue Moon tomorrow"
+                                          : isSuper ? "Supermoon tomorrow"
+                                          : (isMicro && isBlue) ? "Micro Blue Moon tomorrow"
+                                          : isMicro ? "Micromoon tomorrow" : "Blue Moon tomorrow";
+                    std::string detail = "at " + clock(t) + " \xC2\xB7 " + fmtKm(m.distKm);
+                    if (isSuper && m.distKm <= 358500.0) detail += " \xC2\xB7 king tide";
+                    if (!lk) {
+                        const char* trad = traditionalFullMoonName(pl.y, pl.m, t);
+                        if (trad) detail += std::string(" \xC2\xB7 ") + trad;
+                    }
+                    out.push_back({"MOON", soonTitle, detail, 68});
+                } else if (poyaItem >= 0) {
+                    poyaNote = "Full Moon tomorrow at " + clock(t);
+                } else {
+                    out.push_back({"SOON", "Full Moon tomorrow", "at " + clock(t), 40});
                 }
-                out.push_back({"SOON", soonTitle, "at " + clock(t), 40});
+            } else if (w == 0) {
+                double pt = prevPhaseTime(t - 3600.0, 0);
+                LocalTime pp = util::toLocal(pt, in.tzOff);
+                const bool isBlack = (pp.m == pl.m && pp.y == pl.y);
+                out.push_back({isBlack ? "MOON" : "SOON", isBlack ? "Black Moon tomorrow" : "New Moon tomorrow",
+                               isBlack ? ("at " + clock(t) + " \xC2\xB7 second New Moon this month") : ("at " + clock(t)),
+                               isBlack ? 64 : 40});
+            } else {
+                out.push_back({"SOON", std::string(phaseTitles[w]) + " tomorrow", "at " + clock(t), 40});
             }
         }
     }
     if (poyaItem >= 0 && !poyaNote.empty()) out[poyaItem].detail += " \xC2\xB7 " + poyaNote;
-    // the next holiday within a week, or failing that the next full moon
-    bool soonHoliday = false;
+    // upcoming holidays within a week (up to 2 so back-to-back holidays like Poya + Christmas both show)
     if (hol) {
         std::vector<holiday::Day> nx = holiday::upcoming(L.y, L.m, L.d, 8, 4);
+        int holShown = 0;
         for (const auto& dy : nx) {
             long long dd = (long long)std::llround(astro::daysFromCivil(dy.y, dy.m, dy.d) - astro::daysFromCivil(L.y, L.m, L.d));
             if (dd < 1) continue;
             std::string title = holiday::dayTitle(dy, multi) + (dd == 1 ? " tomorrow" : fmt(" in %lld days", dd));
-            out.push_back({"SOON", title, fmt("%s %d %s \xC2\xB7 from %s \xC2\xB7 %s", util::WEEKDAYS3[astro::dayOfWeek(dy.y, dy.m, dy.d)], dy.d, util::MONTHS3[dy.m - 1], clock(d0).c_str(), holiday::categories(dy.items[0]).c_str()), dd == 1 ? 50 : 32});
-            soonHoliday = true;
-            break;
+            out.push_back({"SOON", title, fmt("%s %d %s \xC2\xB7 from %s \xC2\xB7 %s", util::WEEKDAYS3[astro::dayOfWeek(dy.y, dy.m, dy.d)], dy.d, util::MONTHS3[dy.m - 1], clock(d0).c_str(), holiday::categories(dy.items[0]).c_str()), dd == 1 ? 50 : (32 - holShown)});
+            if (++holShown >= 2) break;
         }
     }
-    if (!soonHoliday) {
-        double t = nextPhaseTime(d1, 2);
-        double days = (t - d0) / 86400.0;
-        if (days > 2.0 && days <= 8.0) {
-            LocalTime pl = util::toLocal(t, in.tzOff);
-            std::string title = fmt("Full Moon in %d days", (int)std::floor((util::localMidnight(t, in.tzOff) - d0) / 86400.0 + 0.5));
-            out.push_back({"SOON", title, fmt("%s %d \xC2\xB7 %s", util::MONTHS3[pl.m - 1], pl.d, clock(t).c_str()), 30});
+    // upcoming Full Moon (Supermoon / Blue Moon / Micromoon / Full Moon) in 2..8 days — never suppressed by nearby holidays
+    {
+        const double t = nextPhaseTime(d1 + 86400.0 - 1.0, 2);
+        const int dd = (int)std::floor((util::localMidnight(t, in.tzOff) - d0) / 86400.0 + 0.5);
+        if (dd >= 2 && dd <= 8) {
+            const LocalTime pl = util::toLocal(t, in.tzOff);
+            const MoonInfo m = moonInfo(t, in.geo);
+            const double pr = lunarPerigeeRatio(t);
+            const bool isSuper = (m.distKm <= 360000.0 || pr >= 0.90);
+            const bool isMicro = (!isSuper && (m.distKm >= 404500.0 || pr <= 0.10));
+            const double pt = prevPhaseTime(t - 3600.0, 2);
+            const LocalTime pp = util::toLocal(pt, in.tzOff);
+            const bool isBlue = (pp.m == pl.m && pp.y == pl.y) || isSeasonalBlueMoon(pl.y, t);
+            if (isSuper || isMicro || isBlue) {
+                const char* kindName = (isSuper && isBlue) ? "Super Blue Moon"
+                                     : isSuper ? "Supermoon"
+                                     : (isMicro && isBlue) ? "Micro Blue Moon"
+                                     : isMicro ? "Micromoon" : "Blue Moon";
+                std::string detail = fmt("%s %d %s \xC2\xB7 %s \xC2\xB7 %s",
+                    util::WEEKDAYS3[astro::dayOfWeek(pl.y, pl.m, pl.d)], pl.d, util::MONTHS3[pl.m - 1],
+                    clock(t).c_str(), fmtKm(m.distKm).c_str());
+                if (isSuper && m.distKm <= 358500.0) detail += " \xC2\xB7 king tide";
+                if (!lk) {
+                    const char* trad = traditionalFullMoonName(pl.y, pl.m, t);
+                    if (trad) detail += std::string(" \xC2\xB7 ") + trad;
+                }
+                out.push_back({"MOON", fmt("%s in %d days", kindName, dd), detail, dd <= 5 ? 66 : 54});
+            } else {
+                out.push_back({"SOON", fmt("Full Moon in %d days", dd), fmt("%s %d \xC2\xB7 %s", util::MONTHS3[pl.m - 1], pl.d, clock(t).c_str()), 30});
+            }
+        }
+    }
+    // upcoming Calendar Black Moon in 2..5 days
+    {
+        const double t = nextPhaseTime(d1 + 86400.0 - 1.0, 0);
+        const int dd = (int)std::floor((util::localMidnight(t, in.tzOff) - d0) / 86400.0 + 0.5);
+        if (dd >= 2 && dd <= 5) {
+            const LocalTime pl = util::toLocal(t, in.tzOff);
+            const LocalTime pp = util::toLocal(prevPhaseTime(t - 3600.0, 0), in.tzOff);
+            if (pp.m == pl.m && pp.y == pl.y) {
+                out.push_back({"MOON", fmt("Black Moon in %d days", dd),
+                    fmt("%s %d %s \xC2\xB7 %s \xC2\xB7 second New Moon this month",
+                        util::WEEKDAYS3[astro::dayOfWeek(pl.y, pl.m, pl.d)], pl.d, util::MONTHS3[pl.m - 1], clock(t).c_str()), 60});
+            }
         }
     }
 
@@ -580,12 +651,12 @@ std::vector<TodayItem> buildToday(const Input& in) {
             out.push_back({"WORLD", "World Migratory Bird Day", "Celebrating seasonal bird journeys across flyways", 59});
     }
 
-    // observances (up to two)
+    // observances (up to three)
     int shown = 0;
     std::vector<std::string> holNames;                       // a world observance with the name of a holiday already listed (Christmas Day) is left out
     if (hol) for (const auto& h : holiday::onDate(L.y, L.m, L.d)) { holNames.push_back(holiday::name(h)); holNames.push_back(holiday::shortName(h)); }
     for (const auto& o : OBS) {
-        if (o.m == L.m && o.d == L.d && shown < 2 && !o.sl && std::find(holNames.begin(), holNames.end(), std::string(o.title)) == holNames.end()) {
+        if (o.m == L.m && o.d == L.d && shown < 3 && !o.sl && std::find(holNames.begin(), holNames.end(), std::string(o.title)) == holNames.end()) {
             out.push_back({"WORLD", o.title, "", 60 - shown * 2});
             ++shown;
         }

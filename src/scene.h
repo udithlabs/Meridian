@@ -31,7 +31,7 @@ void orreryRelease(gfx::Gfx& g);
 void drawDayBand(Ctx& c, float x, float y, float w, float h);
 void drawHourly(Ctx& c, float x, float y, float w, float h);
 void drawWeatherBlock(Ctx& c, float x, float y, float w, float h);
-void drawTodayList(Ctx& c, float x, float y, float w, float h);
+void drawTodayList(Ctx& c, float x, float y, float w, float h, int page = 0, int totalPages = 1);
 void drawSunMoonLines(Ctx& c, float x, float y, float w);
 // Floating Liquid Glass mini-widget on Sky & Quiet (renders only active Timer / Stopwatch / Alarm items; returns height or 0)
 float drawLiveTimerWidget(Ctx& c, float x, float y, float maxW, bool centered);
@@ -71,7 +71,7 @@ void drawSkyPanel(Ctx& c, float x, float y, float w, float h);
 bool rotorUpdate(App& a, Rotor& r, const std::vector<int>& list, int secs, bool pointerOver);
 void rotorDraw(Ctx& c, Rotor& r, float travel, const std::function<void(Ctx&, int)>& draw);
 void rotorDots(Ctx& c, Rotor& r, const std::vector<int>& list, int secs, float x, float cy, int align);
-void drawEventsPanel(Ctx& c, float x, float y, float w, float h);
+void drawEventsPanel(Ctx& c, float x, float y, float w, float h, int page = 0, int totalPages = 1);
 void drawHolidayPanel(Ctx& c, float x, float y, float w, float h, bool head = true, int maxRows = 3);
 void drawInfoRow(Ctx& c, float x, float yy, float w, const gfx::Color& col, const std::string& tag, const std::string& note, const std::string& title, const std::string& detail);
 void drawWorldClocks(Ctx& c, float x, float y, float w, float h);       // scene_widgets.cpp

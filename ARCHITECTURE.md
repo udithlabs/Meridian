@@ -67,7 +67,6 @@
 - **Installer UI:** 8 pages (`Welcome`, `Customise`, `Away`, `Prefs`, `Notes`, `Working`, `Done`, `Error`) + Moon progress (`setup/setup_main.cpp`).
 - **Static Assets (`assets/`, embedded via `src/app.rc`):** `app.ico`, `app.manifest`, `icon_preview.png`, `quake_alarm.m4a` (WEA alert tone), `world_map_50m.bin` (Natural Earth 1:50m coastlines, lakes, country borders, 6-tier topographic contours), and `assets/fonts/`: `Sora-{ExtraLight,Light,Medium}.ttf`, `InstrumentSerif-{Regular,Italic}.ttf`, `DMMono-{Regular,Medium}.ttf`, `Outfit-ExtraLight.ttf`, `PlusJakartaSans-ExtraLight.ttf`, `SpaceGrotesk-Light.ttf`, `ViaodaLibre-Regular.ttf`.
 - **Theme Pack Assets (`themes/`, loaded by `src/themes.cpp`):**
-  - `themes/christmas/`: `theme.json`, `art/*` (48 alpine/ornament/snow/aurora/Santa-map assets + `world.json`, `world-LICENSE.txt`), `fonts/*.ttf` + `fonts/licenses/*.txt`.
   - `themes/newyear/`: `theme.json` (triggers native `src/scene_dotmatrix.cpp` LED tab).
   - `themes/halloween/`: `theme.json`, `art/{bat,bolt,cat,cloud,eyes,ghost_a,ghost_b,ghost_c,graves,hand,hills_far,hills_near,house,moon,pumpkin_a,pumpkin_b,pumpkin_c,spider,tree_a,tree_b,web,witch}.png`, `fonts/{Creepster-Regular,SpecialElite-Regular}.ttf`.
   - `themes/_template/`: `theme.json` (starter template); `themes/README.txt`.

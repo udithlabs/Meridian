@@ -898,9 +898,8 @@ struct App {
         toggleRow(I_T_RUN, y, L"Open when I sign in", L"Starts with Windows. Switch it off any time in Meridian's right-click menu.", opt.runAtLogon, dt); y += 38;
         y += 20;
         T(F_MEDIUM, 14.f, RX, y + 20, L"Extra tabs", INK);
-        chip(I_T_HAL,  {RX + 124, y + 4,  116, 28}, L"Halloween", opt.halloween, dt);
-        chip(I_T_XMAS, {RX + 250, y + 4,  116, 28}, L"Christmas", opt.christmas, dt);
-        chip(I_T_NY,   {RX + 376, y + 4,  116, 28}, L"New Year",  opt.newyear,   dt);
+        chip(I_T_HAL, {RX + 124, y + 4, 118, 28}, L"Halloween", opt.halloween, dt);
+        chip(I_T_NY,  {RX + 254, y + 4, 118, 28}, L"New Year",  opt.newyear,   dt);
         buttonsRow(L"Back", I_BACK, L"Next");
         songCorner(dt);
     }
@@ -1348,7 +1347,6 @@ struct App {
             L"Alarms and timers keep working while Meridian is minimised, and the taskbar button flashes when one goes off.",
             L"As a screen saver, any key, click or mouse move closes Meridian again.",
             L"The Halloween tab appears by itself from 1 October to 3 November, every year.",
-            L"The Christmas tab appears by itself from 1 November to 10 January, every year.",
             L"The New Year Dot Matrix tab appears by itself from 1 December to 7 January, every year.",
             L"On the Galaxy theme, keep an eye on the evening sky — and your speakers. Press U if you do not feel like waiting.",
             L"Use the arrows beside the page dots — or press Tab — to glide between rotating panels and widget pages.",
@@ -1397,7 +1395,6 @@ struct App {
             {
                 std::vector<std::wstring> tabs;
                 if (opt.halloween) tabs.push_back(L"Halloween");
-                if (opt.christmas) tabs.push_back(L"Christmas");
                 if (opt.newyear) tabs.push_back(L"New Year");
                 if (tabs.size() == 1) summary.push_back(L"An extra tab: " + tabs[0]);
                 else if (tabs.size() >= 2) {
@@ -2441,7 +2438,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     }
     app.opt.dir = app.ex.found ? app.ex.dir : inst::defaultDir();
     if (app.ex.found) { app.opt.startMenu = app.ex.startMenu; app.opt.desktop = app.ex.desktop; app.opt.runAtLogon = app.ex.runAtLogon; app.opt.saver = app.ex.saver;
-                        app.opt.saverMinutes = app.ex.saverMinutes; app.opt.gta = false; app.opt.halloween = app.ex.halloween; app.opt.newyear = app.ex.newyear; app.opt.christmas = app.ex.christmas;
+                        app.opt.saverMinutes = app.ex.saverMinutes; app.opt.gta = false; app.opt.halloween = app.ex.halloween; app.opt.newyear = app.ex.newyear; app.opt.christmas = false;
                         app.opt.sleep = app.ex.sleep; app.opt.sleepMinutes = app.ex.sleepMinutes; app.opt.sleepShutdown = app.ex.sleepShutdown; }
     inst::loadSetupPrefs(app.opt.prefs);
     applyArgs(args, app.opt);
@@ -2529,7 +2526,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
             app.mode = Mode::Install; app.ex.found = false; app.uninstallFromSetup = false;
             app.opt.dir = L"C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian";
             app.opt.startMenu = true; app.opt.desktop = true; app.opt.runAtLogon = false;
-            app.opt.gta = false; app.opt.halloween = true; app.opt.christmas = true; app.opt.newyear = true;
+            app.opt.gta = false; app.opt.halloween = true; app.opt.christmas = false; app.opt.newyear = true;
             app.page = Page::Customise;
             snap(L"setup_customise");
             // 5. Away (with Sleep default enabled)
@@ -2596,7 +2593,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
             app.lastInstallRes.pendingOldDir = L"C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian-Old";
             app.warnMsgs = {
                 L"Meridian moved to C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian-New, but these old files in C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian-Old could not be removed: Meridian.exe. Close any program using them and run \"C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian-Old\\uninstall.exe\" /uninstall to finish cleanup.",
-                L"Kept your custom themes\\christmas\\theme.json (packaged copy saved as themes\\christmas\\theme.json.meridian-new).",
+                L"Kept your custom themes\\newyear\\theme.json (packaged copy saved as themes\\newyear\\theme.json.meridian-new).",
                 L"Kept your custom themes\\halloween\\theme.json (packaged copy saved as themes\\halloween\\theme.json.meridian-new).",
                 L"Kept your custom LICENSE (packaged copy saved as LICENSE.meridian-new)."
             };
@@ -2617,10 +2614,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
             app.errMsg = L"Could not remove all files in C:\\Users\\demo\\AppData\\Local\\Programs\\Meridian. Still locked: "
                 L"Meridian.exe, Meridian.scr, uninstall.exe, README.txt, LICENSE, "
                 L"licenses\\Sora-OFL.txt, licenses\\InstrumentSerif-OFL.txt, licenses\\DMMono-OFL.txt, licenses\\QuakeAlert-CC0.txt, "
-                L"themes\\christmas\\theme.json, themes\\christmas\\art\\santa_map.json, themes\\christmas\\art\\sleigh.png, themes\\christmas\\art\\snow.png, themes\\christmas\\art\\village.png, "
                 L"themes\\newyear\\theme.json, "
-                L"themes\\halloween\\theme.json, themes\\halloween\\bg_day.jpg, themes\\halloween\\bg_night.jpg, themes\\halloween\\bg_dusk.jpg, themes\\halloween\\bg_dawn.jpg, "
-                L"themes\\halloween\\font_display.ttf, themes\\halloween\\preview.png, "
+                L"themes\\halloween\\theme.json, themes\\halloween\\art\\ghost_a.png, themes\\halloween\\art\\ghost_b.png, themes\\halloween\\art\\house.png, themes\\halloween\\art\\moon.png, themes\\halloween\\art\\pumpkin_a.png, themes\\halloween\\art\\witch.png, "
+                L"themes\\halloween\\fonts\\Creepster-Regular.ttf, themes\\halloween\\fonts\\SpecialElite-Regular.ttf, "
                 L"themes\\_template\\theme.json, themes\\_template\\README.txt, themes\\README.txt. "
                 L"Close any program using them (such as Explorer preview or antivirus) and run uninstall again.";
             LeaveCriticalSection(&app.cs);

@@ -58,7 +58,7 @@ const char* const TAB_SUB[NTABS] = {"Choose what the Sky panel shows, and in whi
                                 "The Sky panel cards take turns, with a transition between them.",
                                 "Turn the sky: face any direction you like, or let it rotate freely.",
                                 "Clouds, wind, rain, snow and storms drawn behind the clock.",
-                                "Meteor showers, planets lining up and eclipses on the sky map.",
+                                "Meteor showers, supermoons, planets and eclipses on the sky map.",
                                 "Several free sources, tried in order until one of them answers.",
                                 "Where the sky, the Sun and Moon times and the weather are for.",
                                 "Whose public holidays to show: Sri Lanka, the UK, the US, or any mix.",
@@ -992,7 +992,7 @@ void tabPanel(UI& u, float x, float y, float w, float h) {
     if (a.rotSub == 0) {
         u.sectionLabel(x, yy, "Show on the Sky face"); yy += 28 * s;
         yy += u.toggle(x, yy, lw, "Today", "Holidays, Poya days, the Moon and other special days", st.elToday);
-        yy += u.toggle(x, yy, lw, "Sky events", "Showers, planets, eclipses, when one is close", st.elEvents, [ap] { ap->refreshEvents(true); });
+        yy += u.toggle(x, yy, lw, "Sky events", "Showers, supermoons, planets, eclipses, when close", st.elEvents, [ap] { ap->refreshEvents(true); });
         yy += u.toggle(x, yy, lw, "Holidays", "The next holidays of the countries you chose, hover for details", st.elHolidays);
         yy += u.toggle(x, yy, lw, "World clocks", "The cities from the Widgets tab", st.elWorld);
         if (st.pinned >= 0) {
@@ -1375,6 +1375,7 @@ Color kindColor(UI& u, int kind) {
     switch (kind) {
         case skyev::METEOR: return u.P.accent2;
         case skyev::SOLAR_ECLIPSE: case skyev::LUNAR_ECLIPSE: return rgb(0xFF9F7A);
+        case skyev::LUNAR_SPECIAL: return u.P.dark ? rgb(0xC6D8FF) : rgb(0x526DB2);
         default: return u.acc();
     }
 }
@@ -1386,7 +1387,7 @@ void tabSky(UI& u, float x, float y, float w, float h) {
     u.sectionLabel(x, yy, "Show"); yy += 28 * s;
     yy += u.toggle(x, yy, lw, "Meteor showers", "A shower of streaks, with its radiant point", st.evMeteors, refresh);
     yy += u.toggle(x, yy, lw, "Planets lining up", "Meetings, oppositions, brilliance and planet parades", st.evPlanets, refresh);
-    yy += u.toggle(x, yy, lw, "Eclipses", "Solar and lunar, drawn on the Sun and Moon", st.evEclipses, refresh);
+    yy += u.toggle(x, yy, lw, "Eclipses & lunar events", "Solar and lunar eclipses, supermoons and blue moons", st.evEclipses, refresh);
     yy += u.toggle(x, yy, lw, "Only visible from my location", "Hide showers, eclipses and events you cannot see here", st.evOnlyVisible, refresh);
     yy += u.toggle(x, yy, lw, "Event chips under the map", "Tap or hover them for details", st.evChips);
     yy += u.toggle(x, yy, lw, "Animate meteors", "Off keeps the screen perfectly still", st.evAnimate);
@@ -1405,9 +1406,11 @@ void tabSky(UI& u, float x, float y, float w, float h) {
         auto lines = g.wrap(F_SERIF_I, 24.f * s, Ws(fmt("Nothing in the next %d day%s.", st.evDays, st.evDays == 1 ? "" : "s")), rw, 0, 3);
         for (auto& l : lines) { g.text(F_SERIF_I, 24.f * s, rx, ry + 24 * s, l, P.ink2); ry += 32 * s; }
     }
+    const int maxShow = std::max(5, std::min(9, (int)std::floor((h - 90 * s) / (44 * s))));
     int n = 0;
     for (const auto& e : a.events) {
-        if (n++ >= 7) break;
+        if (n >= maxShow) break;
+        ++n;
         const double d = e.daysAway(a.now);
         std::string when = e.active(a.now) ? "NOW" : d < 1.0 ? fmt("IN %d H", std::max(1, (int)std::lround(d * 24.0))) : fmt("IN %d D", (int)std::lround(d));
         const float mid = ry + 22 * s;
@@ -1415,6 +1418,9 @@ void tabSky(UI& u, float x, float y, float w, float h) {
         g.text(F_LIGHT, 18.5f * s, rx + 24 * s, u.capMid(F_LIGHT, 18.5f * s, mid), g.ellipsize(F_LIGHT, 18.5f * s, Ws(e.title), rw - 24 * s - 96 * s), P.ink);
         g.text(F_MONO_M, 12.5f * s, rx + rw, u.capMid(F_MONO_M, 12.5f * s, mid), Ws(when), P.ink3, Align::Right, 0.12f);
         ry += 44 * s;
+    }
+    if ((int)a.events.size() > n) {
+        g.text(F_MONO, 12.f * s, rx + 24 * s, ry + 14 * s, Ws(fmt("+%d MORE IN WINDOW", (int)a.events.size() - n)), P.ink3, Align::Left, 0.12f);
     }
     {
         auto lines = g.wrap(F_LIGHT, 14.f * s, L"Worked out on this PC from the Sun, Moon and planets. No network needed.", rw, 0, 3);
