@@ -851,20 +851,28 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
     const float kp = (spaceWx.valid && spaceWx.kp > 0.1) ? (float)spaceWx.kp : 2.6f;
     const world::HistoryPin otd = world::onThisDayPin(now, tzOff);
 
+    const auto& issElem = worldData.sats[world::SAT_ISS];
+    const bool issStale = world::isOrbitStale(issElem, now);
+    const int issAgeDays = world::orbitAgeDays(issElem, now);
     if (st.worldCrew || st.worldSatIss || st.worldIssChime) {
-        const auto& iss = worldData.sats[world::SAT_ISS];
-        if (std::fabs(now - wc.passCalcAt) > 15.0 || std::fabs(st.geo.lat - wc.passLat) > 0.01 ||
-            std::fabs(st.geo.lon - wc.passLon) > 0.01 || iss.epochUnix != wc.passEpoch) {
-            wc.issPass = world::nextSatellitePass(iss, now, st.geo.lat, st.geo.lon);
-            wc.passCalcAt = now;
-            wc.passLat = st.geo.lat; wc.passLon = st.geo.lon;
-            wc.passEpoch = iss.epochUnix;
-        }
-        if (st.worldIssChime && !isSaver && !incenseShotMode) {
-            if (wc.issPass.overheadNow) {
-                if (!worldIssChimed) { worldIssChimed = true; world::playIssFlyoverChime(); }
-            } else {
-                worldIssChimed = false;
+        if (issStale) {
+            // Never present drifted pass predictions or trigger a flyover chime from stale orbit elements.
+            wc.issPass = world::PassInfo{};
+            worldIssChimed = false;
+        } else {
+            if (std::fabs(now - wc.passCalcAt) > 15.0 || std::fabs(st.geo.lat - wc.passLat) > 0.01 ||
+                std::fabs(st.geo.lon - wc.passLon) > 0.01 || issElem.epochUnix != wc.passEpoch) {
+                wc.issPass = world::nextSatellitePass(issElem, now, st.geo.lat, st.geo.lon);
+                wc.passCalcAt = now;
+                wc.passLat = st.geo.lat; wc.passLon = st.geo.lon;
+                wc.passEpoch = issElem.epochUnix;
+            }
+            if (st.worldIssChime && !isSaver && !incenseShotMode) {
+                if (wc.issPass.overheadNow) {
+                    if (!worldIssChimed) { worldIssChimed = true; world::playIssFlyoverChime(); }
+                } else {
+                    worldIssChimed = false;
+                }
             }
         }
     }
@@ -1102,7 +1110,7 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
                 }
                 if (seg.size() >= 2) g.polyline(seg, false, Color{0.50f, 0.82f, 0.76f, 0.28f}, std::max(0.9f, 1.15f * msc), true);
             }
-            const float uRaw = std::fmod((float)now * 0.045f + (float)ri * 0.27f, 1.0f);
+            const float uRaw = util::phase(now, 0.045, (double)ri * 0.27, 1.0);
             const float u = goingForward ? uRaw : (1.0f - uRaw);
             const float fIdx = u * (float)(r.count - 1);
             const int i0 = std::max(0, std::min(r.count - 2, (int)fIdx));
@@ -1222,7 +1230,7 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
             const float sx = L.x(s.lon, 0), sy = L.y(s.lat);
             if (hitsClockZone(sx, sy)) continue;
             ++drawn;
-            const float spin = (float)now * (s.lat >= 0.0 ? -1.4f : 1.4f);
+            const float spin = util::phase(now, s.lat >= 0.0 ? -1.4 : 1.4);
             g.glow(sx, sy, 20.f * msc, rgb(0x52B8D8), 0.24f);
             g.strokeCircle(sx, sy, 10.f * msc, Color{0.44f, 0.78f, 0.90f, 0.44f}, 1.f);
             for (int arm = 0; arm < 2; ++arm) {
@@ -1261,7 +1269,7 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
             for (const auto& p : qPlaced) if (std::hypot(p.x - qx, p.y - qy) < 52.f * msc) { clash = true; break; }
             if (clash) continue;
             qPlaced.push_back({qx, qy});
-            const float pulse = std::fmod((float)now * 0.42f + (float)qPlaced.size() * 0.31f, 1.f);
+            const float pulse = util::phase(now, 0.42, (double)qPlaced.size() * 0.31, 1.0);
             const float magScale = clamp01((float)((q.mag - 4.0) / 3.5));
             const float maxR = (16.f + 11.f * magScale) * msc;
             g.glow(qx, qy, 9.f * msc, rgb(0xE8B468), 0.34f);
@@ -1300,7 +1308,10 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
         g.glow(sx, sy, 8.5f * msc, s.core, 0.36f);
         g.fillCircle(sx, sy, 2.2f * msc, lerp(s.core, rgb(0xFFFFFF), 0.45f));
         if (!hitsClockZone(sx, sy) && L.mode != LM_PORTRAIT) {
-            const std::wstring lbl = Ws(fmt("%s \xC2\xB7 %.0f KM", el.shortLabel.c_str(), sp.altKm));
+            const bool satStale = world::isOrbitStale(el, now);
+            const std::wstring lbl = satStale
+                ? Ws(fmt("%s \xC2\xB7 APPROX (%dD OLD)", el.shortLabel.c_str(), world::orbitAgeDays(el, now)))
+                : Ws(fmt("%s \xC2\xB7 %.0f KM", el.shortLabel.c_str(), sp.altKm));
             const float sfs = std::max(8.2f, 9.0f * msc);
             float lx = 0, ly = 0; Align la = Align::Left;
             if (placeLabel(sx, sy, 10.f * msc, 11.f * msc, g.textWidth(F_MONO_M, sfs, lbl, 0.08f) + 12.f * msc, 15.f * msc, lx, ly, la)) {
@@ -1318,7 +1329,9 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
         if (sp.valid) {
             const float sx = L.x(sp.lonDeg, 0), sy = L.y(sp.latDeg);
             drawIssIcon(g, sx, sy, hdg, msc);
-            const std::wstring lbl = Ws(fmt("ISS  \xC2\xB7  ALT %.0f KM", sp.altKm));
+            const std::wstring lbl = issStale
+                ? Ws(fmt("ISS  \xC2\xB7  APPROX (%dD OLD)", issAgeDays))
+                : Ws(fmt("ISS  \xC2\xB7  ALT %.0f KM", sp.altKm));
             const float ifs = std::max(8.8f, 10.2f * msc);
             const float badgeW = g.textWidth(F_MONO_M, ifs, lbl, 0.10f) + 21.f * msc;
             float lx = 0, ly = 0; Align la = Align::Left;
@@ -1346,7 +1359,10 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
 
     std::string passShort, passLong;
     if (st.worldSatIss || st.worldCrew) {
-        if (wc.issPass.overheadNow) {
+        if (issStale) {
+            passShort = fmt("ORBIT STALE (%dD OLD)", issAgeDays);
+            passLong  = fmt("ORBIT DATA STALE (%dD OLD \xC2\xB7 OFFLINE)", issAgeDays);
+        } else if (wc.issPass.overheadNow) {
             passShort = fmt("ISS OVERHEAD (EL %.0f\xC2\xB0)", wc.issPass.curElDeg);
             passLong  = fmt("ISS OVERHEAD NOW \xC2\xB7 EL %.0f\xC2\xB0", wc.issPass.curElDeg);
         } else if (wc.issPass.found) {
@@ -1392,21 +1408,22 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
         g.radialEllipse(L.clkX + totW * 0.46f, L.clkBaseY - clkCapH * 0.34f, totW * 0.78f + 58.f * usc, clkCapH * 1.18f + 46.f * usc,
                         0.f, 0.f, {{0.f, Color{0.020f, 0.038f, 0.064f, 0.80f}}, {0.65f, Color{0.020f, 0.038f, 0.064f, 0.38f}}, {1.f, Color{0.f, 0.f, 0.f, 0.f}}});
 
+        const bool haveLiveCrew = st.worldCrew && worldData.crewLive && worldData.crewCount > 0;
         std::vector<std::string> midLines;
-        if (st.worldCrew && st.worldTerminator && w >= 1080) {
+        if (haveLiveCrew && st.worldTerminator && w >= 1080) {
             midLines.push_back(fmt("%d PEOPLE IN ORBIT  \xC2\xB7  %s", worldData.crewCount, util::upper(world::sunriseRegionLabel(subLat, subLon)).c_str()));
         } else {
-            if (st.worldCrew)       midLines.push_back(fmt("%d PEOPLE IN ORBIT RIGHT NOW", worldData.crewCount));
+            if (haveLiveCrew)       midLines.push_back(fmt("%d PEOPLE IN ORBIT RIGHT NOW", worldData.crewCount));
             if (st.worldTerminator) midLines.push_back(util::upper(world::sunriseRegionLabel(subLat, subLon)));
         }
         if (st.worldSolstice)   midLines.push_back(util::upper(world::solsticeNote(now, tzOff, st.geo.lat)));
         if (st.worldTides)      midLines.push_back(util::upper(world::tideStrengthNote(moon)));
         if (st.worldOnThisDay)  midLines.push_back(std::string("ON THIS DAY  \xC2\xB7  ") + util::upper(otd.title));
-        if (midLines.empty())   midLines.push_back("LIVE ORBITAL MONITOR");
+        if (midLines.empty())   midLines.push_back(issStale ? fmt("ORBIT DATA %dD OLD", issAgeDays) : "LIVE ORBITAL MONITOR");
         const size_t midIdx = (size_t)((long long)std::floor(now / 10.0) % (long long)midLines.size());
 
         if (st.worldBreathing) {
-            const float phase = std::fmod((float)now, 10.0f) / 10.0f;
+            const float phase = util::phase(now, 1.0, 0.0, 10.0) / 10.0f;
             const float breath = 0.5f - 0.5f * std::cos(phase * 6.2831853f);
             const float padX = (24.f + 13.f * breath) * usc;
             const float padY = (19.f + 10.f * breath) * usc;
@@ -1518,7 +1535,7 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
 
         // Optional calm 5s-in / 5s-out Breathing Halo framing the header clock cleanly inside the header band
         if (st.worldBreathing) {
-            const float phase = std::fmod((float)now, 10.0f) / 10.0f;
+            const float phase = util::phase(now, 1.0, 0.0, 10.0) / 10.0f;
             const float breath = 0.5f - 0.5f * std::cos(phase * 6.2831853f);
             const float pX = (18.f + 9.f * breath) * usc;
             const float pY = (12.f + 6.f * breath) * usc;
@@ -1574,7 +1591,8 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
             }
 
             // Secondary orbital pass status aligned precisely with the date line!
-            const std::wstring passLine = g.ellipsize(F_MONO_M, dfs, Ws(std::string("NEXT PASS  \xC2\xB7  ") + passShort), maxRightW - 12.f * usc, 0.09f);
+            const std::string passHdr = issStale ? passShort : (std::string("NEXT PASS  \xC2\xB7  ") + passShort);
+            const std::wstring passLine = g.ellipsize(F_MONO_M, dfs, Ws(passHdr), maxRightW - 12.f * usc, 0.09f);
             const float pw = g.textWidth(F_MONO_M, dfs, passLine, 0.09f);
             g.fillCircle(rightX - pw - 9.f * usc, dateY - g.capHeight(F_MONO_M, dfs) * 0.44f, 2.2f * usc, Color{0.95f, 0.80f, 0.52f, 0.94f});
             g.text(F_MONO_M, dfs, rightX, dateY, passLine, Color{0.95f, 0.87f, 0.68f, 0.95f}, Align::Right, 0.09f);
@@ -1593,20 +1611,25 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
         const float cx2 = cx1 + cardW + gap;
 
         // Card 1: ORBITAL TRACK
-        std::wstring orbHero = st.worldSatIss && issCur.valid
-            ? Ws(fmt("ISS  \xC2\xB7  %.0f KM", issCur.altKm))
+        const bool haveLiveCrew = st.worldCrew && worldData.crewLive && worldData.crewCount > 0;
+        std::wstring orbHero = (st.worldSatIss && issCur.valid)
+            ? (issStale ? L"ISS  \xB7  APPROX" : Ws(fmt("ISS  \xC2\xB7  %.0f KM", issCur.altKm)))
             : Ws(passShort);
         std::vector<std::pair<std::wstring, std::wstring>> orbRows;
-        orbRows.push_back({L"NEXT PASS", Ws(wc.issPass.overheadNow
-            ? fmt("EL %.0f\xC2\xB0 NOW", wc.issPass.curElDeg)
-            : stripPrefix(passShort, "ISS IN "))});
-        if (st.worldCrew) {
+        if (issStale) {
+            orbRows.push_back({L"ORBIT AGE", Ws(fmt("%dD OLD (OFFLINE)", issAgeDays))});
+        } else {
+            orbRows.push_back({L"NEXT PASS", Ws(wc.issPass.overheadNow
+                ? fmt("EL %.0f\xC2\xB0 NOW", wc.issPass.curElDeg)
+                : stripPrefix(passShort, "ISS IN "))});
+        }
+        if (haveLiveCrew) {
             orbRows.push_back({L"IN ORBIT", Ws(fmt("%d PEOPLE", worldData.crewCount))});
-        } else if (issCur.valid) {
+        } else if (issCur.valid && !issStale) {
             orbRows.push_back({L"SUB-SAT", Ws(fmtCoordLatLon(issCur.latDeg, issCur.lonDeg))});
         }
         if (issCur.valid) {
-            orbRows.push_back({L"POSITION", Ws(fmtCoordLatLon(issCur.latDeg, issCur.lonDeg))});
+            orbRows.push_back({issStale ? L"APPROX POS" : L"POSITION", Ws(fmtCoordLatLon(issCur.latDeg, issCur.lonDeg))});
         }
         drawObservatoryCard(g, cx0, L.deckY, cardW, L.deckH, usc, deckAlpha,
                             rgb(0xE8C47C), L"ORBITAL TRACK", orbHero, orbRows);
@@ -1709,8 +1732,9 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
         if (tideBrief.find("SPRING") != std::string::npos)      tideBrief = "SPRING TIDES";
         else if (tideBrief.find("NEAP") != std::string::npos)   tideBrief = "NEAP TIDES";
         else                                                    tideBrief = "MODERATE TIDES";
+        const bool haveLiveCrewP = st.worldCrew && worldData.crewLive && worldData.crewCount > 0;
         std::vector<PRow> rows;
-        rows.push_back({L"ORBITAL PASS", Ws(passLong + (st.worldCrew ? fmt("  \xC2\xB7  %d CREW", worldData.crewCount) : "")), rgb(0xE8C47C)});
+        rows.push_back({issStale ? L"ORBIT STATUS" : L"ORBITAL PASS", Ws(passLong + (haveLiveCrewP ? fmt("  \xC2\xB7  %d CREW", worldData.crewCount) : "")), rgb(0xE8C47C)});
         rows.push_back({L"DAWN & TIDES", Ws(dawnReg + (st.worldTides ? ("  \xC2\xB7  " + tideBrief) : "")), rgb(0xE89B62)});
         rows.push_back({L"LOCAL & KP",   Ws(wxCompact + fmt("  \xC2\xB7  KP %.1f", kp)), rgb(0x46C99E)});
         rows.push_back({L"ON THIS DAY",  Ws(util::upper(otd.title)), rgb(0x7FA8CC)});
@@ -1751,7 +1775,7 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
         const bool narrow = (w < 1050);
 
         // Left of center harbor: gold pip + crisp key + bold value
-        const std::wstring lKey = narrow ? L"PASS: " : L"NEXT ORBITAL PASS: ";
+        const std::wstring lKey = issStale ? (narrow ? L"ORBIT: " : L"ORBIT STATUS: ") : (narrow ? L"PASS: " : L"NEXT ORBITAL PASS: ");
         const float lkW = g.textWidth(F_MONO_M, bfs, lKey, 0.08f);
         g.fillCircle(sidePad + 2.5f * usc, bMid - g.capHeight(F_MONO_M, bfs) * 0.44f, 2.2f * usc, Color{0.95f, 0.80f, 0.52f, 0.94f * barVis});
         g.text(F_MONO_M, bfs, sidePad + 10.f * usc, bMid, lKey, bDim, Align::Left, 0.08f);

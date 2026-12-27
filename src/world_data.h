@@ -77,7 +77,7 @@ inline void fillDefaultOrbits(OrbitElem out[SAT_COUNT]);
 struct LiveData {
     OrbitElem sats[SAT_COUNT];
     LiveData() { fillDefaultOrbits(sats); }
-    int crewCount = 10;            // fallback from verified Dec 2026 live snapshot
+    int crewCount = 0;             // populated only when live people-in-space feed succeeds (crewLive == true)
     int issExpedition = 75;
     bool crewLive = false;
     double satsFetched = 0.0;
@@ -103,6 +103,16 @@ inline double parseIsoUtc(const std::string& iso) {
     double ss = 0.0;
     if (std::sscanf(iso.c_str(), "%d-%d-%dT%d:%d:%lf", &y, &mo, &d, &hh, &mm, &ss) < 5) return 0.0;
     return astro::daysFromCivil(y, mo, d) * 86400.0 + hh * 3600.0 + mm * 60.0 + ss;
+}
+
+// Orbit elements drift materially in LEO after ~2 weeks without a fresh CelesTrak GP update.
+inline bool isOrbitStale(const OrbitElem& el, double now, double maxAgeDays = 14.0) {
+    return el.epochUnix <= 0.0 || !std::isfinite(now) || std::fabs(now - el.epochUnix) > maxAgeDays * 86400.0;
+}
+
+inline int orbitAgeDays(const OrbitElem& el, double now) {
+    if (el.epochUnix <= 0.0 || !std::isfinite(now)) return 9999;
+    return std::max(0, (int)std::floor(std::fabs(now - el.epochUnix) / 86400.0));
 }
 
 inline void fillDefaultOrbits(OrbitElem out[SAT_COUNT]) {
@@ -792,8 +802,8 @@ private:
 
     static bool httpGet(const wchar_t* host, const wchar_t* path, std::string& out, const std::atomic<bool>& stop, size_t maxBytes = 2u * 1024u * 1024u) {
         out.clear();
-        HINTERNET hSess = WinHttpOpen(L"Meridian/3.0.5.5", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-        if (!hSess) hSess = WinHttpOpen(L"Meridian/3.0.5.5", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        HINTERNET hSess = WinHttpOpen(L"Meridian/3.0.5.6", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!hSess) hSess = WinHttpOpen(L"Meridian/3.0.5.6", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!hSess) return false;
         WinHttpSetTimeouts(hSess, 6000, 8000, 8000, 12000);
         HINTERNET hConn = WinHttpConnect(hSess, host, INTERNET_DEFAULT_HTTPS_PORT, 0);

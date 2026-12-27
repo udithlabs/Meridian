@@ -1,0 +1,9 @@
+LIBRARY WINMM.dll
+EXPORTS
+PlaySoundW
+waveOutClose
+waveOutOpen
+waveOutPrepareHeader
+waveOutReset
+waveOutUnprepareHeader
+waveOutWrite

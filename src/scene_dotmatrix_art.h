@@ -175,7 +175,7 @@ struct ArtGrid {
         const float bx[3] = {(float)px(0.20f), (float)px(0.50f), (float)px(0.80f)};
         const float by[3] = {10.f, 8.f, 11.f};
         for (int bi = 0; bi < 3; ++bi) {
-            const float cyc = (float)std::fmod(now * 0.72 + bi * 0.37 + (seed % 5) * 0.13, 1.0);
+            const float cyc = util::phase(now, 0.72, bi * 0.37 + (seed % 5) * 0.13, 1.0);
             const float rad = 1.6f + cyc * 9.5f;
             const float fade = (1.f - cyc) * (1.f - cyc);
             const int hue = (bi + seed) % 3;
@@ -258,7 +258,7 @@ inline void renderLandmarkDotMatrix(int idx, double now, ArtGrid& g, bool celebr
                 if (sy >= 2 && sy < waterY - 8) {
                     const uint32_t h = ArtGrid::hashU((unsigned)(gx + 73), (unsigned)gy, (unsigned)(ci + 19));
                     if ((h & 127u) == 0u) {
-                        const float tw = 0.55f + 0.45f * std::sin((float)(now * (1.4 + (h & 7u) * 0.25) + (double)(h & 255u)));
+                        const float tw = 0.55f + 0.45f * std::sin(util::phase(now, 1.4 + (h & 7u) * 0.25, (double)(h & 255u)));
                         g.set(gx, gy, 0.85f * tw, 0.90f * tw, 1.05f * tw);
                     }
                 } else if (isWater) {
@@ -272,14 +272,14 @@ inline void renderLandmarkDotMatrix(int idx, double now, ArtGrid& g, bool celebr
             if (isWater) {
                 // Live gently rippling water reflections below the shoreline
                 const int wy = sy - waterY;
-                const float wave = std::sin((float)(now * 2.15 + (double)wy * 0.95 + (double)sx * 0.14));
+                const float wave = std::sin(util::phase(now, 2.15, (double)wy * 0.95 + (double)sx * 0.14));
                 const int shift = (wave > 0.62f) ? 1 : ((wave < -0.62f) ? -1 : 0);
                 const int sxW = std::max(0, std::min(ART_SRC_W - 1, sx + shift));
                 float r0, g0, b0, r1, g1, b1;
                 sampleSrcRgb(sx, sy, r0, g0, b0);
                 sampleSrcRgb(sxW, sy, r1, g1, b1);
                 const float mix = 0.38f;
-                const float shim = 0.91f + 0.13f * std::sin((float)(now * 2.8 + (double)sx * 0.27 - (double)wy * 0.72));
+                const float shim = 0.91f + 0.13f * std::sin(util::phase(now, 2.8, (double)sx * 0.27 - (double)wy * 0.72));
                 rr = (r0 * (1.f - mix) + r1 * mix) * shim;
                 gg = (g0 * (1.f - mix) + g1 * mix) * shim;
                 bb = (b0 * (1.f - mix) + b1 * mix) * shim;
@@ -298,7 +298,7 @@ inline void renderLandmarkDotMatrix(int idx, double now, ArtGrid& g, bool celebr
                     };
                     if (isDark(sL) && isDark(sR) && isDark(sU) && isDark(sD)) {
                         const uint32_t h = ArtGrid::hashU((unsigned)sx, (unsigned)sy, (unsigned)(ci + 7));
-                        const float tw = 0.74f + 0.34f * std::sin((float)(now * (1.6 + (h & 7u) * 0.30) + (double)(h & 255u)));
+                        const float tw = 0.74f + 0.34f * std::sin(util::phase(now, 1.6 + (h & 7u) * 0.30, (double)(h & 255u)));
                         rr *= tw; gg *= tw; bb *= tw;
                     }
                 }

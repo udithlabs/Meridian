@@ -622,7 +622,7 @@ std::string source(const Holiday& h) {
     if (h.y == 2026) return "Government of Sri Lanka holiday calendar 2026";
     if (h.y == 2027) return "Gazetted public holidays for 2027";
     if (!h.estimated) return "Fixed date";
-    return "Estimated: this year's official list is not published yet";
+    return "Estimated (2028+ omits 5 lunar/festival dates until gazetted; add in holidays.txt)";
 }
 
 } // namespace holiday

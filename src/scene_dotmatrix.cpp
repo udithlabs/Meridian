@@ -465,7 +465,7 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
                     b0 = 0.14f * latGlow;
                     const uint32_t h0 = (uint32_t)(gx * 73856093u ^ gy * 19349663u ^ 0x5A17u);
                     if ((h0 & 31u) == 0u) {
-                        const float sp = std::max(0.f, std::sin((float)(now * 3.4 + (h0 >> 5) * 0.37)));
+                        const float sp = std::max(0.f, std::sin(util::phase(now, 3.4, (double)(h0 >> 5) * 0.37)));
                         const float spark = sp * sp * sp * sp;
                         r0 += spark * 0.45f;
                         g0 += spark * 0.42f;
@@ -517,7 +517,7 @@ void renderExpandedGlobalMap(NewYearState& dm, Ctx& c, const GlobalSolarInfo& so
         }
     }
     if (drawLineOnGrid) {
-        float p = 0.80f + 0.20f * std::sin((float)(now * 3.2));
+        float p = 0.80f + 0.20f * std::sin(util::phase(now, 3.2));
         for (int gy = oy - 1; gy <= oy + mh - 1; ++gy) {
             if (gy >= 0 && gy < dm.mapRows && midCol >= 0 && midCol < dm.mapCols) {
                 int i = gy * dm.mapCols + midCol;
@@ -1224,7 +1224,7 @@ void drawDotMatrixNewYear(Ctx& c, const themes::Pack& /*pk*/, float opacity) {
         int yrGap = 2, yrW = 4 * dW + 3 * yrGap, x0 = (cols - yrW) / 2;
         int yds[4] = {(targetYear / 1000) % 10, (targetYear / 100) % 10, (targetYear / 10) % 10, targetYear % 10};
         g_dm.asciiDigits.stepClockSlots(4, yds, dtF, snapReset, a.st.asciiAnim);
-        float pulse = 0.96f + 0.04f * std::sin((float)(now * 3.0));
+        float pulse = 0.96f + 0.04f * std::sin(util::phase(now, 3.0));
         for (int i = 0; i < 4; ++i) {
             g_dm.asciiDigits.plotAnimatedDigit(g_dm.asciiDigits.slots[i], x0, y0, now, a.st.asciiAnim, MP, emb, pulse);
             x0 += dW + yrGap;
@@ -1364,7 +1364,7 @@ void drawDotMatrixNewYear(Ctx& c, const themes::Pack& /*pk*/, float opacity) {
         const float barW0 = std::max(1.5f, pitch * 0.56f), barH0 = std::max(6.f, trkH - 8.f * s);
         const float barY0 = trkY + (trkH - barH0) * 0.5f;
         const int filledN = (int)std::floor(frac * nBars);
-        const float pulse = 0.72f + 0.28f * std::sin((float)(now * 4.2));
+        const float pulse = 0.72f + 0.28f * std::sin(util::phase(now, 4.2));
         for (int i = 0; i < nBars; ++i) {
             float bx = trkX + bPad + (i + 0.5f) * pitch - barW0 * 0.5f;
             if (i < filledN - 1) {
@@ -1497,7 +1497,7 @@ void drawDotMatrixNewYear(Ctx& c, const themes::Pack& /*pk*/, float opacity) {
     g.vGradientRect(0, 0, W, 62.f * s, mulA(emberize(rgb(0x04070D, 0.86f), emb), op), mulA(emberize(rgb(0x04070D, 0.f), emb), op));
     const float topCy = topY + barH * 0.5f, tfs = clampf(12.f * s, 9.5f, 13.5f);
     const float tcap = g.capHeight(F_MONO_M, tfs);
-    const float pulseL = 0.72f + 0.28f * std::sin((float)(now * 3.5));
+    const float pulseL = 0.72f + 0.28f * std::sin(util::phase(now, 3.5));
     drawHardLedSquare(g, edgeX + 5.f * s, topCy, 3.2f * s, T.goldAccent, withA(T.goldCore, pulseL), true, 0.75f * pulseL, op);
     std::wstring wTitle = Ws(util::fmt("NEW YEAR %04d", targetYear));
     g.text(F_MONO_M, tfs, edgeX + 18.f * s, topCy + tcap * 0.5f, wTitle, mulA(T.pearlInk, op), Align::Left, 0.12f);

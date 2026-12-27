@@ -104,6 +104,35 @@ int main() {
         }
     }
 
+    // Missed alarm threshold after sleep (>10 min past alarmAt -> notice, never late siren)
+    {
+        const double t7 = utc(2026, 1, 15, 12, 0);
+        if (util::isAlarmMissed(t7, t7)) { printf("FAIL missed at +0s\n"); ++fails; }
+        if (util::isAlarmMissed(t7 + 599.0, t7)) { printf("FAIL missed at +599s\n"); ++fails; }
+        if (!util::isAlarmMissed(t7 + 601.0, t7)) { printf("FAIL not missed at +601s\n"); ++fails; }
+        if (!util::isAlarmMissed(t7 + 8 * 3600.0, t7)) { printf("FAIL not missed at +8h\n"); ++fails; }
+        if (util::isAlarmMissed(t7 + 3600.0, 0.0)) { printf("FAIL missed with alarmAt=0\n"); ++fails; }
+    }
+
+    // util::phase precision at large Unix timestamps (~1.8e9s): 60fps animation must step smoothly every frame
+    {
+        const double baseNow = 1800000000.0;
+        float prev = -1.f;
+        int distinct = 0;
+        for (int f = 0; f < 600; ++f) {
+            const double t = baseNow + f / 60.0;
+            const float p = util::phase(t, 3.0);
+            if (!(p >= 0.f && p < 6.283186f)) { printf("FAIL phase range %.6f\n", p); ++fails; break; }
+            if (p != prev) ++distinct;
+            prev = p;
+        }
+        if (distinct < 595) { printf("FAIL phase froze at 1.8e9: only %d/600 distinct\n", distinct); ++fails; }
+        // Scrolling period & negative offset stay inside [0, period)
+        const float sc = util::phase(baseNow + 0.125, 22.0, -50.0, 50.0);
+        if (!(sc >= 0.f && sc < 50.f)) { printf("FAIL phase scroll range %.6f\n", sc); ++fails; }
+        if (util::phase(baseNow, 1.0, 0.0, 0.0) != 0.f) { printf("FAIL phase zero period\n"); ++fails; }
+    }
+
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }

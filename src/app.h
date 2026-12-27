@@ -62,8 +62,8 @@ inline const char* clockFontName(int f) {
 }
 
 // The version shown in Settings > About. Change it here (and in src/app.rc) when you make a new build.
-constexpr const char* MERIDIAN_VERSION = "3.0.5.5";
-constexpr const char* MERIDIAN_CODENAME = "Solstice";
+constexpr const char* MERIDIAN_VERSION = "3.0.5.6";
+constexpr const char* MERIDIAN_CODENAME = "Perihelion";
 // An "edition" is a name for one hand-made line of the app (the Astra Edition is another one). It is shown in Settings > About and in the setup.
 constexpr const char* MERIDIAN_EDITION = "Sonnet Edition";
 
@@ -221,6 +221,7 @@ struct TimerState {
     // alarm
     int alarmMinutes = 7 * 60;              // minutes after local midnight
     bool alarmOn = false; bool ringing = false; double ringStart = 0;
+    bool alarmMissed = false; double alarmMissedAt = 0; // true when alarm passed >10 min late (e.g. after sleep)
     double alarmAt = 0;                     // the instant it rings; 0 = armed but not worked out yet (just loaded)
     int alarmTz = 0;                        // the UTC offset that was in force when alarmAt was worked out
     std::string entry;                      // digits typed so far
@@ -684,7 +685,7 @@ public:
         return timer.swRunning || timer.swElapsed > 0.05;
     }
     bool liveAlarmActive() const {
-        return timer.alarmOn || timer.ringing;
+        return timer.alarmOn || timer.ringing || timer.alarmMissed;
     }
     int liveTimerWidgetCount() const {
         return (liveTimerActive() ? 1 : 0) + (liveStopwatchActive() ? 1 : 0) + (liveAlarmActive() ? 1 : 0);

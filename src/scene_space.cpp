@@ -801,7 +801,7 @@ ShipAt shipAt(const Ctx& c, long long k, float u) {
 
 // @hidden
 void drawShip(Ctx& c, long long k, float u, uint64_t flightId) {
-    Gfx& g = c.g; const float s = c.s, t = (float)c.a.now;
+    Gfx& g = c.g; const float s = c.s;
     const float L = std::floor(std::max(126.f * s, 0.108f * std::min(c.W, c.H * 1.8f)));
     const uint64_t key = mixKey(mixKey(1700, (uint64_t)L), 5);
     const bool ok = ensure(c, gShip, key, [&] { return buildShip(c, L); });
@@ -812,14 +812,14 @@ void drawShip(Ctx& c, long long k, float u, uint64_t flightId) {
     if (env <= 0.01f) return;
     const float cs = std::cos(P.tilt * PI_F / 180.f), sn = std::sin(P.tilt * PI_F / 180.f);
     // silky layered ion trail behind the saucer
-    const float trailLen = std::min(c.W * 0.52f, 520.f * s) * (0.90f + 0.10f * std::sin(t * 28.f));
+    const float trailLen = std::min(c.W * 0.52f, 520.f * s) * (0.90f + 0.10f * std::sin(util::phase(c.a.now, 28.0)));
     const float slope = std::tan(P.tilt * PI_F / 180.f);
     {
         const float lx = -P.side * 0.44f * L, ly = 0.012f * L;
         streak(c, 3, P.x + lx * cs - ly * sn, P.y + lx * sn + ly * cs, P.side, slope, trailLen, 0.82f * env);
     }
     // soft pulsing plasma glow + subtle downward tractor shimmer beneath the hull
-    const float pulse = 0.86f + 0.14f * std::sin(t * 9.5f);
+    const float pulse = 0.86f + 0.14f * std::sin(util::phase(c.a.now, 9.5));
     g.glowEllipse(P.x, P.y + 0.16f * L, 0.50f * L, 0.16f * L, rgb(0x6FFFE4), 0.36f * pulse * env);
     g.glowEllipse(P.x, P.y + 0.28f * L, 0.24f * L, 0.20f * L, rgb(0x7AE8FF), 0.14f * pulse * env);
     if (ok) {
@@ -828,11 +828,12 @@ void drawShip(Ctx& c, long long k, float u, uint64_t flightId) {
     }
     // 11 smooth chasing rim beacons: cyan, violet-magenta, and warm gold
     static const unsigned cols[3] = {0x6FF3FF, 0xE678FF, 0xFFD670};
+    const float beaconPh = util::phase(c.a.now, 14.0);
     for (int i = 0; i < 11; ++i) {
         const float a = PI_F * (0.08f + 0.84f * i / 10.f);
         const float lx = 0.475f * L * std::cos(a), ly = -0.010f * L + 0.072f * L * std::sin(a);
         const float rx = P.x + lx * cs - ly * sn, ry = P.y + lx * sn + ly * cs;
-        const float on = 0.34f + 0.66f * (0.5f + 0.5f * std::sin(t * 14.f - i * 0.82f));
+        const float on = 0.34f + 0.66f * (0.5f + 0.5f * std::sin(beaconPh - i * 0.82f));
         const Color lc = rgb(cols[i % 3]);
         g.glow(rx, ry, 6.0f * s, lc, 0.58f * on * env);
         g.fillCircle(rx, ry, std::max(1.4f, 1.8f * s), withA(lc, clamp01(on * env)));

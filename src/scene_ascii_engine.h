@@ -1397,7 +1397,7 @@ struct TypoAsciiEngine {
             if (ch0 < 'A' || ch0 > 'Z') continue;
             const auto& fld = upperFields[ch0 - 'A'];
             if (fld.empty()) continue;
-            float wave = 0.80f + 0.20f * std::sin((float)(now * 3.4 - ci * 0.42));
+            float wave = 0.80f + 0.20f * std::sin(util::phase(now, 3.4, -(double)ci * 0.42));
             for (int dy = 0; dy < 9; ++dy) {
                 for (int dx = 0; dx < 8; ++dx) {
                     float sum = 0.f;
@@ -2337,7 +2337,7 @@ struct AsciiWeatherWidget {
                 else if (u < 0.70f) plotCell(ix, WROWS - 1, 'o', rc, 0.82f, emb, false);
                 else { plotCell(ix - 1, WROWS - 1, '(', rc, 0.55f, emb, false); plotCell(ix + 1, WROWS - 1, ')', rc, 0.55f, emb, false); }
             }
-            float drift = std::sin((float)(now * 0.65)) * 1.4f;
+            float drift = std::sin(util::phase(now, 0.65)) * 1.4f;
             drawSculptedCloud(3.f - drift * 0.5f, 0.f, false, rgb(0x4D6788), rgb(0x2B405A), rgb(0x1E2F46), 0.75f, emb, skyFlash * 0.6f);
             drawSculptedCloud(21.f + drift * 0.5f, 0.f, false, rgb(0x4D6788), rgb(0x2B405A), rgb(0x1E2F46), 0.75f, emb, skyFlash * 0.6f);
             drawSculptedCloud(6.5f + drift, 0.2f, true, rgb(0x9AB4D2), rgb(0x526D90), rgb(0x324B6B), 0.96f, emb, skyFlash);
@@ -2358,12 +2358,12 @@ struct AsciiWeatherWidget {
                 }
             }
         } else if (mode == WxKind::SunnyDay) {
-            const float cx = 17.5f, cy = 5.0f, rot = (float)(now * 0.55);
-            const float pulse = 0.5f + 0.5f * std::sin((float)(now * 3.0)), outerR = 5.6f + sunFlare * 3.4f;
+            const float cx = 17.5f, cy = 5.0f, rot = util::phase(now, 0.55);
+            const float pulse = 0.5f + 0.5f * std::sin(util::phase(now, 3.0)), outerR = 5.6f + sunFlare * 3.4f;
             for (int i = 0; i < 12; ++i) {
-                float mx = std::fmod((float)(hashU((unsigned)i, 7u, 1u) % WCOLS) + (float)now * (0.4f + (i % 3) * 0.25f), (float)WCOLS);
+                float mx = util::phase(now, 0.4 + (i % 3) * 0.25, (double)(hashU((unsigned)i, 7u, 1u) % WCOLS), (double)WCOLS);
                 int my = 1 + (int)(hashU((unsigned)i, 19u, 2u) % (WROWS - 3));
-                plotCell((int)mx, my, 0x00B7u, rgb(0xFFCA72), 0.30f + 0.35f * std::sin((float)(now * 2.2 + i * 1.4)), emb, true);
+                plotCell((int)mx, my, 0x00B7u, rgb(0xFFCA72), 0.30f + 0.35f * std::sin(util::phase(now, 2.2, i * 1.4)), emb, true);
             }
             for (int gy = 0; gy < WROWS - 1; ++gy) {
                 for (int gx = 0; gx < WCOLS; ++gx) {
@@ -2394,9 +2394,10 @@ struct AsciiWeatherWidget {
                     }
                 }
             }
+            const float sunShimPh = util::phase(now, 3.6);
             for (int gx = 4; gx < WCOLS - 4; ++gx) {
                 float gl = clampf(1.f - std::fabs((float)gx - cx) / 13.f, 0.f, 1.f);
-                float sh = 0.5f + 0.5f * std::sin((float)(now * 3.6 + gx * 0.7));
+                float sh = 0.5f + 0.5f * std::sin(sunShimPh + gx * 0.7f);
                 uint32_t wch = (gl * sh > 0.65f) ? '=' : ((gl * sh > 0.32f) ? '~' : '-');
                 plotCell(gx, WROWS - 1, wch, lerp(rgb(0x704820), rgb(0xFFD270), gl * sh), 0.35f + gl * 0.55f, emb, true);
             }
@@ -2405,12 +2406,12 @@ struct AsciiWeatherWidget {
             const bool showers = (mode == WxKind::RainShowers);
             if (showers) {
                 // Warm golden sunbreak peeking from the upper-right sky behind broken shower clouds!
-                const float sx = 28.f, sy = 2.0f;
+                const float sx = 28.f, sy = 2.0f, sRot = util::phase(now, 0.6);
                 for (int gy = 0; gy < 6; ++gy) {
                     for (int gx = 20; gx < WCOLS; ++gx) {
                         float d = std::hypot((gx - sx) * 0.68f, (gy - sy));
                         if (d < 2.0f) plotCell(gx, gy, d < 1.0f ? '@' : '#', rgb(0xFFE088), 0.86f, emb, true);
-                        else if (d < 4.0f + sunFlare * 1.8f && std::cos((std::atan2((float)gy - sy, (gx - sx) * 0.68f) - (float)now * 0.6f) * 6.f) > 0.55f)
+                        else if (d < 4.0f + sunFlare * 1.8f && std::cos((std::atan2((float)gy - sy, (gx - sx) * 0.68f) - sRot) * 6.f) > 0.55f)
                             plotCell(gx, gy, 0x00B7u, rgb(0xFFC45C), 0.55f, emb, true);
                     }
                 }
@@ -2447,7 +2448,7 @@ struct AsciiWeatherWidget {
                 else if (u < 0.68f) plotCell(ix, WROWS - 1, 'o', rc, 0.78f, emb, false);
                 else { plotCell(ix - 1, WROWS - 1, '(', rc, 0.52f, emb, false); plotCell(ix + 1, WROWS - 1, ')', rc, 0.52f, emb, false); }
             }
-            float drift = std::sin((float)(now * 0.55)) * 1.8f;
+            float drift = std::sin(util::phase(now, 0.55)) * 1.8f;
             if (!drizzle && !showers) {
                 drawSculptedCloud(2.f - drift * 0.4f, 0.f, false, rgb(0x7DA2C6), rgb(0x426182), rgb(0x2C4562), 0.72f, emb);
                 drawSculptedCloud(22.f + drift * 0.4f, 0.f, false, rgb(0x7DA2C6), rgb(0x426182), rgb(0x2C4562), 0.72f, emb);
@@ -2485,7 +2486,7 @@ struct AsciiWeatherWidget {
                 float u = rp.age / rp.maxAge; int ix = (int)std::lround(rp.x);
                 plotCell(ix, WROWS - 1, u < 0.5f ? '*' : '+', rgb(0xD8F8FF), (1.f - u) * 0.92f, emb, false);
             }
-            float drift = std::sin((float)(now * 0.65)) * 1.6f;
+            float drift = std::sin(util::phase(now, 0.65)) * 1.6f;
             drawSculptedCloud(6.0f + drift, 0.f, true, rgb(0xD2EAFA), rgb(0x769EC2), rgb(0x4A6D90), 0.95f, emb);
         } else if (mode == WxKind::Hail) {
             // Glacier-bright faceted hailstones with real parabolic ground bounces and ice shard sparks!
@@ -2539,7 +2540,7 @@ struct AsciiWeatherWidget {
                     plotCell(ix + 1, WROWS - 2, 0x00B7u, rgb(0xB8F0FF), (1.f - u) * 0.85f, emb, false);
                 }
             }
-            float drift = std::sin((float)(now * 0.7)) * 1.4f;
+            float drift = std::sin(util::phase(now, 0.7)) * 1.4f;
             drawSculptedCloud(2.5f - drift * 0.4f, 0.f, false, rgb(0x7498BA), rgb(0x3B5978), rgb(0x253B54), 0.78f, emb);
             drawSculptedCloud(21.5f + drift * 0.4f, 0.f, false, rgb(0x7498BA), rgb(0x3B5978), rgb(0x253B54), 0.78f, emb);
             drawSculptedCloud(6.5f + drift, 0.f, true, rgb(0xB8D8F4), rgb(0x5A7EA0), rgb(0x365270), 0.96f, emb);
@@ -2547,11 +2548,12 @@ struct AsciiWeatherWidget {
             // Driving whiteout horizontal-diagonal snowstorm + curling spindrift ground gusts + hover cyclone!
             for (int ribbon = 0; ribbon < 3; ++ribbon) {
                 float ry = 2.5f + ribbon * 3.2f;
-                float headX = (float)WCOLS - std::fmod((float)now * (22.f + ribbon * 5.f) + ribbon * 13.f, (float)(WCOLS + 14)) + 4.f;
+                float headX = (float)WCOLS - util::phase(now, 22.0 + ribbon * 5.0, ribbon * 13.0, (double)(WCOLS + 14)) + 4.f;
+                const float ribPh = util::phase(now, 6.0, (double)ribbon);
                 for (int k = 0; k < 12; ++k) {
                     float px0 = headX + k;
                     if (px0 < 0.f || px0 >= WCOLS) continue;
-                    float py0 = ry + std::sin(px0 * 0.30f + (float)now * 6.f + ribbon) * 0.75f;
+                    float py0 = ry + std::sin(px0 * 0.30f + ribPh) * 0.75f;
                     float f = 1.f - (float)k / 12.f;
                     plotCell((int)std::lround(px0), clampi((int)std::lround(py0), 0, WROWS - 2),
                              (f > 0.55f) ? '=' : '~', rgb(0xD8F2FF), f * 0.52f, emb, false);
@@ -2575,8 +2577,9 @@ struct AsciiWeatherWidget {
                 float a = (p.depth == 0) ? 0.45f : ((p.depth == 1) ? 0.78f : 0.98f);
                 plotCell(gx, gy, p.ch, (p.depth == 2) ? rgb(0xFFFFFF) : rgb(0xBCE8FF), a, emb, false);
             }
+            const float blizPh = util::phase(now, 7.5);
             for (int gx = 0; gx < WCOLS; ++gx) {
-                float driftW = std::sin(gx * 0.38f + (float)now * 7.5f);
+                float driftW = std::sin(gx * 0.38f + blizPh);
                 plotCell(gx, WROWS - 1, driftW > 0.3f ? '~' : ((gx % 3 == 0) ? '*' : '='), rgb(0xCFEFFF), 0.78f, emb, true);
             }
         } else if (mode == WxKind::PartlyNight) {
@@ -2584,7 +2587,7 @@ struct AsciiWeatherWidget {
             for (int i = 0; i < 24; ++i) {
                 int sx = (int)(hashU((unsigned)i, 17u, 5u) % (unsigned)WCOLS);
                 int sy = (int)(hashU((unsigned)i, 31u, 9u) % (unsigned)(WROWS - 2));
-                float tw = 0.30f + 0.70f * std::sin((float)(now * (1.4 + (i % 4) * 0.6) + i * 1.7));
+                float tw = 0.30f + 0.70f * std::sin(util::phase(now, 1.4 + (i % 4) * 0.6, i * 1.7));
                 uint32_t sch = (tw > 0.82f) ? '*' : ((tw > 0.56f) ? '+' : 0x00B7u);
                 plotCell(sx, sy, sch, (i % 3 == 0) ? rgb(0xFFE6A8) : rgb(0x98CEFF), tw * (0.65f + cloudPart * 0.35f), emb, true);
             }
@@ -2600,7 +2603,7 @@ struct AsciiWeatherWidget {
                     }
                 }
             }
-            float drift = std::sin((float)(now * 0.62)) * 1.2f, spread = cloudPart * 6.5f;
+            float drift = std::sin(util::phase(now, 0.62)) * 1.2f, spread = cloudPart * 6.5f;
             drawSculptedCloud(3.5f - spread + drift, 5.4f, true, rgb(0x8EB2D8), rgb(0x476588), rgb(0x2B415C), 0.95f, emb);
             drawSculptedCloud(19.0f + spread - drift * 0.7f, 6.4f, false, rgb(0x7B9EC4), rgb(0x3D5878), rgb(0x253850), 0.92f, emb);
         } else if (mode == WxKind::Overcast) {
@@ -2617,8 +2620,8 @@ struct AsciiWeatherWidget {
                     }
                 }
             }
-            float d1 = std::sin((float)(now * 0.42)) * 2.2f;
-            float d2 = std::cos((float)(now * 0.35)) * 1.8f;
+            float d1 = std::sin(util::phase(now, 0.42)) * 2.2f;
+            float d2 = std::cos(util::phase(now, 0.35)) * 1.8f;
             float spread = cloudPart * 5.2f;
             drawSculptedCloud(0.5f - spread + d2, 0.2f, true, rgb(0x7C96B2), rgb(0x475E78), rgb(0x2D3F54), 0.88f, emb);
             drawSculptedCloud(13.5f + spread - d2 * 0.8f, 0.5f, true, rgb(0x86A0BC), rgb(0x4E6680), rgb(0x32465C), 0.88f, emb);
@@ -2630,7 +2633,7 @@ struct AsciiWeatherWidget {
             for (int i = 0; i < 34; ++i) {
                 int sx = (int)(hashU((unsigned)i, 11u, 3u) % (unsigned)WCOLS);
                 int sy = (int)(hashU((unsigned)i, 29u, 7u) % (unsigned)(WROWS - 1));
-                float tw = 0.35f + 0.65f * std::sin((float)(now * (1.5 + (i % 5) * 0.55) + i * 1.9));
+                float tw = 0.35f + 0.65f * std::sin(util::phase(now, 1.5 + (i % 5) * 0.55, i * 1.9));
                 uint32_t sch = (tw > 0.86f) ? '*' : ((tw > 0.64f) ? '+' : ((tw > 0.44f) ? 0x00B0u : 0x00B7u));
                 plotCell(sx, sy, sch, (i % 4 == 0) ? rgb(0xFFE6A8) : rgb(0x98D2FF), tw * 0.88f, emb, true);
             }
@@ -2663,9 +2666,10 @@ struct AsciiWeatherWidget {
                     }
                 }
             }
+            const float nightShimPh = util::phase(now, 2.4);
             for (int gx = 6; gx < WCOLS - 6; ++gx) {
                 float gl = clampf(1.f - std::fabs((float)gx - mx0) / 11.f, 0.f, 1.f);
-                float sh = 0.5f + 0.5f * std::sin((float)(now * 2.4 + gx * 0.6));
+                float sh = 0.5f + 0.5f * std::sin(nightShimPh + gx * 0.6f);
                 uint32_t wch = (gl * sh > 0.62f) ? '=' : ((gl * sh > 0.30f) ? '~' : '-');
                 plotCell(gx, WROWS - 1, wch, lerp(rgb(0x28486A), rgb(0xFFE4A4), gl * sh), 0.32f + gl * 0.56f, emb, true);
             }
@@ -2691,24 +2695,26 @@ struct AsciiWeatherWidget {
                     plotCell(gx, gy, p.ch, (p.depth == 2) ? rgb(0xF0FAFF) : rgb(0x9ED8F8), a, emb, false);
                 }
             }
+            const long long glintTick = (long long)std::floor(now * 3.0);
             for (int gx = 0; gx < WCOLS; ++gx) {
                 float bank = 0.5f + 0.5f * std::sin(gx * 0.28f);
                 if (bank > 0.58f) plotCell(gx, WROWS - 2, (gx % 5 == 0) ? (uint32_t)'*' : (uint32_t)'~', rgb(0xB8E2FA), 0.55f, emb, true);
-                bool glint = (((int)(now * 3.0) + gx * 7) % 13) == 0;
+                bool glint = ((((glintTick + gx * 7LL) % 13LL) + 13LL) % 13LL) == 0;
                 plotCell(gx, WROWS - 1, glint ? (uint32_t)'*' : ((gx % 2 == 0) ? (uint32_t)'_' : (uint32_t)'~'),
                          glint ? rgb(0xFFFFFF) : rgb(0x88C8EE), glint ? 0.92f : 0.68f, emb, true);
             }
-            float drift = std::sin((float)(now * 0.5)) * 1.5f;
+            float drift = std::sin(util::phase(now, 0.5)) * 1.5f;
             drawSculptedCloud(6.5f + drift, 0.f, true, rgb(0xE8F6FF), rgb(0x9AC4E2), rgb(0x6B95B8), 0.94f, emb);
         } else if (mode == WxKind::PartlyCloudy) {
-            const float sx = 18.0f, sy = 3.8f, rot = (float)(now * 0.55), rayR = 4.5f + cloudPart * 2.8f;
+            const float sx = 18.0f, sy = 3.8f, rot = util::phase(now, 0.55), rayR = 4.5f + cloudPart * 2.8f;
+            const float beamPh = util::phase(now, 3.0);
             for (int gy = 5; gy < WROWS; ++gy) {
                 float beamCenter = sx - (gy - sy) * 0.55f, halfW = 1.8f + cloudPart * 3.8f;
                 for (int gx = 0; gx < WCOLS; ++gx) {
                     float d = std::fabs((float)gx - beamCenter);
                     if (d < halfW) {
                         float intensity = (1.f - d / halfW) * (0.35f + cloudPart * 0.55f);
-                        float sh = 0.7f + 0.3f * std::sin((float)(now * 3.0 - gy * 0.6 + gx * 0.4));
+                        float sh = 0.7f + 0.3f * std::sin(beamPh - gy * 0.6f + gx * 0.4f);
                         uint32_t bch = (intensity > 0.58f) ? '/' : ((intensity > 0.30f) ? ':' : 0x00B7u);
                         plotCell(gx, gy, bch, rgb(0xFFD678), intensity * sh * 0.78f, emb, true);
                     }
@@ -2722,7 +2728,7 @@ struct AsciiWeatherWidget {
                         plotCell(gx, gy, '*', rgb(0xFFCC64), clampf(1.f - (dist - 2.2f) / (rayR - 2.2f), 0.28f, 0.92f), emb, true);
                 }
             }
-            float drift = std::sin((float)(now * 0.7)) * 1.1f, spread = cloudPart * 6.0f;
+            float drift = std::sin(util::phase(now, 0.7)) * 1.1f, spread = cloudPart * 6.0f;
             drawSculptedCloud(3.5f - spread + drift, 5.2f, true, rgb(0xE2F0FF), rgb(0x88ACC8), rgb(0x527396), 0.96f, emb);
             drawSculptedCloud(19.5f + spread - drift * 0.7f, 6.2f, false, rgb(0xCEE2F6), rgb(0x7496B8), rgb(0x456384), 0.92f, emb);
         } else if (mode == WxKind::FogMist) {
@@ -2734,9 +2740,10 @@ struct AsciiWeatherWidget {
                 if (d < 7.5f) plotCell(sx, sy, (i & 1) ? '*' : '+', rgb(0xFFE6A8), (1.f - d / 7.5f) * 0.92f, emb, false);
             }
             for (int gy = 1; gy < WROWS; ++gy) {
-                float speed = (gy % 3 == 0) ? 1.8f : ((gy % 3 == 1) ? -1.2f : 0.9f);
+                double speed = (gy % 3 == 0) ? 1.8 : ((gy % 3 == 1) ? -1.2 : 0.9);
+                const float rowPh = util::phase(now, speed, gy * 1.15);
                 for (int gx = 0; gx < WCOLS; ++gx) {
-                    float wave = 0.5f + 0.5f * std::sin((float)gx * 0.28f + (float)now * speed + gy * 1.15f);
+                    float wave = 0.5f + 0.5f * std::sin((float)gx * 0.28f + rowPh);
                     float dCur = hov ? std::hypot((float)gx - lx, (float)gy - ly) : 99.f;
                     float clearFactor = (dCur < 7.0f) ? clampf(dCur / 7.0f, 0.12f, 1.f) : 1.f;
                     float dens = wave * clearFactor * (0.45f + 0.55f * ((float)gy / (float)WROWS));
@@ -2750,12 +2757,13 @@ struct AsciiWeatherWidget {
             // Sweeping aerodynamic ASCII wind ribbons + tumbling motes bending smoothly around hovered cursor!
             for (int stream = 0; stream < 5; ++stream) {
                 float baseY = 1.6f + stream * 2.15f;
-                float spd = 16.f + (stream % 3) * 7.f;
-                float headX = std::fmod((float)now * spd + stream * 9.5f, (float)(WCOLS + 16)) - 8.f;
+                double spd = 16.0 + (stream % 3) * 7.0;
+                float headX = util::phase(now, spd, stream * 9.5, (double)(WCOLS + 16)) - 8.f;
+                const float windPh = util::phase(now, -4.5, (double)stream);
                 for (int k = 0; k < 14; ++k) {
                     float px0 = headX - k;
                     if (px0 < 0.f || px0 >= WCOLS) continue;
-                    float py0 = baseY + std::sin(px0 * 0.26f - (float)now * 4.5f + stream) * 0.85f;
+                    float py0 = baseY + std::sin(px0 * 0.26f + windPh) * 0.85f;
                     if (hov) {
                         float dx = px0 - lx, dy = py0 - ly, d = std::hypot(dx, dy);
                         if (d < 6.5f) py0 += ((dy >= 0.f ? 1.f : -1.f) * (1.f - d / 6.5f) * 2.4f);
@@ -2784,19 +2792,22 @@ struct AsciiWeatherWidget {
             for (int i = 0; i < 20; ++i) {
                 int sx = (int)(hashU((unsigned)i, 41u, 3u) % (unsigned)WCOLS);
                 int sy = (int)(hashU((unsigned)i, 17u, 5u) % (unsigned)(WROWS - 2));
-                float tw = 0.30f + 0.55f * std::sin((float)(now * 2.0 + i * 2.1));
+                float tw = 0.30f + 0.55f * std::sin(util::phase(now, 2.0, i * 2.1));
                 plotCell(sx, sy, 0x00B7u, rgb(0x98C8F0), tw * 0.65f, emb, false);
             }
+            const float aurPh1 = util::phase(now, -1.4);
+            const float aurPh2 = util::phase(now, 0.9);
+            const float aurShimPh = util::phase(now, 3.8);
             for (int gx = 0; gx < WCOLS; ++gx) {
                 float u = (float)gx / (float)WCOLS;
-                float curtain = std::sin(u * 9.5f - (float)now * 1.4f) * 0.55f + std::sin(u * 17.f + (float)now * 0.9f) * 0.45f;
+                float curtain = std::sin(u * 9.5f + aurPh1) * 0.55f + std::sin(u * 17.f + aurPh2) * 0.45f;
                 float hoverBoost = hov ? clampf(1.f - std::fabs((float)gx - lx) / 7.5f, 0.f, 1.f) : 0.f;
                 int topY = clampi((int)std::lround(1.5f + curtain * 1.6f - hoverBoost * 1.2f), 0, 5);
                 int botY = clampi((int)std::lround(7.5f + curtain * 1.8f + hoverBoost * 1.2f), 4, WROWS - 2);
                 for (int gy = topY; gy <= botY; ++gy) {
                     float vf = (float)(gy - topY) / (float)std::max(1, botY - topY);
                     float env = std::sin(vf * PI_F);
-                    float shimmer = 0.55f + 0.45f * std::sin((float)now * 3.8f + gx * 0.55f - gy * 0.45f);
+                    float shimmer = 0.55f + 0.45f * std::sin(aurShimPh + gx * 0.55f - gy * 0.45f);
                     float a = clampf(env * shimmer * (0.72f + hoverBoost * 0.42f), 0.f, 1.f);
                     Color ac = (vf < 0.35f)
                         ? lerp(rgb(0xA45BFF), rgb(0x46D4FF), vf / 0.35f)

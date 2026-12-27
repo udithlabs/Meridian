@@ -1,0 +1,4 @@
+LIBRARY d2d1.dll
+EXPORTS
+D2D1CreateFactory
+D2D1MakeRotateMatrix

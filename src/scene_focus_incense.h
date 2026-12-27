@@ -256,7 +256,17 @@ struct DynGL {
     }
 
     bool loadBase() {
-        if (!mod) mod = LoadLibraryW(L"opengl32.dll");
+        if (!mod) {
+            mod = LoadLibraryExW(L"opengl32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (!mod && GetLastError() == ERROR_INVALID_PARAMETER) {
+                wchar_t sysDir[MAX_PATH]{};
+                const UINT n = GetSystemDirectoryW(sysDir, MAX_PATH);
+                if (n > 0 && n < MAX_PATH) {
+                    const std::wstring full = std::wstring(sysDir, n) + L"\\opengl32.dll";
+                    mod = LoadLibraryW(full.c_str());
+                }
+            }
+        }
         if (!mod) return false;
         bool ok = true;
         ok &= loadDll(wglCreateContext,     "wglCreateContext");

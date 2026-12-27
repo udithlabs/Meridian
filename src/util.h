@@ -113,6 +113,17 @@ inline double localMidnight(double unixSec, int tzOffSec) {
     return days * 86400.0 - tzOffSec;
 }
 
+// Wraps (now * rate + offset) into [0, period) in double precision before converting to float,
+// preventing 32-bit float precision loss on large Unix timestamps (~1.8e9s has a 128s float ULP).
+inline float phase(double now, double rate, double offset = 0.0, double period = 6.283185307179586) {
+    if (!std::isfinite(now) || !std::isfinite(rate) || !std::isfinite(offset) || !std::isfinite(period) || period <= 0.0) return 0.f;
+    double r = std::fmod(now * rate, period);
+    r = std::fmod(r + std::fmod(offset, period), period);
+    if (r < 0.0) r += period;
+    if (r >= period) r = 0.0;
+    return (float)r;
+}
+
 // ---------------- calendar dates and times typed by a person (settings, countdowns, theme files)
 // One strict checker for all of them: an impossible date such as 31 February or 99:99 is refused, never "fixed" into some other day.
 inline bool isLeapYear(int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
@@ -177,6 +188,12 @@ inline bool adjustAlarmForClockStep(double now, double step, int alarmMinutes, d
         return true;
     }
     return false;
+}
+
+// True when a wall-clock alarm passed more than graceSec (default 10 min) ago (e.g. PC slept past the alarm),
+// so Meridian shows a calm missed-alarm notice instead of ringing hours late.
+inline bool isAlarmMissed(double now, double alarmAt, double graceSec = 600.0) {
+    return alarmAt > 0.0 && (now - alarmAt) > graceSec;
 }
 
 // A date at the start of some text: "2027-03-14 Exam" (happens once) or "12-25 Christmas" (every year: y comes back 0). Returns how many

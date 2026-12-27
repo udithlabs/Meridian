@@ -27,8 +27,8 @@ static const wchar_t* DESKTOP_KEY   = L"Control Panel\\Desktop";
 static const wchar_t* BACKUP_KEY    = L"Software\\Meridian\\ScreenSaverBackup";
 static const wchar_t* APP_KEY       = L"Software\\Meridian";
 static const wchar_t* SAVER_KEY     = L"Software\\Meridian\\Saver";      // SleepAfterMinutes lives here; Meridian reads it when it runs as the screen saver
-static const char* APP_VERSION      = "3.0.5.5";
-static const wchar_t* APP_CODENAME  = L"Solstice";
+static const char* APP_VERSION      = "3.0.5.6";
+static const wchar_t* APP_CODENAME  = L"Perihelion";
 
 // ------------------------------------------------------------------ small helpers
 static std::string narrow(const std::wstring& w) {

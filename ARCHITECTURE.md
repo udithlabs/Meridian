@@ -1,14 +1,15 @@
 # Meridian Architecture Index
 
 ## 1. Overview & Tech Stack
-- **App:** Meridian `3.0.5.5` "Solstice" (Sonnet Edition) — native Windows always-on sky clock, screensaver (`.scr`), and single-file setup installer.
-- **Core Stack:** C++17, Win32, Direct2D, DirectWrite, WIC, OpenGL 3.3 (dynamic `opengl32.dll` load for Incense Focus), WinHTTP, Windows Media Foundation (dynamic load), `winmm` (`waveOut`), `ktmw32` (installer).
-- **Toolchain:** MinGW-w64 `g++ 13.2.0` (`-std=c++17 -O2 -static -mwindows`, 0 external DLLs), `windres`, and Python `3.13.7` (installer packing & offline theme generators).
+- **App:** Meridian `3.0.5.6` "Perihelion" (Sonnet Edition) — native Windows always-on sky clock, screensaver (`.scr`), and single-file setup installer.
+- **Core Stack:** C++17, Win32, Direct2D, DirectWrite, WIC, OpenGL 3.3 / GLSL (System32-strict `opengl32.dll` load for Incense Focus), WinHTTP, Windows Media Foundation (System32-strict load), `winmm` (`waveOut`), `ktmw32` (installer). Non-KnownDLL system imports (`d2d1`, `dwmapi`, `DWrite`, `ktmw32`, `WINHTTP`, `WINMM`) are delay-loaded via `src/delay/*.def` + `src/dll_guard.h`.
+- **Language Policy:** Not restricted to C++17 — other languages (e.g., Rust, Zig, C, GLSL/HLSL, Python, Go, JS/TS) are explicitly permitted whenever more efficient, safer, or cleaner for a module, tool, asset pipeline, or new feature, while preserving Meridian's zero-bundled-DLL standalone Windows delivery (e.g., via static libraries / C-ABI FFI, compiled shaders, or build-time generation).
+- **Toolchain:** MinGW-w64 `g++ 13.2.0` (`-std=c++17 -O2 -static -mwindows`, 0 bundled DLLs), `windres`, `dlltool`, and Python `3.13.7` (installer packing & offline theme generators).
 
 ## 2. Commands & Config Paths
 - **App Release Build:** `cmd /c "set MERIDIAN_WERROR=1 && build.bat"` (POSIX cross-build: `./build.sh`). Output: `Meridian.exe`.
 - **Dev Build & Headless Shot/Bench:** `set MERIDIAN_DEV=1` then `build.bat` -> `build-dev/Meridian-dev.exe --shot out.png --size 1920x1080 --tz +5:30 --time "2026-12-13 15:35:00" --pack newyear` (or `--bench`). Never ship `build-dev/`.
-- **Installer Build:** `cmd /c "setup\build-setup.bat"` (runs `setup/pack.py`, packs 44 files -> `setup/Meridian-Setup-3.0.5.5.exe`; POSIX: `setup/build.sh`).
+- **Installer Build:** `cmd /c "setup\build-setup.bat"` (runs `setup/pack.py`, packs 44 files -> `setup/Meridian-Setup-3.0.5.6.exe`; POSIX: `setup/build.sh`).
 - **Tests & Audits:** Portable unit suite (21 tests, Linux/macOS & Windows MinGW): `bash tests/run_all.sh`. Windows audit suite (12 groups): compile & run `tests/audit_300_test.cpp` with `build/*.o`. Wine smoke: `tests/smoke_wine.sh`.
 - **Screensaver Scripts:** `Install-ScreenSaver.bat`, `Remove-ScreenSaver.bat` (installs/removes `Meridian.scr` copy).
 - **Key Config/Manifest/Build Paths:** `src/app.h` (version/enums/state), `src/app.rc` & `src/resource.h` (RCDATA/VERSIONINFO), `assets/app.manifest`, `setup/setup.rc`, `setup/resource.h`, `setup/setup.manifest`, `setup/payload.h`, `build.bat`, `build.sh`, `setup/build-setup.bat`, `setup/pack.py`, `.github/workflows/build.yml`, `themes/{newyear,halloween,_template}/theme.json`.
@@ -49,7 +50,7 @@
 - `src/quakes.h` (204) / `src/quakes.cpp` (194): Opt-in USGS GeoJSON quake poller & local Haversine filter (`quakes::Poller`).
 - `src/glassfx.h` (440) / `src/dockanim.h` (159) / `src/reveal.h` (62): Button/card spring-ripple physics, dock morph, saver reveal math.
 - `src/textedit.h` (259) / `src/textesc.h` (23) / `src/util.h` (249) / `src/minijson.h` (159): UTF-8 field editor, note escaping, INI/time helpers, strict JSON parser.
-- `src/daily.h` (51) / `src/clockguard.h` (37) / `src/resource.h` (17): Once-a-day schedule, wall-clock step guard, RCDATA IDs.
+- `src/daily.h` (51) / `src/clockguard.h` (37) / `src/resource.h` (18) / `src/dll_guard.h` (49) / `src/delay/*.def`: Once-a-day schedule, wall-clock step guard, RCDATA IDs, System32-only DLL search & delay-load notify hook + `.def` tables.
 - `setup/setup_main.cpp` (2772): Direct2D installer/uninstaller wizard (`WinMain`, `SetupOperation`, 8 `Page` states).
 - `setup/install.h` (194) / `setup/install.cpp` (3950): File install, shortcuts, registry, transactional rollback, silent `/S` (`inst::*`).
 - `setup/payload.h` (188) / `setup/inflate.h` (166) / `setup/pathcheck.h` (50) / `setup/resource.h` (13): `MPK1` unpacker, RFC 1951 inflate/CRC32, path check, IDs.

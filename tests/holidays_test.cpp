@@ -19,6 +19,7 @@ int main() {
     auto base28 = forYear(2028);
     auto base26 = forYear(2026);
     for (const auto& h : base28) CHECK(!h.custom);
+    CHECK(find(base28, H_DURUTHU) && source(*find(base28, H_DURUTHU)).find("omits 5") != std::string::npos);
     CHECK(find(base26, H_POSON) && find(base26, H_POSON)->m == 6 && find(base26, H_POSON)->d == 29);
 
     // the example file the app writes must read back as "no lines, no problems"

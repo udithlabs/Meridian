@@ -1792,6 +1792,8 @@ float drawLiveTimerWidget(Ctx& c, float x, float y, float maxW, bool centered) {
         }
         if (a.timer.ringing) {
             sl.label = L"ALARM RINGING";
+        } else if (a.timer.alarmMissed) {
+            sl.label = L"ALARM \u00B7 MISSED";
         } else if (a.timer.alarmAt > 0.0) {
             const double left = std::max(0.0, a.timer.alarmAt - a.now);
             const int tm = (int)(left / 60.0);

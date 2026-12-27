@@ -7,6 +7,7 @@ cd "$(dirname "$0")"
 APP=${1:-..}; LIC=${2:-$APP/licenses}
 CXX=${CXX:-x86_64-w64-mingw32-g++-posix}
 RC=${RC:-x86_64-w64-mingw32-windres}
+DLLTOOL=${DLLTOOL:-x86_64-w64-mingw32-dlltool}
 MAP_FLAG="-ffile-prefix-map=$PWD=."
 FLAGS="-std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-delete-non-virtual-dtor -Wno-misleading-indentation -Wno-missing-field-initializers -Wno-cast-function-type -DUNICODE -D_UNICODE -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00"
 if [ -n "${MERIDIAN_WERROR:-}" ]; then FLAGS="$FLAGS -Werror"; fi          # MERIDIAN_WERROR=1: any compiler warning is an error
@@ -21,8 +22,16 @@ obj astro ../src/astro.cpp; obj weather ../src/weather.cpp; obj locate ../src/lo
 obj install install.cpp; obj song song.cpp; obj setup_main setup_main.cpp
 trap 'rm -f payload.bin notes.txt' EXIT
 echo "  RC  setup.rc"; cp "$B/payload.bin" "$B/notes.txt" . ; $RC -O coff -I . -I ../src setup.rc $B/setup_rc.o ; rm -f payload.bin notes.txt
-OUT=Meridian-Setup-3.0.5.5.exe
+mkdir -p "$B/delay"
+DLIBS=()
+for d in d2d1 dwrite winhttp dwmapi ktmw32 winmm; do
+  if [ ! -f "$B/delay/lib${d}_delay.a" ] || [ "../src/delay/$d.def" -nt "$B/delay/lib${d}_delay.a" ]; then
+    echo "  DLY $d.def"; "$DLLTOOL" -d "../src/delay/$d.def" --output-delaylib "$B/delay/lib${d}_delay.a"
+  fi
+  DLIBS+=("$B/delay/lib${d}_delay.a")
+done
+OUT=Meridian-Setup-3.0.5.6.exe
 echo "  LD  $OUT"
 $CXX -static -mwindows -O2 -Wl,--no-insert-timestamp,--strip-all -o "$OUT" $B/astro.o $B/weather.o $B/locate.o $B/moonsprite.o $B/gfx.o $B/install.o $B/song.o $B/setup_main.o $B/setup_rc.o \
-  -ld2d1 -ldwrite -lwindowscodecs -lwinhttp -ldwmapi -lole32 -loleaut32 -luuid -lshell32 -lgdi32 -luser32 -ladvapi32 -lktmw32 -lwinmm
+  "${DLIBS[@]}" -ldelayimp -lwindowscodecs -lole32 -loleaut32 -luuid -lshell32 -lgdi32 -luser32 -ladvapi32
 ls -la "$OUT"

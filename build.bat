@@ -21,8 +21,15 @@ echo RC app.rc
 pushd src
 windres -O coff -I . app.rc ..\%BUILD%\app_rc.o || goto :build_failed
 popd
+echo DELAYLIBS
+if not exist %BUILD%\delay mkdir %BUILD%\delay
+set DLIBS=
+for %%d in (d2d1 dwrite winhttp dwmapi winmm) do (
+  dlltool -d src\delay\%%d.def --output-delaylib %BUILD%\delay\lib%%d_delay.a || goto :build_failed
+  call set DLIBS=%%DLIBS%% %BUILD%\delay\lib%%d_delay.a
+)
 echo LD %OUT%
-g++ -static -mwindows -O2 -Wl,--no-insert-timestamp,--strip-all -o %OUT% %OBJS% %BUILD%\app_rc.o -ld2d1 -ldwrite -lwindowscodecs -lwinhttp -ldwmapi -lole32 -loleaut32 -luuid -lwinmm -lshell32 -lgdi32 -luser32 -ladvapi32 || goto :build_failed
+g++ -static -mwindows -O2 -Wl,--no-insert-timestamp,--strip-all -o %OUT% %OBJS% %BUILD%\app_rc.o %DLIBS% -ldelayimp -lwindowscodecs -lole32 -loleaut32 -luuid -lshell32 -lgdi32 -luser32 -ladvapi32 || goto :build_failed
 echo Done: %OUT%
 exit /b 0
 

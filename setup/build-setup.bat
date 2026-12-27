@@ -1,5 +1,5 @@
 @echo off
-rem Build Meridian-Setup-3.0.5.5.exe on Windows (64-bit, one file).
+rem Build Meridian-Setup-3.0.5.6.exe on Windows (64-bit, one file).
 rem Needs what build.bat needs (MinGW-w64: g++ and windres on PATH) plus Python 3 (the "python" command) to pack the files.
 rem Build Meridian.exe first (..\build.bat): the setup carries the folder above this one (Meridian.exe, README.txt, themes\, licenses\).
 rem   build-setup.bat [app-folder] [licenses-folder]
@@ -32,9 +32,16 @@ copy /y %BUILD%\payload.bin . >nul
 copy /y %BUILD%\notes.txt . >nul
 windres -O coff -I . -I ..\src setup.rc %BUILD%\setup_rc.o || goto :build_failed
 del /f /q payload.bin notes.txt 2>nul
-echo LD Meridian-Setup-3.0.5.5.exe
-g++ -static -mwindows -O2 -Wl,--no-insert-timestamp,--strip-all -o Meridian-Setup-3.0.5.5.exe %OBJS% %BUILD%\setup_rc.o -ld2d1 -ldwrite -lwindowscodecs -lwinhttp -ldwmapi -lole32 -loleaut32 -luuid -lshell32 -lgdi32 -luser32 -ladvapi32 -lktmw32 -lwinmm || goto :build_failed
-echo Done: Meridian-Setup-3.0.5.5.exe
+echo DELAYLIBS
+if not exist %BUILD%\delay mkdir %BUILD%\delay
+set DLIBS=
+for %%d in (d2d1 dwrite winhttp dwmapi ktmw32 winmm) do (
+  dlltool -d ..\src\delay\%%d.def --output-delaylib %BUILD%\delay\lib%%d_delay.a || goto :build_failed
+  call set DLIBS=%%DLIBS%% %BUILD%\delay\lib%%d_delay.a
+)
+echo LD Meridian-Setup-3.0.5.6.exe
+g++ -static -mwindows -O2 -Wl,--no-insert-timestamp,--strip-all -o Meridian-Setup-3.0.5.6.exe %OBJS% %BUILD%\setup_rc.o %DLIBS% -ldelayimp -lwindowscodecs -lole32 -loleaut32 -luuid -lshell32 -lgdi32 -luser32 -ladvapi32 || goto :build_failed
+echo Done: Meridian-Setup-3.0.5.6.exe
 exit /b 0
 
 :build_failed

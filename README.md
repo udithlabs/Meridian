@@ -1,16 +1,16 @@
 <div align="center">
 
-# Meridian — 3.0.5.5 "Solstice"
+# Meridian — 3.0.5.6 "Perihelion"
 
 **A quiet, always-on clock, live orbital world monitor, 3D sky & solar system planetarium, weather studio, and focus sanctuary for Windows.**
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-1a2233?style=flat-square&logo=windows)](../../releases)
-[![Language](https://img.shields.io/badge/C%2B%2B17-Direct2D%20%2F%20DirectWrite-1a2233?style=flat-square)](src/)
-[![Dependencies](https://img.shields.io/badge/runtime%20DLLs-zero-1e3a2f?style=flat-square)](build.bat)
+[![Stack](https://img.shields.io/badge/native%20x64-Direct2D%20%2F%20OpenGL%20%2F%20C%2B%2B17-1a2233?style=flat-square)](src/)
+[![Dependencies](https://img.shields.io/badge/bundled%20DLLs-zero-1e3a2f?style=flat-square)](build.bat)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-1e3a2f?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/badge/version-3.0.5.5%20%22Solstice%22-c89d54?style=flat-square)](../../releases)
+[![Release](https://img.shields.io/badge/version-3.0.5.6%20%22Perihelion%22-c89d54?style=flat-square)](../../releases)
 
-*Single-file native C++17 executable · No Electron · No browser engine · Zero external DLLs · Settles to 1 FPS at rest*
+*Single-file native Windows executable · No Electron · No browser engine · Zero bundled DLLs (built-in System32 OS APIs only) · Settles to 1 FPS at rest*
 
 <br>
 
@@ -90,7 +90,14 @@ Choose your focus sanctuary in **Settings → Focus**: classic **Focus Studio** 
 
 ---
 
-## What's New in 3.0.5.5 "Solstice"
+## What's New in 3.0.5.6 "Perihelion"
+
+- **Smooth 60 FPS Animations Across All Tabs** — Fixed 32-bit float precision truncation on large Unix timestamps (`~1.8e9 s`, which previously froze trigonometric and scrolling animations for ~2 minutes between jumps) via double-precision phase wrapping (`util::phase`) across the ASCII weather widget, World map, LED landmark artwork, New Year countdown & Expanded Global Map, and Sky animations.
+- **Live East-to-West New Year Wave Map (`New Year` Tab & Expanded Global Map)** — Automatically switches both the mini map and Expanded Global Map into a celebratory champagne-gold (`IN 2027`) vs. sapphire-blue (`WAITING`) wave mode from `Dec 31 10:00 UTC` through `Jan 7` with twinkling LED sparks, gold-lit city pins, monotonic `1/24` → `24/24` zone counting, an inline `DAY / NIGHT | 2027 WAVE` toggle (`W`), and a pre-rollout `PREVIEW WAVE` sweep (`V`) that hides automatically once rollout begins.
+- **System32-Only DLL Loading & Delay-Loaded OS Imports** — Hardened `Meridian.exe`, `Meridian-Setup`, and Incense Focus OpenGL loading against DLL search-order planting: `WinMain` locks `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` immediately, `opengl32.dll` loads strictly from `System32`, and all non-KnownDLL OS imports (`d2d1`, `dwmapi`, `DWrite`, `ktmw32`, `WINHTTP`, `WINMM`) are delay-loaded through a System32-only notify hook — while keeping both executables standalone single-file binaries with zero bundled DLLs.
+- **Honest Stale-Orbit & Live Crew Telemetry, Sleep-Safe Alarms & 2028+ Holiday Notice** — World tab detects orbit data older than 14 days, labels its age (`APPROX · Xd OLD`), hides drifted pass countdowns, skips stale ISS flyover chimes, and displays the people-in-orbit count only when the live feed succeeds; wall-clock alarms expiring more than 10 minutes late (e.g. after sleep) show a calm `ALARM · MISSED` notice instead of ringing hours late; and `Settings → Holidays` clearly notes which 5 Sri Lankan lunar/festival dates are omitted in 2028+ estimates until gazetted or added in `holidays.txt`.
+
+### Previous Highlights (3.0.5.5 "Solstice")
 
 - **Location-Based Astronomical, Lunar & Earth Events + Unlimited Pagination (`Settings → Sky Events`)**
   - **Only visible from my location** now defaults to **ON**, filtering eclipses, meteor showers, and planetary events to your hemisphere and region while annotating geographic visibility (*e.g. "Visible in: Europe, Africa"*).
@@ -147,7 +154,7 @@ Choose your focus sanctuary in **Settings → Focus**: classic **Focus Studio** 
   - Spring-eased hover bloom, specular sheen, tactile press squish, elastic rebound, caustic click ripples, and gliding active pills across buttons, sliders, dock, and Settings — running at full refresh rate during motion and settling back to **1 FPS** at rest.
 - **Privacy-First Defaults & Screen Saver Mode**
   - Defaults cleanly to **Greenwich (`UTC+00:00`)** with Celsius & km/h units. System GPS, Earthquake Alerts (with embedded CC0 FCC WEA dual-tone alert audio), and Tropical Storm tracking are strictly opt-in and make **zero requests when disabled**.
-  - Includes a transactional Windows installer (`Meridian-Setup-3.0.5.5.exe`) with opt-in **Place & alerts** weather preloading, **Away** idle Sleep or graceful Shut down, and native Win32 Windows Screen Saver integration (`Install-ScreenSaver.bat` / `Remove-ScreenSaver.bat`).
+  - Includes a transactional Windows installer (`Meridian-Setup-3.0.5.6.exe`) with opt-in **Place & alerts** weather preloading, **Away** idle Sleep or graceful Shut down, and native Win32 Windows Screen Saver integration (`Install-ScreenSaver.bat` / `Remove-ScreenSaver.bat`).
 
 ---
 
@@ -157,8 +164,8 @@ Grab the latest release from the [**Releases**](../../releases) page:
 
 | File | Description |
 | :--- | :--- |
-| **`Meridian-Setup-3.0.5.5.exe`** | Recommended Windows installer with Liquid Glass UI, Start Menu shortcut, Place & alerts onboarding, Away Sleep/Shut down, bundled Halloween & New Year packs, and rollback-safe upgrades. |
-| **`Meridian-3.0.5.5.zip`** | Portable ZIP — extract anywhere and run `Meridian.exe`. |
+| **`Meridian-Setup-3.0.5.6.exe`** | Recommended Windows installer with Liquid Glass UI, Start Menu shortcut, Place & alerts onboarding, Away Sleep/Shut down, bundled Halloween & New Year packs, and rollback-safe upgrades. |
+| **`Meridian-3.0.5.6.zip`** | Portable ZIP — extract anywhere and run `Meridian.exe`. |
 | **`Meridian.exe`** | Standalone single-file executable (Windows 10 / 11, 64-bit). |
 
 ---
@@ -181,7 +188,7 @@ Grab the latest release from the [**Releases**](../../releases) page:
 
 ## Building from Source
 
-Meridian compiles to a static, dependency-free 64-bit Windows executable with **MinGW-w64** (`g++` C++17) and **Python 3** (for packing the setup wizard).
+Meridian is a native Windows application (currently built with **C++17**, **GLSL 3.30** shaders, and **Python 3** build/packaging scripts — and **not restricted to C++17**: contributors may use Rust, Zig, C, GLSL/HLSL, Python, or other languages where safer, cleaner, or more efficient, as long as shipped binaries remain standalone single-file `.exe`s with zero bundled third-party DLLs). Core builds require **MinGW-w64** (`g++`, `windres`, `dlltool`) and **Python 3** (for packing the setup wizard).
 
 ### Windows (MSYS2 MINGW64 or w64devkit)
 ```bat
@@ -189,7 +196,7 @@ Meridian compiles to a static, dependency-free 64-bit Windows executable with **
 set MERIDIAN_WERROR=1
 build.bat
 
-:: Build Meridian-Setup-3.0.5.5.exe (installer)
+:: Build Meridian-Setup-3.0.5.6.exe (installer)
 cd setup
 build-setup.bat
 ```
@@ -216,7 +223,7 @@ bash tests/run_all.sh
 
 Pushing to GitHub automatically runs [`.github/workflows/build.yml`](.github/workflows/build.yml):
 1. **`portable-tests`** — Runs all 21 C++ unit tests on Ubuntu with AddressSanitizer and UndefinedBehaviorSanitizer.
-2. **`cross-build`** — Cross-compiles release `Meridian.exe`, dev `Meridian-dev.exe`, and `Meridian-Setup-3.0.5.5.exe` with `-Werror` and verifies no dev flags leak into the release binary.
+2. **`cross-build`** — Cross-compiles release `Meridian.exe`, dev `Meridian-dev.exe`, and `Meridian-Setup-3.0.5.6.exe` with `-Werror` and verifies no dev flags leak into the release binary.
 3. **`windows-build`** — Compiles natively on `windows-latest` with MSYS2 MinGW-w64 (`build.bat` & `setup\build-setup.bat`) and runs the Windows integration test suite.
 4. **`wine-smoke`** — Renders every face, theme, and Settings tab off-screen under Wine.
 
@@ -229,4 +236,4 @@ Pushing to GitHub automatically runs [`.github/workflows/build.yml`](.github/wor
 - **Map Data (Public Domain):** Natural Earth 1:50m coastlines, borders, lakes, and bathymetry/topography.
 - **Visual Simulations (MIT):** GPU curl-noise smoke adapted from `zlollo/realistic-webgl-smoke` / `ashima/webgl-noise`; ASCII sharks simulation ported from `stackedlol/ascii-sharks`.
 - **Emergency Alert Audio (CC0 1.0):** Embedded Wireless Emergency Alert (WEA) dual-tone attention signal.
-- All third-party license texts are bundled in [`licenses/`](licenses/), and the full manual & version history from 1.x through 3.0.5.5 "Solstice" live in [`README.txt`](README.txt).
+- All third-party license texts are bundled in [`licenses/`](licenses/), and the full manual & version history from 1.x through 3.0.5.6 "Perihelion" live in [`README.txt`](README.txt).

@@ -1,4 +1,4 @@
-// Native Windows engineering verification suite for Meridian 3.0.5.5 ("Solstice").
+// Native Windows engineering verification suite for Meridian 3.0.5.6 ("Perihelion").
 // Exercises every engineering fix end-to-end with zero mocks on real Windows filesystem,
 // Win32 Dynamic TZ, INI persistence, NOAA Poller, Weather/AQI parsers, Settings focus trap,
 // Installer ACID/ownership, Earthquake/GPS state machines, and Media Foundation audio recovery.
@@ -1773,8 +1773,8 @@ static void testV305FeaturesAndHardening(bool runLiveGps) {
                 MockReg reg; auto ro = reg.ops();
                 inst::Options opt; opt.dir = oldDir.wstring(); opt.startMenu = false; opt.desktop = false; opt.runAtLogon = true;
                 assert(inst::install(oldP->pl, opt, nop, nullptr, nullptr, &ro).empty());
-                assert(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"DisplayVersion") == L"3.0.5.5");
-                assert(reg.getS(L"Software\\Meridian", L"DisplayCodename") == L"Solstice");
+                assert(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"DisplayVersion") == L"3.0.5.6");
+                assert(reg.getS(L"Software\\Meridian", L"DisplayCodename") == L"Perihelion");
 
                 // Lock oldDir\Meridian.exe and run SILENT move (warnings == nullptr)
                 HANDLE hLock = CreateFileW((oldDir / L"Meridian.exe").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -1799,7 +1799,7 @@ static void testV305FeaturesAndHardening(bool runLiveGps) {
                 assert(inst::resolveUninstallerLaunch((portDir / L"uninstall.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::RejectUnowned);
 
                 // Regular setup binary is NotUninstaller
-                assert(inst::resolveUninstallerLaunch((newDir / L"Meridian-Setup-3.0.5.5.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::NotUninstaller);
+                assert(inst::resolveUninstallerLaunch((newDir / L"Meridian-Setup-3.0.5.6.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::NotUninstaller);
 
                 CloseHandle(hLock);
                 // Retrying uninstall strictly on oldDir cleans oldDir WITHOUT touching active newDir registration!
@@ -5245,6 +5245,111 @@ static void testV3053BeaconReviewFixes() {
                 RemoveDirectoryW(juncDir.c_str());
                 RemoveDirectoryW(juncUninst.c_str());
                 std::error_code ecJ; fs::remove_all(jRoot, ecJ);
+
+                // 4) Stale orbit detection & offline crewCount guard (World tab)
+                {
+                    world::LiveData wd;
+                    assert(!wd.crewLive && wd.crewCount == 0);
+                    world::fillDefaultOrbits(wd.sats);
+                    const double ep = wd.sats[world::SAT_ISS].epochUnix;
+                    assert(ep > 0.0);
+                    assert(!world::isOrbitStale(wd.sats[world::SAT_ISS], ep + 3.0 * 86400.0));
+                    assert(world::isOrbitStale(wd.sats[world::SAT_ISS], ep + 15.0 * 86400.0));
+                    assert(world::orbitAgeDays(wd.sats[world::SAT_ISS], ep + 20.5 * 86400.0) == 20);
+                    world::OrbitElem emptyEl{};
+                    assert(world::isOrbitStale(emptyEl, ep));
+                }
+
+                // 5) Late alarm after sleep (>10 min past alarmAt -> missed notice, no surprise ringing)
+                {
+                    app::App aSleep;
+                    aSleep.tzAt = [](double) { return 0; };
+                    aSleep.sysTzAt = aSleep.tzAt;
+                    const double t6 = (double)astro::daysFromCivil(2026, 6, 10) * 86400.0 + 6 * 3600.0;
+                    const double t7 = t6 + 3600.0;
+                    aSleep.now = t6;
+                    aSleep.timer.mode = 2;
+                    aSleep.timer.alarmMinutes = 7 * 60;
+                    aSleep.timer.alarmOn = true;
+                    aSleep.rearmAlarm();
+                    assert(std::fabs(aSleep.timer.alarmAt - t7) < 0.5);
+
+                    // Wake 8 hours later without clock-step re-arm: marked missed, NEVER rings
+                    aSleep.now = t7 + 8.0 * 3600.0;
+                    aSleep.timerTick();
+                    assert(!aSleep.timer.alarmOn && !aSleep.timer.ringing && aSleep.timer.alarmMissed);
+                    assert(aSleep.liveAlarmActive());
+                    aSleep.timerStartPause(); // Dismiss notice
+                    assert(!aSleep.timer.alarmMissed && !aSleep.liveAlarmActive());
+
+                    // On-time (+30s) still rings normally
+                    aSleep.now = t6;
+                    aSleep.timer.alarmOn = true;
+                    aSleep.rearmAlarm();
+                    aSleep.now = t7 + 30.0;
+                    aSleep.timerTick();
+                    assert(!aSleep.timer.alarmOn && aSleep.timer.ringing && !aSleep.timer.alarmMissed);
+                }
+
+                // 6) PE eager Import Directory must NOT contain non-KnownDLL system libraries (delay-loaded instead)
+                {
+                    auto checkPeNoEagerNonKnown = [](const wchar_t* exePath) {
+                        if (GetFileAttributesW(exePath) == INVALID_FILE_ATTRIBUTES) return;
+                        FILE* f = _wfopen(exePath, L"rb");
+                        assert(f != nullptr);
+                        fseek(f, 0, SEEK_END);
+                        const long fsz = ftell(f);
+                        fseek(f, 0, SEEK_SET);
+                        assert(fsz > 512);
+                        std::vector<uint8_t> buf((size_t)fsz);
+                        assert(fread(buf.data(), 1, buf.size(), f) == buf.size());
+                        fclose(f);
+
+                        auto rvaToOff = [&](uint32_t rva, const IMAGE_SECTION_HEADER* secs, WORD nSec) -> size_t {
+                            for (WORD i = 0; i < nSec; ++i) {
+                                const uint32_t va = secs[i].VirtualAddress;
+                                const uint32_t sz = std::max(secs[i].Misc.VirtualSize, secs[i].SizeOfRawData);
+                                if (rva >= va && rva < va + sz) return (size_t)secs[i].PointerToRawData + (rva - va);
+                            }
+                            return 0;
+                        };
+                        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(buf.data());
+                        assert(dos->e_magic == IMAGE_DOS_SIGNATURE);
+                        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(buf.data() + dos->e_lfanew);
+                        assert(nt->Signature == IMAGE_NT_SIGNATURE);
+                        const auto* secs = IMAGE_FIRST_SECTION(nt);
+                        const WORD nSec = nt->FileHeader.NumberOfSections;
+
+                        const auto& impDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+                        assert(impDir.VirtualAddress != 0);
+                        size_t off = rvaToOff(impDir.VirtualAddress, secs, nSec);
+                        assert(off > 0);
+                        static const char* const allowedKnownDlls[] = {
+                            "ADVAPI32.dll", "GDI32.dll", "KERNEL32.dll", "msvcrt.dll",
+                            "ole32.dll", "SHELL32.dll", "USER32.dll"
+                        };
+                        int eagerCount = 0;
+                        for (;; off += sizeof(IMAGE_IMPORT_DESCRIPTOR)) {
+                            const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(buf.data() + off);
+                            if (desc->Name == 0) break;
+                            const size_t nameOff = rvaToOff(desc->Name, secs, nSec);
+                            assert(nameOff > 0 && nameOff < buf.size());
+                            const char* dll = reinterpret_cast<const char*>(buf.data() + nameOff);
+                            bool okKnown = false;
+                            for (const char* k : allowedKnownDlls) {
+                                if (_stricmp(dll, k) == 0) { okKnown = true; break; }
+                            }
+                            assert(okKnown);
+                            ++eagerCount;
+                        }
+                        assert(eagerCount >= 5);
+                        // Confirm delay-loaded DLL name is still linked in user-space thunks (GNU ld leaves DataDir[13] = 0).
+                        const std::string needle = "d2d1.dll";
+                        assert(std::search(buf.begin(), buf.end(), needle.begin(), needle.end()) != buf.end());
+                    };
+                    checkPeNoEagerNonKnown(L"Meridian.exe");
+                    checkPeNoEagerNonKnown(L"setup\\Meridian-Setup-3.0.5.6.exe");
+                }
             }
         }
     }

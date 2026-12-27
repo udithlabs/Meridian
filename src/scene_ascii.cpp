@@ -573,7 +573,7 @@ void App::renderAscii(Gfx& g, int w, int h) {
     const float topCy = topY + barH * 0.5f;
     const float tfs = clampf(12.f * s, 9.5f, 13.5f);
     const float tcap = g.capHeight(F_MONO_M, tfs);
-    const float pulseL = 0.72f + 0.28f * std::sin((float)(now * 3.5));
+    const float pulseL = 0.72f + 0.28f * std::sin(util::phase(now, 3.5));
     drawHardLedSquare(g, edgeX + 5.f * s, topCy, 3.2f * s, MP.secondaryAccent, withA(T.pearlInk, pulseL), true, 0.75f * pulseL, 1.f);
     g.text(F_MONO_M, tfs, edgeX + 18.f * s, topCy + tcap * 0.5f, L"ASCII", T.pearlInk, Align::Left, 0.16f);
     if (W >= 620.f) {

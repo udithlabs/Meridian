@@ -25,6 +25,7 @@
 #include "ufo_audio.h"
 #include "ufo_audio_codec.h"
 #include "settings_io.h"
+#include "dll_guard.h"
 #include <memory>
 
 using namespace app;
@@ -1315,7 +1316,7 @@ void perform(int id) {
     else if (id == HIT_LIVE_OPEN) {
         if (!(a.dockNav.active && a.dockNav.targetFace == FACE_TIMER)) {
             int wantMode = t.mode;
-            if (t.ringing) wantMode = 2;
+            if (t.ringing || t.alarmMissed) wantMode = 2;
             else if (t.finished || a.liveTimerActive()) wantMode = 0;
             else if (a.liveStopwatchActive()) wantMode = 1;
             else if (a.liveAlarmActive()) wantMode = 2;
@@ -1400,7 +1401,7 @@ void handleSecretKey(wchar_t kch) {
 void dismissAlerts() {
     TimerState& t = G.app.timer; FocusState& f = G.app.focus;
     const bool wasFinished = t.finished;
-    t.finished = false; t.downtimeExpired = false; t.ringing = false;
+    t.finished = false; t.downtimeExpired = false; t.ringing = false; t.alarmMissed = false; t.alarmMissedAt = 0;
     if (wasFinished) t.pausedRemaining = t.durationSec;       // do not wipe a paused countdown when dismissing a ringing alarm
     if (f.finished) { f.finished = false; f.downtimeExpired = false; f.pausedRemaining = f.durationSec; }
     sirenStop(); G.finishHandled = G.focusFinishHandled = G.ringHandled = false;
@@ -1475,7 +1476,7 @@ void onKey(WPARAM vk, bool shift, bool ctrl, bool alt, bool repeat) {
         if (a.showHelp) { a.showHelp = false; return; }
         if (a.activeQuakeAlert()) { command(CMD_QUAKE_DISMISS); return; }
         if (a.showSettings) { a.showSettings = false; a.textTarget = nullptr; a.settingsFocus = -1; a.settingsFocusKey.clear(); stopAboutScroll(G.hwnd); a.glass.cancelHold(); markDirty(); }
-        else if (t.finished || t.ringing || fc.finished) dismissAlerts();
+        else if (t.finished || t.ringing || t.alarmMissed || fc.finished) dismissAlerts();
         else if (st.face == FACE_PACK && a.packKey(VK_ESCAPE)) markDirty();
         else if (st.fullscreen) setFullscreen(false);
         return;
@@ -2727,6 +2728,8 @@ static bool tryHandleSaverCli(int& exitCodeOut) {
 } // namespace
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
+    // Lock DLL resolution strictly to System32 before any delay-loaded or dynamic system DLL is touched.
+    dllguard::lockSystemDllSearch();
     // Headless screen saver registration CLI invoked by Install-ScreenSaver.bat / Remove-ScreenSaver.bat (runs natively without cmd.exe registry expansion).
     {
         int cliRc = 0;

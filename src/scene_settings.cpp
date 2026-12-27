@@ -1102,7 +1102,7 @@ void tabHolidays(UI& u, float x, float y, float w, float h) {
     }
     ry += 10 * s;
     {
-        auto t = g.wrap(F_LIGHT, 14.f * s, L"Sri Lanka follows the Government's published lists for 2026 and 2027; other years are estimated until they are gazetted. When a new list comes out, type its dates into holidays.txt (Sri Lanka only) and they replace the estimates, with no restart.", rw, 0, 6);
+        auto t = g.wrap(F_LIGHT, 14.f * s, L"Sri Lanka follows the Government's published lists for 2026 and 2027. From 2028 onward, fixed holidays, Thai Pongal, Good Friday, and Poya days are estimated, while 5 lunar/festival dates (Maha Sivarathri, Eid al-Fitr, Eid al-Adha, Milad-un-Nabi, and Deepavali) are omitted until gazetted. Add exact dates in holidays.txt (Sri Lanka only) to replace or fill them in, with no restart.", rw, 0, 9);
         for (auto& l : t) { g.text(F_LIGHT, 14.f * s, rx, ry + 12 * s, l, P.ink3); ry += 20 * s; }
     }
     ry += 10 * s;
@@ -2111,7 +2111,7 @@ void tabWorld(UI& u, float x, float y, float w, float h) {
     // Live feed telemetry caption pinned cleanly under left column
     {
         std::string stLine = std::string("ORBITS ") + (a.worldData.satsFetched > 0.0 ? "LIVE" : "OFFLINE")
-            + fmt("  \xC2\xB7  CREW %d", a.worldData.crewCount);
+            + (a.worldData.crewLive && a.worldData.crewCount > 0 ? fmt("  \xC2\xB7  CREW %d", a.worldData.crewCount) : "");
         if (st.quakeWatch && a.quakeData.valid) {
             int qCnt = 0;
             for (const auto& q : a.quakeData.list) if (q.mag >= 4.5) ++qCnt;
@@ -2148,6 +2148,13 @@ void tabWorld(UI& u, float x, float y, float w, float h) {
 struct Release { const char* version; const char* name; std::vector<const char*> notes; const char* date = ""; };
 const std::vector<Release>& releaseNotes() {
     static const std::vector<Release> r = {
+        {"3.0.5.6", "Perihelion", {
+            "Perihelion. Delivers a targeted reliability, animation precision, and Windows DLL-loading hardening release alongside live East-to-West New Year Wave tracking.",
+            "Smooth 60 FPS Animations Across All Tabs: fixed 32-bit float precision truncation on large Unix timestamps (~1.8 billion seconds, which previously froze trigonometric and scrolling animations for ~2 minutes between jumps) by wrapping animation phases in double precision via util::phase across the ASCII weather widget, ASCII banner, World map (storms, quakes, migrations, and breathing ring), LED landmark artwork, New Year countdown & Expanded Global Map, and Sky animations.",
+            "Live East-to-West New Year Wave Map (New Year Tab & Expanded Global Map): automatically switches both the mini map and Expanded Global Map into a celebratory champagne-gold (IN 2027) vs. sapphire-blue (WAITING) wave mode from Dec 31 10:00 UTC through Jan 7 with twinkling LED sparks, gold-lit city pins, monotonic 1/24 to 24/24 zone counting, an inline DAY / NIGHT | 2027 WAVE toggle (W), and a pre-rollout PREVIEW WAVE sweep (V) that hides automatically once rollout begins.",
+            "System32-Only DLL Loading & Delay-Loaded Imports: hardened Meridian.exe, Meridian-Setup, and Incense Focus OpenGL loading against DLL search-order planting (such as a planted DLL in Downloads beside Setup) by locking SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) first in WinMain, enforcing System32-only loading on opengl32.dll, and delay-loading all non-KnownDLL system imports (d2d1, dwmapi, DWrite, ktmw32, WINHTTP, WINMM) through a System32-only notify hook while keeping both executables standalone single-file binaries with zero bundled DLLs.",
+            "Honest Orbit Staleness, Live Crew Count, Sleep-Safe Alarms & 2028+ Holiday Notice: World tab now detects orbit elements older than 14 days, labels approximate/stale orbit age, hides drifted pass countdowns, suppresses stale ISS flyover chimes, and shows the people-in-orbit count only when the live feed succeeds; wall-clock alarms that expire more than 10 minutes late (such as after laptop sleep) now surface a calm ALARM MISSED notice instead of ringing hours late; and Settings > Holidays now clearly notes which 5 Sri Lankan lunar/festival dates are omitted in 2028+ estimates until gazetted or added in holidays.txt.",
+        }, "27 Dec 2026"},
         {"3.0.5.5", "Solstice", {
             "Solstice. Brings location-based astronomical, Earth, and lunar Sky Events (including Supermoon, Micromoon, Blue Moon, and Black Moon) with multi-page Today & Sky Events pagination, calm 3-hour default polling with opt-in Live switches for Earthquakes and Storms, a streamlined GNU GPLv3 release package, and a comprehensive security, DST, clock-step, and installer hardening pass.",
             "Location-Based Sky, Lunar & Earth Events + Multi-Page Pagination (Settings > Sky Events): Sky Events now defaults to Only visible from my location = ON (filtering eclipses, meteor showers, and planetary events to your hemisphere and region while displaying where each event is visible), expands to 19 IMO annual meteor showers, adds Supermoon, Micromoon, Calendar & Seasonal Blue Moon, Black Moon (with Moon halo & chip under the Sky Dome), Venus Greatest Brilliancy, and Blood Moon labels, removes holiday/Poya suppression on upcoming lunar events, sorts upcoming events cleanly ahead of recent past ones, and paginates Today and Sky Events across unlimited < > pages (1 / N, 2 / N, ...) so high-count custom events and busy event schedules stay fully reachable. Today & World also add hemisphere-aware solstices/equinoxes (+1-day Shortest/Longest day tomorrow notices), Earth Perihelion & Aphelion, Equilux, Earliest/Latest Sunrise & Sunset, Zero Shadow Day (Lahaina Noon), Midnight Sun / Polar Night transitions, King Tide, and dynamic annual global sky days (Earth Hour, International Dark Sky Week, Astronomy Day, and NASA Observe the Moon Night).",

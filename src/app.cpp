@@ -496,7 +496,12 @@ void App::timerTick() {
         if (timer.alarmOn && timer.alarmAt <= 0) armAlarm(*this);                        // switched on in the saved settings: work out when it rings
         else if (timer.alarmOn && now < timer.alarmAt && timer.alarmTz != curAlarmTz) armAlarm(*this);   // the zone or daylight saving changed: same wall-clock time
         if (timer.alarmOn && now >= timer.alarmAt) {
-            timer.alarmOn = false; timer.ringing = true; timer.ringStart = now;
+            const bool missed = util::isAlarmMissed(now, timer.alarmAt);
+            timer.alarmOn = false;
+            timer.ringing = !missed;
+            timer.alarmMissed = missed;
+            timer.alarmMissedAt = missed ? timer.alarmAt : 0.0;
+            timer.ringStart = now;
             persistNow = true;
         }
     }
@@ -514,7 +519,7 @@ void App::timerStartPause() {
         if (t.swRunning) { t.swElapsed += std::max(0.0, now - t.swStart); t.swRunning = false; }
         else { t.swStart = now; t.swRunning = true; }
     } else {
-        if (t.ringing) { t.ringing = false; return; }
+        if (t.ringing || t.alarmMissed) { t.ringing = false; t.alarmMissed = false; t.alarmMissedAt = 0; return; }
         t.alarmOn = !t.alarmOn; t.entry.clear();
         if (t.alarmOn) armAlarm(*this);
     }
@@ -524,7 +529,7 @@ void App::timerReset() {
     TimerState& t = timer;
     if (t.mode == 0) { t.running = false; t.finished = false; t.downtimeExpired = false; t.pausedRemaining = t.durationSec; t.entry.clear(); }
     else if (t.mode == 1) { t.swRunning = false; t.swElapsed = 0; t.laps.clear(); }
-    else { t.alarmOn = false; t.ringing = false; t.entry.clear(); }
+    else { t.alarmOn = false; t.ringing = false; t.alarmMissed = false; t.alarmMissedAt = 0; t.entry.clear(); }
 }
 
 void App::timerSetDuration(double sec) {
@@ -546,6 +551,7 @@ void App::timerAdjust(double delta) {
     } else if (t.mode == 2) {
         int dm = (int)std::lround(delta / 60.0);
         t.alarmMinutes = ((t.alarmMinutes + dm) % 1440 + 1440) % 1440;
+        t.alarmMissed = false; t.alarmMissedAt = 0;
         if (t.alarmOn) armAlarm(*this);
         t.entry.clear();
     }
@@ -557,6 +563,7 @@ void App::alarmApplyEntry() {
     int hh = std::atoi(e.substr(e.size() - 4, 2).c_str()), mm = std::atoi(e.substr(e.size() - 2, 2).c_str());
     hh = std::min(hh, 23); mm = std::min(mm, 59);
     t.alarmMinutes = hh * 60 + mm;
+    t.alarmMissed = false; t.alarmMissedAt = 0;
     if (t.alarmOn) armAlarm(*this);
 }
 

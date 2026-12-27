@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 CXX=${CXX:-x86_64-w64-mingw32-g++-posix}
 RC=${RC:-x86_64-w64-mingw32-windres}
+DLLTOOL=${DLLTOOL:-x86_64-w64-mingw32-dlltool}
 MAP_FLAG="-ffile-prefix-map=$PWD=."
 FLAGS="-std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-delete-non-virtual-dtor -Wno-misleading-indentation -Wno-missing-field-initializers -DUNICODE -D_UNICODE -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00"
 # MERIDIAN_WERROR=1 ./build.sh makes any compiler warning an error (the automatic checks in .github/workflows/build.yml do this).
@@ -26,7 +27,15 @@ done
 if [ ! -f $B/app_rc.o ] || [ -n "$(find assets src/app.rc src/resource.h -newer $B/app_rc.o -type f -print -quit)" ]; then
   echo "  RC  app.rc"; (cd src && $RC -O coff -I . app.rc ../$B/app_rc.o)
 fi
+mkdir -p "$B/delay"
+DLIBS=()
+for d in d2d1 dwrite winhttp dwmapi winmm; do
+  if [ ! -f "$B/delay/lib${d}_delay.a" ] || [ "src/delay/$d.def" -nt "$B/delay/lib${d}_delay.a" ]; then
+    echo "  DLY $d.def"; "$DLLTOOL" -d "src/delay/$d.def" --output-delaylib "$B/delay/lib${d}_delay.a"
+  fi
+  DLIBS+=("$B/delay/lib${d}_delay.a")
+done
 echo "  LD  $OUT"
 $CXX -static -mwindows -O2 -Wl,--no-insert-timestamp,--strip-all -o "$OUT" "${OBJS[@]}" $B/app_rc.o \
-  -ld2d1 -ldwrite -lwindowscodecs -lwinhttp -ldwmapi -lole32 -loleaut32 -luuid -lwinmm -lshell32 -lgdi32 -luser32 -ladvapi32
+  "${DLIBS[@]}" -ldelayimp -lwindowscodecs -lole32 -loleaut32 -luuid -lshell32 -lgdi32 -luser32 -ladvapi32
 ls -la "$OUT"

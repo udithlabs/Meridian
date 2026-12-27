@@ -109,6 +109,7 @@ void App::renderTimer(Gfx& g, int w, int h) {
         if (st.h24) big = Ws(fmt("%02d:%02d", hh, mm));
         else { int h12 = hh % 12 == 0 ? 12 : hh % 12; big = Ws(fmt("%d:%02d", h12, mm)); tail = hh < 12 ? L" AM" : L" PM"; }
         if (T.ringing) { pulse = true; sub = L"ALARM"; frac = 0; }
+        else if (T.alarmMissed) { sub = L"MISSED \xB7 SPACE TO DISMISS"; frac = 0; }
         else if (T.alarmOn) {
             double left = std::max(0.0, T.alarmAt - now); frac = (float)std::min(1.0, left / (12 * 3600.0));
             int tm = (int)(left / 60.0);
@@ -156,7 +157,7 @@ void App::renderTimer(Gfx& g, int w, int h) {
     {
         float bh = 62 * s, y = cy + R + 34 * s;
         bool running = T.mode == 0 ? T.running : (T.mode == 1 ? T.swRunning : (T.alarmOn || T.ringing));
-        std::wstring pl = T.mode == 2 ? (T.ringing ? L"DISMISS" : (T.alarmOn ? L"DISARM" : L"ARM")) : (T.finished ? L"DISMISS" : (running ? L"PAUSE" : L"START"));
+        std::wstring pl = T.mode == 2 ? ((T.ringing || T.alarmMissed) ? L"DISMISS" : (T.alarmOn ? L"DISARM" : L"ARM")) : (T.finished ? L"DISMISS" : (running ? L"PAUSE" : L"START"));
         float w1 = 210 * s, w2 = 150 * s, gap = 16 * s;
         float x = cx - (w1 + w2 + gap) * 0.5f;
         drawButton(c, x, y, w1, bh, pl, true, HIT_START, F_MONO_M, 17.f);
