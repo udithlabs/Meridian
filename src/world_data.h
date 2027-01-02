@@ -70,6 +70,8 @@ struct GlobalQuake {
     std::string id;
     std::string place;
     double lat = 0.0, lon = 0.0, mag = 0.0, depthKm = 0.0, timeSec = 0.0;
+    std::string alert;             // USGS PAGER alert level ("green", "yellow", "orange", "red", or "")
+    bool tsunami = false;          // USGS informational tsunami-info link flag (not an official warning)
 };
 
 inline void fillDefaultOrbits(OrbitElem out[SAT_COUNT]);
@@ -241,6 +243,8 @@ inline bool parseGlobalQuakesJson(const std::string& body, std::vector<GlobalQua
         q.depthKm = coords->arr.size() >= 3 ? coords->arr[2].number(10.0) : 10.0;
         q.mag = mag;
         q.timeSec = gNum(props, "time", 0.0) / 1000.0;
+        q.alert = gStr(props, "alert");
+        q.tsunami = gNum(props, "tsunami", 0.0) > 0.5;
         if (q.lat >= -90.0 && q.lat <= 90.0 && q.lon >= -180.0 && q.lon <= 180.0) list.push_back(std::move(q));
     }
     std::sort(list.begin(), list.end(), [](const GlobalQuake& a, const GlobalQuake& b) {
@@ -802,8 +806,8 @@ private:
 
     static bool httpGet(const wchar_t* host, const wchar_t* path, std::string& out, const std::atomic<bool>& stop, size_t maxBytes = 2u * 1024u * 1024u) {
         out.clear();
-        HINTERNET hSess = WinHttpOpen(L"Meridian/3.0.5.6", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-        if (!hSess) hSess = WinHttpOpen(L"Meridian/3.0.5.6", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        HINTERNET hSess = WinHttpOpen(L"Meridian/3.0.5.7", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!hSess) hSess = WinHttpOpen(L"Meridian/3.0.5.7", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!hSess) return false;
         WinHttpSetTimeouts(hSess, 6000, 8000, 8000, 12000);
         HINTERNET hConn = WinHttpConnect(hSess, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
@@ -811,6 +815,7 @@ private:
         HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
         if (!hReq) { WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess); return false; }
         bool ok = false;
+        const ULONGLONG deadline = GetTickCount64() + (maxBytes > 512u * 1024u ? 60000ULL : 45000ULL);
         if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
             WinHttpReceiveResponse(hReq, nullptr)) {
             DWORD status = 0, ssz = sizeof(status);
@@ -819,10 +824,11 @@ private:
                 char buf[16384];
                 bool readOk = true;
                 for (;;) {
-                    if (stop.load()) { readOk = false; break; }
+                    if (stop.load() || GetTickCount64() >= deadline) { readOk = false; break; }
                     DWORD avail = 0;
                     if (!WinHttpQueryDataAvailable(hReq, &avail)) { readOk = false; break; }
                     if (avail == 0) break;
+                    if (stop.load() || GetTickCount64() >= deadline) { readOk = false; break; }
                     const DWORD want = std::min<DWORD>(avail, sizeof(buf));
                     DWORD got = 0;
                     if (!WinHttpReadData(hReq, buf, want, &got)) { readOk = false; break; }

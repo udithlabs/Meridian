@@ -1,4 +1,4 @@
-// Native Windows engineering verification suite for Meridian 3.0.5.6 ("Perihelion").
+// Native Windows engineering verification suite for Meridian 3.0.5.7 ("Zenith").
 // Exercises every engineering fix end-to-end with zero mocks on real Windows filesystem,
 // Win32 Dynamic TZ, INI persistence, NOAA Poller, Weather/AQI parsers, Settings focus trap,
 // Installer ACID/ownership, Earthquake/GPS state machines, and Media Foundation audio recovery.
@@ -1773,8 +1773,8 @@ static void testV305FeaturesAndHardening(bool runLiveGps) {
                 MockReg reg; auto ro = reg.ops();
                 inst::Options opt; opt.dir = oldDir.wstring(); opt.startMenu = false; opt.desktop = false; opt.runAtLogon = true;
                 assert(inst::install(oldP->pl, opt, nop, nullptr, nullptr, &ro).empty());
-                assert(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"DisplayVersion") == L"3.0.5.6");
-                assert(reg.getS(L"Software\\Meridian", L"DisplayCodename") == L"Perihelion");
+                assert(reg.getS(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Meridian", L"DisplayVersion") == L"3.0.5.7");
+                assert(reg.getS(L"Software\\Meridian", L"DisplayCodename") == L"Zenith");
 
                 // Lock oldDir\Meridian.exe and run SILENT move (warnings == nullptr)
                 HANDLE hLock = CreateFileW((oldDir / L"Meridian.exe").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -1799,7 +1799,7 @@ static void testV305FeaturesAndHardening(bool runLiveGps) {
                 assert(inst::resolveUninstallerLaunch((portDir / L"uninstall.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::RejectUnowned);
 
                 // Regular setup binary is NotUninstaller
-                assert(inst::resolveUninstallerLaunch((newDir / L"Meridian-Setup-3.0.5.6.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::NotUninstaller);
+                assert(inst::resolveUninstallerLaunch((newDir / L"Meridian-Setup-3.0.5.7.exe").wstring(), false, resolvedTarget, &ro) == inst::UninstLaunchAction::NotUninstaller);
 
                 CloseHandle(hLock);
                 // Retrying uninstall strictly on oldDir cleans oldDir WITHOUT touching active newDir registration!
@@ -5348,7 +5348,135 @@ static void testV3053BeaconReviewFixes() {
                         assert(std::search(buf.begin(), buf.end(), needle.begin(), needle.end()) != buf.end());
                     };
                     checkPeNoEagerNonKnown(L"Meridian.exe");
-                    checkPeNoEagerNonKnown(L"setup\\Meridian-Setup-3.0.5.6.exe");
+                    checkPeNoEagerNonKnown(L"setup\\Meridian-Setup-3.0.5.7.exe");
+                }
+
+                // 7) Claude audit & World Map Inspector hardening regressions (#4, #8, #9, #11, #19, #21)
+                {
+                    // #4: Theme pack with ANSI/invalid UTF-8 asset path must NOT throw or crash; records a warning cleanly
+                    const fs::path thRoot = makeTempRoot(L"ansi_theme_audit");
+                    const fs::path badPack = thRoot / L"badutf8";
+                    fs::create_directories(badPack);
+                    std::string badJson =
+                        "{\"id\":\"badutf8\",\"name\":\"ANSI Test\",\"faces\":[{\"id\":\"main\",\"name\":\"Bad\",\"layers\":["
+                        "{\"type\":\"image\",\"file\":\"art/caf\xe9.png\"}]}],\"fonts\":{\"body\":\"fonts/caf\xe9.ttf\"}}";
+                    writeTextFile(badPack / L"theme.json", badJson);
+                    const auto prevRoots = themes::roots();
+                    themes::setRoots({thRoot});
+                    themes::rescan(nullptr);
+                    themes::Pack* bp = themes::find("badutf8");
+                    assert(bp != nullptr && bp->ok);
+                    assert(!bp->warnings.empty());
+                    assert(themes::mapData(*bp, std::string("maps/caf\xe9.json")) == nullptr);
+                    themes::setRoots(prevRoots);
+                    themes::rescan(nullptr);
+                    std::error_code ecTh; fs::remove_all(thRoot, ecTh);
+
+                    // #8 & #11: Hand-edited invalid [places]/[events] lines survive round-trip; extreme/corrupt integers clamp safely
+                    const std::string dirtyIni =
+                        "[meridian]\nsettings_version=1e20\n\n"
+                        "[view]\ntheme=99999\nface=-5\nclock_font=50\n\n"
+                        "[window]\nx=1e30\ny=-1e30\nw=-50\nh=999999\n\n"
+                        "[timer]\nmode=99\n\n"
+                        "[ascii]\nworld_face=9\n\n"
+                        "[places]\nColombo = 6.9271, 79.8612\nBrokenPlace = not_a_coord\n\n"
+                        "[events]\n2026-12-25 = Christmas\n2026-99-99 = BadDateEvent\n";
+                    app::App aIni{};
+                    app::parseSettingsText(aIni, dirtyIni, 1798690000.0);
+                    assert(aIni.loadedSettingsVersion == 100000);
+                    assert(aIni.st.theme >= 0 && aIni.st.theme < app::THEME_COUNT);
+                    assert(aIni.st.face >= 0 && aIni.st.face < app::FACE_COUNT);
+                    assert(aIni.st.clockFont >= 0 && aIni.st.clockFont < app::CF_COUNT);
+                    assert(aIni.st.winX == 32768 && aIni.st.winY == -32768);
+                    assert(aIni.st.winW == 320 && aIni.st.winH == 16384);
+                    assert(aIni.timer.mode == 2);
+                    assert(aIni.st.asciiWorldFace == 1);
+                    assert(aIni.st.places.size() == 1 && aIni.preservedPlaceLines.size() == 1);
+                    assert(aIni.st.events.size() == 1 && aIni.preservedEventLines.size() == 1);
+                    const std::string savedIni = app::serializeSettingsText(aIni);
+                    assert(savedIni.find("BrokenPlace=not_a_coord") != std::string::npos);
+                    assert(savedIni.find("2026-99-99=BadDateEvent") != std::string::npos);
+
+                    // #9: Turning Away ON from a new folder while SCRNSAVE.EXE points to an older owned (or deleted) Meridian.scr preserves original backup
+                    {
+                        const fs::path mvRoot = makeTempRoot(L"mover_saver_backup");
+                        const fs::path dirA = mvRoot / L"old_meridian";
+                        const fs::path dirB = mvRoot / L"new_meridian";
+                        const fs::path dirC = mvRoot / L"third_meridian";
+                        fs::create_directories(dirA); fs::create_directories(dirB); fs::create_directories(dirC);
+                        writeTextFile(dirA / L"Meridian.exe", "MERIDIAN_OLD_V3055");
+                        writeTextFile(dirB / L"Meridian.exe", "MERIDIAN_NEW_V3056");
+                        writeTextFile(dirC / L"Meridian.exe", "MERIDIAN_THIRD_V3057");
+
+                        MockReg12 regMv;
+                        const std::wstring origScr = L"C:\\Windows\\System32\\mystify.scr";
+                        regMv.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"SCRNSAVE.EXE")] = {origScr, REG_SZ};
+                        regMv.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"ScreenSaveActive")] = {L"1", REG_SZ};
+                        regMv.strs[MockReg12::normKey(L"Control Panel\\Desktop", L"ScreenSaveTimeOut")] = {L"600", REG_SZ};
+
+                        auto envA = regMv.saverEnv((dirA / L"Meridian.exe").wstring());
+                        auto envB = regMv.saverEnv((dirB / L"Meridian.exe").wstring());
+                        auto envC = regMv.saverEnv((dirC / L"Meridian.exe").wstring());
+                        std::wstring prob;
+                        assert(saver::setAway(true, 5, &prob, &envA));
+                        assert(inst::pathsEqual(regMv.getS(L"Software\\Meridian\\ScreenSaverBackup", L"Scr"), origScr));
+
+                        // Folder B turns Away ON while SCRNSAVE.EXE points to Folder A's owned Meridian.scr -> backup MUST stay mystify.scr!
+                        assert(saver::setAway(true, 10, &prob, &envB));
+                        assert(inst::pathsEqual(regMv.getS(L"Software\\Meridian\\ScreenSaverBackup", L"Scr"), origScr));
+                        assert(inst::pathsEqual(regMv.getS(L"Control Panel\\Desktop", L"SCRNSAVE.EXE"), (dirB / L"Meridian.scr").wstring()));
+
+                        // Delete Folder B completely, then turn Away ON from Folder C -> stale missing Meridian.scr still preserves mystify.scr!
+                        std::error_code ecDelB; fs::remove_all(dirB, ecDelB);
+                        assert(saver::setAway(true, 15, &prob, &envC));
+                        assert(inst::pathsEqual(regMv.getS(L"Software\\Meridian\\ScreenSaverBackup", L"Scr"), origScr));
+
+                        // Turning Away OFF from Folder C restores the true pre-Meridian mystify.scr!
+                        assert(saver::setAway(false, 15, &prob, &envC));
+                        assert(inst::pathsEqual(regMv.getS(L"Control Panel\\Desktop", L"SCRNSAVE.EXE"), origScr));
+                        assert(regMv.getS(L"Control Panel\\Desktop", L"ScreenSaveTimeOut") == L"600");
+                        std::error_code ecMv; fs::remove_all(mvRoot, ecMv);
+                    }
+
+                    // #19: inst::pathsEqual uses locale-independent ordinal comparison
+                    assert(inst::pathsEqual(L"C:\\Temp\\Caf\u00E9\\Meridian.exe", L"c:\\temp\\caf\u00e9\\meridian.exe"));
+                    assert(!inst::pathsEqual(L"C:\\Temp\\Meridian.exe", L"C:\\Temp\\Meridian.scr"));
+
+                    // #21: World map rich metadata parsing (alert + tsunami) and interactive dossier/feed offscreen render
+                    {
+                        std::vector<world::GlobalQuake> gq;
+                        const std::string richQ = R"({"features":[{"id":"us7000u9hv","properties":{"mag":6.0,"place":"154 km S of Cilacap, Indonesia","time":1798690000000,"alert":"green","tsunami":1},"geometry":{"coordinates":[109.1,-9.1,67.0]}}]})";
+                        assert(world::parseGlobalQuakesJson(richQ, gq));
+                        assert(gq.size() == 1 && gq[0].alert == "green" && gq[0].tsunami);
+
+                        const bool comOkW = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+                        gfx::Gfx gw;
+                        assert(gw.init() && gw.createOffscreenTarget(1280, 720));
+                        app::App aWi{};
+                        const double tW = (double)astro::daysFromCivil(2026, 12, 31) * 86400.0 + 4.8 * 3600.0;
+                        aWi.setNow(tW, 19800, 0.016);
+                        aWi.st.face = app::FACE_WORLD;
+                        aWi.st.quakeWatch = aWi.st.worldQuakes = true;
+                        aWi.st.stormWatch = aWi.st.worldStorms = true;
+                        aWi.quakeData.valid = true; aWi.quakeData.source = "USGS"; aWi.quakeData.fetched = tW;
+                        aWi.quakeData.list = {{"us7000u9hv", 6.0, "154 km S of Cilacap, Indonesia", tW - 900.0, -9.1, 109.1, 67.0, true, "green", 3891.0, 118.0}};
+                        aWi.stormData.valid = true; aWi.stormData.source = "GDACS"; aWi.stormData.fetched = tW;
+                        aWi.stormData.list = {{"Montha", "Cyclone", 11.4, 86.2, 115.0, tW - 1200.0, "Orange", 740.0, 52.0}};
+                        aWi.stormsChanged();
+                        aWi.worldPinnedId = "q:us7000u9hv";
+                        aWi.update(gw);
+                        aWi.render(gw, 1280, 720);
+                        aWi.worldFeedOpen = true;
+                        for (int tab = 0; tab < 4; ++tab) {
+                            aWi.worldFeedTab = tab;
+                            aWi.render(gw, 1280, 720);
+                        }
+                        assert(gw.createOffscreenTarget(900, 900));
+                        aWi.render(gw, 900, 900);
+                        app::worldRelease(gw);
+                        gw.shutdown();
+                        if (comOkW) CoUninitialize();
+                    }
                 }
             }
         }

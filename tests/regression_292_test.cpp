@@ -89,10 +89,10 @@ static void testWeatherFixes() {
     CHECK(weather::parseProvider(weather::PV_7TIMER, json7, 51.5, 0.0, d, err), "7Timer parse failed");
     CHECK(d.valid && !d.hourly.empty(), "7Timer hourly empty");
     CHECK(d.hourly[0].code == 71, "7Timer lightsnowday misclassified (expected WMO 71, not 95)");
-    // Check 3h bucket precip_amount=6 (rainMm[6]=23 mm over 3h -> ~7.67 mm/h)
+    // 7Timer prec_amount=6 is already a rate in mm/hr (rainMm[6]=23.0 mm/hr)
     bool sawRate = false;
-    for (const auto& h : d.hourly) if (h.code == 63 && std::fabs(h.precip - 23.0 / 3.0) < 0.6) sawRate = true;
-    CHECK(sawRate, "7Timer 3h precip not divided by 3");
+    for (const auto& h : d.hourly) if (h.code == 63 && std::fabs(h.precip - 23.0) < 0.6) sawRate = true;
+    CHECK(sawRate, "7Timer hourly precip rate expected ~23.0 mm/h for prec_amount=6");
     // Late-night daily entry (init 18:00 + 3h = 21:00 UTC) must still pick snow code (71) instead of 0
     CHECK(!d.daily.empty() && d.daily[0].code == 71, "buildDaily after 20:59 left code=0");
 

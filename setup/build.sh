@@ -30,7 +30,7 @@ for d in d2d1 dwrite winhttp dwmapi ktmw32 winmm; do
   fi
   DLIBS+=("$B/delay/lib${d}_delay.a")
 done
-OUT=Meridian-Setup-3.0.5.6.exe
+OUT=Meridian-Setup-3.0.5.7.exe
 echo "  LD  $OUT"
 $CXX -static -mwindows -O2 -Wl,--no-insert-timestamp,--strip-all -o "$OUT" $B/astro.o $B/weather.o $B/locate.o $B/moonsprite.o $B/gfx.o $B/install.o $B/song.o $B/setup_main.o $B/setup_rc.o \
   "${DLIBS[@]}" -ldelayimp -lwindowscodecs -lole32 -loleaut32 -luuid -lshell32 -lgdi32 -luser32 -ladvapi32

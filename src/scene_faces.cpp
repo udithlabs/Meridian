@@ -432,7 +432,7 @@ void App::renderFocus(Gfx& g, int w, int h) {
         float orbX = 0, orbY = 0;
 
         const float pad = (useSidePanel ? 16.f : 14.f) * s;
-        const float colGap = (useSidePanel ? 7.f : 6.f) * s, rowGap = (useSidePanel ? 6.f : 6.f) * s;
+        const float colGap = (useSidePanel ? 7.f : 6.f) * s, rowGap = 6.f * s;
         const float ch = (useSidePanel ? 27.f : 26.f) * s, navD = (useSidePanel ? 28.f : 26.f) * s;
         if (useSidePanel) {
             const float gridH = 8.f * ch + 7.f * rowGap;

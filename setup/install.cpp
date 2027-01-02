@@ -27,8 +27,8 @@ static const wchar_t* DESKTOP_KEY   = L"Control Panel\\Desktop";
 static const wchar_t* BACKUP_KEY    = L"Software\\Meridian\\ScreenSaverBackup";
 static const wchar_t* APP_KEY       = L"Software\\Meridian";
 static const wchar_t* SAVER_KEY     = L"Software\\Meridian\\Saver";      // SleepAfterMinutes lives here; Meridian reads it when it runs as the screen saver
-static const char* APP_VERSION      = "3.0.5.6";
-static const wchar_t* APP_CODENAME  = L"Perihelion";
+static const char* APP_VERSION      = "3.0.5.7";
+static const wchar_t* APP_CODENAME  = L"Zenith";
 
 // ------------------------------------------------------------------ small helpers
 static std::string narrow(const std::wstring& w) {
@@ -47,7 +47,9 @@ std::wstring widen(const std::string& s) {
     MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
     return w;
 }
-bool pathsEqual(const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) == 0; }
+bool pathsEqual(const std::wstring& a, const std::wstring& b) {
+    return CompareStringOrdinal(a.c_str(), (int)a.size(), b.c_str(), (int)b.size(), TRUE) == CSTR_EQUAL;
+}
 bool fileExists(const std::wstring& p) { DWORD a = GetFileAttributesW(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
 bool dirExists(const std::wstring& p) { DWORD a = GetFileAttributesW(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY); }
 enum class DirectoryMatch { same, different, unknown };

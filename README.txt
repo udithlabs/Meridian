@@ -1,8 +1,8 @@
-MERIDIAN 3.0.5.6 "Perihelion"  -  Sonnet Edition  -  an always-on clock for Windows
-====================================================================================
+MERIDIAN 3.0.5.7 "Zenith"  -  Sonnet Edition  -  an always-on clock for Windows
+===============================================================================
 
 Run Meridian.exe to start (keep the "themes" folder next to it to use theme packs), or install via
-Meridian-Setup-3.0.5.6.exe.
+Meridian-Setup-3.0.5.7.exe.
 Building from source: run build.bat (Windows, MinGW-w64) or build.sh (Linux cross-compile) to produce
 Meridian.exe; the setup wizard is built from setup\ (a small C++ program, no installer framework): see setup\BUILD.txt.
 
@@ -293,8 +293,8 @@ Away: Meridian on, then sleep or shut down (updated in 3.0.5.3)
   times, it wins; Meridian does not keep the PC awake while it is the screen saver. If you put a newer Meridian.exe in the folder, switch Away
   off and on again (or run the setup) so that Meridian.scr is the new version too. Remove-ScreenSaver.bat clears both Away values as well.
 
-Setup file (Meridian-Setup-3.0.5.6.exe, a separate download next to this zip)
-  If you would rather have a real installer than a folder, run Meridian-Setup-3.0.5.6.exe. It is a 64-bit graphical wizard drawn by Meridian's own
+Setup file (Meridian-Setup-3.0.5.7.exe, a separate download next to this zip)
+  If you would rather have a real installer than a folder, run Meridian-Setup-3.0.5.7.exe. It is a 64-bit graphical wizard drawn by Meridian's own
   code (same fonts, same Moon), one file with nothing unpacked beside it, and it needs NO administrator rights: it installs for you alone into
   %LOCALAPPDATA%\Programs\Meridian (or a folder you pick). The pages:
     Welcome        greets you by name, with tonight's real Moon (phase and all) drawn from the same astronomy code as the app
@@ -312,13 +312,13 @@ Setup file (Meridian-Setup-3.0.5.6.exe, a separate download next to this zip)
   Meridian is listed in Settings > Apps. Uninstalling there (or running uninstall.exe from the install folder) shows a Moon that wanes, puts your
   old screen saver back (only if it is still Meridian's), takes away the shortcuts and the start-up entry, and asks whether to keep your
   settings, places and notes (your own theme packs are always left alone).
-  Run Meridian-Setup-3.0.5.6.exe again once Meridian is installed, and its first page offers Update and Uninstall (opening uninstall.exe in an install folder goes straight to removing that folder):
+  Run Meridian-Setup-3.0.5.7.exe again once Meridian is installed, and its first page offers Update and Uninstall (opening uninstall.exe in an install folder goes straight to removing that folder):
   Update brings an older Meridian (2.6.x too, also one made by the old NSIS setup) up to date, or puts the files back, and keeps your settings
   (one click; its away times are kept too, and Customise > Next > While you're away > Next > Place & alerts changes them);
   Uninstall is the same as in Settings > Apps (it asks about your settings); Customise and What's new are links beside the buttons.
   The application and setup are unsigned. If Windows blocks either file, check your organization's
   software policy or obtain a publisher-signed build.
-  For scripts: Meridian-Setup-3.0.5.6.exe /S installs silently with the defaults (exit code 0 = fine, 1 = damaged package / not installed,
+  For scripts: Meridian-Setup-3.0.5.7.exe /S installs silently with the defaults (exit code 0 = fine, 1 = damaged package / not installed,
   2 = failed, 3 = Meridian would not close, 4 = it is already running, 5 = completed with non-fatal integration or cleanup warnings);  /D=C:\Tools\Meridian picks the folder;  /ScreenSaver=5 also sets the screen saver
   (5 minutes, 1-60);  /SleepAfter=60 sleeps (default) or shuts down after Meridian has been on 60 more minutes (20-120; turns screen saver on
   too, 10 minutes unless /ScreenSaver says otherwise);  /Shutdown (or /PowerAction=shutdown) shuts down instead of sleeping;  /NoSleep turns
@@ -326,6 +326,34 @@ Setup file (Meridian-Setup-3.0.5.6.exe, a separate download next to this zip)
   /UseGPS  /NoGPS  /Earthquakes[=500]  /NoEarthquakes  /NoQuakeSound  /Storms[=1500]  /NoStorms configure opt-in location and alerts.
   Uninstall from a script: "<folder>\uninstall.exe" /uninstall /S  (add /DeleteSettings to remove settings too).
   Building the setup yourself: see setup\BUILD.txt in the source.
+
+New in 3.0.5.7 "Zenith"  (2 January 2027)
+  Zenith. Introduces an interactive World Observatory Dossier card and collapsible World Feed drawer for earthquakes,
+  storms, satellites, and sky events, paired with a comprehensive weather, location, theme-loader, screensaver, and
+  hardening pass:
+  - World Map Interactive Observatory Dossier & Collapsible Feed Drawer (Key 5): hover or click any earthquake,
+    tropical storm, satellite, or On This Day marker to open a floating flat-hairline Observatory Dossier card with
+    targeting reticle showing full epicenter place, origin time & age, depth classification, distance & bearing from
+    your place, coordinates, PAGER alert, tsunami status, storm wind/distance/alert details, and orbital telemetry
+    (click to pin; Esc, close button, or map click dismisses). A quiet top-right summary pill expands into a 4-tab
+    World Feed drawer (ALL, QUAKES, STORMS, EVENTS) listing up to 16 global M4.5+ earthquakes, active storms, upcoming
+    sky events, and On This Day items, while quake pins gain magnitude-tiered accents and short region tags (e.g.,
+    M6.0 INDONESIA) and the windowed LIVE EARTH card surfaces richer live seismic, cyclone, and sky-event rows.
+  - Weather & Geolocation Accuracy: NWS now scales rain, shower, snow, and thunderstorm codes and precipitation amounts
+    by probability of precipitation so low-chance outlooks stay dry; Bright Sky UTC (+00:00) timestamps bucket daily
+    highs and lows in your local timezone (including half-hour zones like UTC+5:30); 7Timer reports true hourly mm/hr
+    rainfall instead of dividing by 3; wttr.in honors chanceofsnow alongside chanceofrain; removed the broken WAQI
+    demo-token AQI call (3 clean AQI tiers: Open-Meteo, WeatherAPI, OpenWeatherMap); and IP-based geolocation skips
+    BigDataCloud's device-GPS-only reverse-geocode endpoint.
+  - Theme Safety, Settings Preservation & Away Backup Resilience: theme packs with non-UTF-8 / ANSI asset paths now
+    record a warning cleanly instead of crashing in fs::u8path, and hot-reload scanning expands from 1,000 to 16,000
+    files; hand-edited invalid [places] or [events] lines in settings.ini survive saves verbatim while numeric settings
+    clamp safely on load; screensaver Away hashing checks ReadFile failures explicitly; and enabling Away from a moved
+    or new Meridian folder while Windows points at an older Meridian.scr preserves your original screen saver backup.
+  - Runtime, Network & Installer Hardening: every WinHTTP caller enforces an overall monotonic deadline against
+    trickle-slow servers; the crash handler reserves stack space via SetThreadStackGuarantee; storm timestamp parsing
+    bounds sscanf field widths; file timestamp helpers guard against pre-1970 unsigned underflow; Setup uses
+    locale-independent CompareStringOrdinal for path equality; and dead code & ARCHITECTURE.md docs are cleaned up.
 
 New in 3.0.5.6 "Perihelion"  (27 December 2026)
   Perihelion. Delivers a targeted reliability, animation precision, and Windows DLL-loading hardening release alongside

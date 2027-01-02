@@ -261,16 +261,21 @@ HashRes hashRegularFile(const std::wstring& path, uint32_t& sizeOut, uint32_t& c
     uint64_t total = 0;
     uint32_t crc = 0;
     bool ok = true;
-    while (ReadFile(h, buf, sizeof buf, &got, nullptr)) {
+    DWORD readErr = 0;
+    for (;;) {
+        got = 0;
+        if (!ReadFile(h, buf, sizeof buf, &got, nullptr)) {
+            ok = false;
+            readErr = GetLastError();
+            break;
+        }
         if (got == 0) break;
         total += got;
-        if (total > 0xFFFFFFFFull) { ok = false; break; }
+        if (total > 0xFFFFFFFFull) { ok = false; readErr = ERROR_FILE_TOO_LARGE; break; }
         crc = crc32Update(crc, buf, got);
     }
-    if (ok && got != 0) ok = false;
-    const DWORD e = ok ? 0 : GetLastError();
     CloseHandle(h);
-    if (!ok) { if (errOut) *errOut = e; return HashRes::Blocked; }
+    if (!ok) { if (errOut) *errOut = readErr; return HashRes::Blocked; }
     sizeOut = (uint32_t)total;
     crcOut = crc;
     return HashRes::Ok;
@@ -818,8 +823,31 @@ bool setAway(bool on, int minutes, std::wstring* problem, const TestEnv* env) {
 
     if (on) {
         if (!makeScr(dir, exe, scr, problem)) return false;
-        // B10: Compare full resolved file identity (never basename alone) so an external folder's Meridian.scr is backed up and restored!
-        const bool savingPrior = !sameFilePath(cur, scr);
+        // Preserve an existing pre-Meridian backup when enabling Away from a newer/moved Meridian folder while Windows
+        // still points SCRNSAVE.EXE at an older Meridian installation's Meridian.scr (either owned by Meridian or removed).
+        auto isPriorMeridianInstallScr = [&]() -> bool {
+            std::wstring saved;
+            if (!regGetStr(kBackupKey, L"Saved", saved, nullptr, env) || saved != L"1") return false;
+            const std::wstring curExp = unquoteAndExpand(cur);
+            if (curExp.empty()) return false;
+            const size_t sl = curExp.find_last_of(L"\\/");
+            const std::wstring leaf = (sl == std::wstring::npos) ? curExp : curExp.substr(sl + 1);
+            if (_wcsicmp(leaf.c_str(), L"Meridian.scr") != 0) return false;
+            const DWORD attr = GetFileAttributesW(curExp.c_str());
+            if (attr == INVALID_FILE_ATTRIBUTES) {
+                const DWORD e = GetLastError();
+                return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+            }
+            if ((attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) || sl == std::wstring::npos) return false;
+            const std::wstring oldDir = curExp.substr(0, sl);
+            uint32_t scrSz = 0, scrCrc = 0;
+            if (hashRegularFile(curExp, scrSz, scrCrc) != HashRes::Ok) return false;
+            uint32_t exeSz = 0, exeCrc = 0;
+            const bool sameAsOldExe = (hashRegularFile(oldDir + L"\\Meridian.exe", exeSz, exeCrc) == HashRes::Ok && exeSz == scrSz && exeCrc == scrCrc);
+            return sameAsOldExe || matchesInstallManifest(oldDir, scrSz, scrCrc) || matchesSaverOwnerFile(oldDir, scrSz, scrCrc);
+        };
+        // B10: Compare full resolved file identity (never basename alone) so an external unowned Meridian.scr is still backed up and restored!
+        const bool savingPrior = !sameFilePath(cur, scr) && !isPriorMeridianInstallScr();
         if (savingPrior) {
             regDelTree(kBackupKey, env);
             bool bkOk = regSetStr(kBackupKey, L"Saved", L"1", REG_SZ, env);

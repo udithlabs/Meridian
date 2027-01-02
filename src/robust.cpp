@@ -234,6 +234,8 @@ void installCrashHandler(const std::wstring& logPath, const char* version, int r
     g_restartCount = restartCount;
     g_allowRestart = allowRestart;
     g_startTick = GetTickCount64();
+    ULONG stackReserve = 32768; // reserve 32 KiB so crashFilter can still log and launch dumpThread on stack overflow
+    SetThreadStackGuarantee(&stackReserve);
     SetUnhandledExceptionFilter(crashFilter);
 }
 

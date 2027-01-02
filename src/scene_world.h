@@ -67,6 +67,17 @@ struct WorldCache {
     double passLat = 1e9, passLon = 1e9;
     double passEpoch = 0.0;
     world::PassInfo issPass{};
+
+    // Last inspected dossier snapshot for smooth fade-out
+    struct PinSnap {
+        bool valid = false;
+        std::string id;
+        bool hasMapPos = false;
+        float mx = 0.f, my = 0.f;
+        Color accent{0.91f, 0.78f, 0.52f, 1.f};
+        std::string kicker, badge, title, summary;
+        std::vector<std::pair<std::string, std::string>> rows;
+    } lastPin;
 };
 
 inline WorldCache& cache() {
@@ -725,7 +736,7 @@ inline void drawOrbitTrack(Gfx& g, const world::OrbitElem& el, double now, const
 // ---------------------------------------------------------------- Clean Micro-Backed Aerospace Map Callout
 inline void drawMapCallout(Gfx& g, float x, float baseY, float fs, float tracking, Align al,
                            const std::wstring& txt, const Color& fg, const Color& rimCol, float sc, bool withDot = false,
-                           Color dotCol = {}) {
+                           Color dotCol = {}, float* boxOut = nullptr) {
     const float tw = g.textWidth(F_MONO_M, fs, txt, tracking);
     const float ch = g.capHeight(F_MONO_M, fs);
     const float dotW = withDot ? (8.5f * sc) : 0.f;
@@ -734,6 +745,7 @@ inline void drawMapCallout(Gfx& g, float x, float baseY, float fs, float trackin
     const float bh = ch + padY * 2.f;
     const float bx = (al == Align::Right) ? (x - bw) : (al == Align::Center ? (x - bw * 0.5f) : x);
     const float by = baseY - ch - padY;
+    if (boxOut) { boxOut[0] = bx; boxOut[1] = by; boxOut[2] = bx + bw; boxOut[3] = by + bh; }
     g.fillRoundRect(bx, by, bw, bh, 2.5f * sc, Color{0.020f, 0.036f, 0.062f, 0.78f});
     g.strokeRoundRect(bx, by, bw, bh, 2.5f * sc, rimCol, 1.f);
     float tx = bx + padX;
@@ -744,7 +756,7 @@ inline void drawMapCallout(Gfx& g, float x, float baseY, float fs, float trackin
     g.text(F_MONO_M, fs, tx, baseY, txt, fg, Align::Left, tracking);
 }
 
-// ---------------------------------------------------------------- Helper: Strip prefix for crisp Instrument Card labels
+// ---------------------------------------------------------------- Helper: Strip prefix / format telemetry cleanly
 inline std::string stripPrefix(const std::string& s, const char* pfx) {
     const size_t n = std::strlen(pfx);
     if (s.size() >= n && s.compare(0, n, pfx) == 0) return s.substr(n);
@@ -754,6 +766,196 @@ inline std::string stripPrefix(const std::string& s, const char* pfx) {
 inline std::string fmtCoordLatLon(double lat, double lon) {
     return fmt("%.1f\xC2\xB0%c  %.1f\xC2\xB0%c", std::fabs(lat), lat >= 0.0 ? 'N' : 'S',
                std::fabs(lon), lon >= 0.0 ? 'E' : 'W');
+}
+
+inline std::string fmtIntComma(double v) {
+    const long long n = (long long)std::llround(std::max(0.0, v));
+    std::string raw = std::to_string(n), out;
+    const size_t len = raw.size();
+    for (size_t i = 0; i < len; ++i) {
+        out.push_back(raw[i]);
+        if ((len - i - 1) % 3 == 0 && i + 1 < len) out.push_back(',');
+    }
+    return out;
+}
+
+// Extract a compact region name from USGS place strings (e.g. "144 km S of Boyolangu, Indonesia" -> "INDONESIA").
+inline std::string shortQuakeRegion(const std::string& place) {
+    if (place.empty()) return "SEISMIC";
+    std::string reg = place;
+    const size_t comma = place.rfind(", ");
+    if (comma != std::string::npos && comma + 2 < place.size()) {
+        reg = util::trim(place.substr(comma + 2));
+    } else {
+        const size_t ofPos = place.find(" of ");
+        if (ofPos != std::string::npos && ofPos + 4 < place.size()) reg = util::trim(place.substr(ofPos + 4));
+    }
+    if (reg.size() > 16) reg = util::trim(reg.substr(0, 15)) + "\xE2\x80\xA6";
+    return util::upper(reg);
+}
+
+inline Color quakeAccentColor(double mag) {
+    if (mag >= 7.0) return rgb(0xF0685A); // coral-red for major/great quakes
+    if (mag >= 6.0) return rgb(0xF29A58); // warm amber-orange for strong quakes
+    return rgb(0xE8B468);                 // champagne-gold for moderate quakes
+}
+
+inline Color stormAccentColor(const std::string& alert) {
+    const std::string a = util::upper(alert);
+    if (a == "RED") return rgb(0xF0685A);
+    if (a == "ORANGE") return rgb(0xF29A58);
+    return rgb(0x52B8D8);
+}
+
+enum PinKind { WPIN_QUAKE = 0, WPIN_STORM, WPIN_EVENT, WPIN_SAT, WPIN_OTD, WPIN_SUN, WPIN_MOON, WPIN_ECLIPSE };
+
+struct WorldPin {
+    std::string id;
+    PinKind kind = WPIN_QUAKE;
+    bool hasMapPos = false;
+    float mx = 0.f, my = 0.f, hitR = 16.f;
+    bool hasLabelBox = false;
+    float lx0 = 0.f, ly0 = 0.f, lx1 = 0.f, ly1 = 0.f;
+    Color accent{0.91f, 0.78f, 0.52f, 1.f};
+    std::string kicker;
+    std::string badge;
+    std::string title;
+    std::string summary;
+    std::string listTitle;
+    std::string listSub;
+    std::vector<std::pair<std::string, std::string>> rows;
+};
+
+// ---------------------------------------------------------------- Floating Observatory Dossier Card
+inline void drawWorldDossier(Gfx& g, App& app, const WorldCache::PinSnap& pin, const MapLayout& L,
+                             float sc, float alpha, bool pinned, bool drawerOpen, float drawerX,
+                             float* cardBoxOut = nullptr) {
+    if (!pin.valid || alpha <= 0.02f) return;
+    const float cardW = std::min(L.clipW - 24.f * sc, 336.f * sc);
+    const float padX = std::round(15.f * sc), padY = std::round(13.f * sc);
+    const float innerW = std::max(80.f, cardW - 2.f * padX);
+    const float kfs = std::max(8.4f, 9.2f * sc);
+    const float tfs = std::max(13.0f, 15.2f * sc);
+    const float sfs = std::max(10.0f, 11.4f * sc);
+    const float rfs = std::max(8.6f, 9.6f * sc);
+    const float labW = std::min(innerW * 0.34f, 88.f * sc);
+    const float valW = std::max(60.f, innerW - labW - 8.f * sc);
+
+    const std::vector<std::wstring> tLines = g.wrap(F_MEDIUM, tfs, Ws(pin.title), innerW - (pinned ? 22.f * sc : 0.f), 0.f, 2);
+    const std::vector<std::wstring> sLines = pin.summary.empty()
+        ? std::vector<std::wstring>{}
+        : g.wrap(F_LIGHT, sfs, Ws(pin.summary), innerW, 0.f, 3);
+
+    struct WRow { std::wstring k; std::vector<std::wstring> v; };
+    std::vector<WRow> wrows;
+    wrows.reserve(pin.rows.size());
+    for (const auto& kv : pin.rows) {
+        wrows.push_back({Ws(kv.first), g.wrap(F_MONO_M, rfs, Ws(kv.second), valW, 0.03f, 2)});
+    }
+
+    float cardH = padY + 15.f * sc + 8.f * sc + (float)tLines.size() * (tfs * 1.24f);
+    if (!sLines.empty()) cardH += 6.f * sc + (float)sLines.size() * (sfs * 1.36f);
+    if (!wrows.empty()) {
+        cardH += 10.f * sc + 1.f + 9.f * sc;
+        for (const auto& r : wrows) cardH += (float)std::max<size_t>(1, r.v.size()) * (rfs * 1.44f) + 5.f * sc;
+    }
+    cardH += 18.f * sc + padY * 0.6f;
+    cardH = std::min(cardH, L.clipH - 22.f * sc);
+
+    const float margin = 12.f * sc;
+    const float maxRight = drawerOpen ? std::max(L.clipX + margin + cardW, drawerX - 10.f * sc) : (L.clipX + L.clipW - margin);
+    float cx = L.clipX + margin, cy = L.clipY + margin;
+    if (pin.hasMapPos && !drawerOpen) {
+        const bool placeLeft = (pin.mx + 22.f * sc + cardW > maxRight) && (pin.mx - 22.f * sc - cardW >= L.clipX + margin);
+        cx = placeLeft ? (pin.mx - 22.f * sc - cardW) : (pin.mx + 22.f * sc);
+        cx = std::max(L.clipX + margin, std::min(maxRight - cardW, cx));
+        cy = pin.my - cardH * 0.36f;
+        cy = std::max(L.clipY + margin, std::min(L.clipY + L.clipH - cardH - margin, cy));
+    } else if (drawerOpen) {
+        cx = (drawerX - 10.f * sc - cardW >= L.clipX + margin)
+            ? (drawerX - 10.f * sc - cardW)
+            : std::max(L.clipX + margin, (L.clipX + L.clipW - cardW) * 0.5f);
+        cy = L.clipY + 42.f * sc;
+        cy = std::max(L.clipY + margin, std::min(L.clipY + L.clipH - cardH - margin, cy));
+    } else {
+        cx = L.clipX + L.clipW - cardW - margin;
+        cy = L.clipY + 42.f * sc;
+    }
+    cy += (1.f - alpha) * 6.f * sc;
+
+    if (cardBoxOut) { cardBoxOut[0] = cx; cardBoxOut[1] = cy; cardBoxOut[2] = cx + cardW; cardBoxOut[3] = cy + cardH; }
+
+    // Subtle hairline leader line from inspected map pin to card edge (suppressed when Feed Drawer is open so it never cuts behind drawer rows)
+    if (pin.hasMapPos && !drawerOpen) {
+        const float edgeX = (pin.mx < cx) ? cx : ((pin.mx > cx + cardW) ? (cx + cardW) : pin.mx);
+        const float edgeY = std::max(cy + 12.f * sc, std::min(cy + cardH - 12.f * sc, pin.my));
+        const float dist = std::hypot(edgeX - pin.mx, edgeY - pin.my);
+        if (dist > 14.f * sc && dist < L.clipW * 0.65f) {
+            g.line(pin.mx, pin.my, edgeX, edgeY, mulA(pin.accent, 0.34f * alpha), 1.f, true);
+        }
+    }
+
+    const float r = std::round(4.f * sc);
+    g.fillRoundRect(cx, cy + 4.f * sc, cardW, cardH, r, Color{0.f, 0.f, 0.f, 0.36f * alpha});
+    g.fillRoundRect(cx, cy, cardW, cardH, r, Color{0.028f, 0.050f, 0.082f, 0.95f * alpha});
+    g.strokeRoundRect(cx, cy, cardW, cardH, r, Color{0.48f, 0.68f, 0.84f, 0.28f * alpha}, 1.f);
+    g.line(cx + r, cy + 0.9f, cx + cardW - r, cy + 0.9f, mulA(pin.accent, 0.86f * alpha), 2.f, false);
+
+    // Passive click absorber inside card so clicking text doesn't dismiss it
+    app.addAction(cx, cy, cardW, cardH, []() {});
+
+    float yy = cy + padY + g.capHeight(F_MONO_M, kfs);
+    g.fillCircle(cx + padX + 2.5f * sc, yy - g.capHeight(F_MONO_M, kfs) * 0.44f, 2.2f * sc, mulA(pin.accent, 0.96f * alpha));
+    const std::wstring wBadge = Ws(pin.badge);
+    const float closeSpace = pinned ? (22.f * sc) : 0.f;
+    const float badgeW = wBadge.empty() ? 0.f : (g.textWidth(F_MONO_M, kfs, wBadge, 0.10f) + 10.f * sc);
+    g.text(F_MONO_M, kfs, cx + padX + 10.f * sc, yy,
+           g.ellipsize(F_MONO_M, kfs, Ws(pin.kicker), std::max(40.f, innerW - 10.f * sc - badgeW - closeSpace), 0.14f),
+           mulA(pin.accent, 0.96f * alpha), Align::Left, 0.14f);
+    if (!wBadge.empty()) {
+        g.text(F_MONO_M, kfs, cx + cardW - padX - closeSpace, yy, wBadge,
+               Color{0.72f, 0.82f, 0.90f, 0.86f * alpha}, Align::Right, 0.10f);
+    }
+    if (pinned) {
+        const float bx = cx + cardW - padX - 15.f * sc, by = cy + padY - 3.f * sc, bs = 18.f * sc;
+        g.text(F_MONO_M, std::max(10.f, 11.5f * sc), bx + bs * 0.5f, yy + 1.f * sc, L"\u00D7",
+               Color{0.82f, 0.90f, 0.96f, 0.90f * alpha}, Align::Center, 0.f);
+        app.addAction(bx - 4.f * sc, by - 4.f * sc, bs + 8.f * sc, bs + 8.f * sc, [&app]() { app.worldPinnedId.clear(); });
+    }
+
+    yy += 9.f * sc;
+    for (const auto& tl : tLines) {
+        yy += tfs * 1.08f;
+        g.text(F_MEDIUM, tfs, cx + padX, yy, tl, Color{0.97f, 0.98f, 1.00f, 0.99f * alpha}, Align::Left, 0.01f);
+        yy += tfs * 0.16f;
+    }
+    if (!sLines.empty()) {
+        yy += 4.f * sc;
+        for (const auto& sl : sLines) {
+            yy += sfs * 1.24f;
+            g.text(F_LIGHT, sfs, cx + padX, yy, sl, Color{0.78f, 0.86f, 0.93f, 0.90f * alpha}, Align::Left, 0.01f);
+            yy += sfs * 0.12f;
+        }
+    }
+    if (!wrows.empty()) {
+        yy += 9.f * sc;
+        g.line(cx + padX, yy, cx + cardW - padX, yy, Color{0.62f, 0.78f, 0.90f, 0.14f * alpha}, 1.f, false);
+        yy += 8.f * sc;
+        for (const auto& rItem : wrows) {
+            if (yy + rfs * 1.3f > cy + cardH - 18.f * sc) break;
+            const float rowBase = yy + rfs * 1.02f;
+            g.text(F_MONO_M, rfs * 0.92f, cx + padX, rowBase, rItem.k, Color{0.58f, 0.70f, 0.80f, 0.82f * alpha}, Align::Left, 0.08f);
+            for (size_t li = 0; li < rItem.v.size(); ++li) {
+                g.text(F_MONO_M, rfs, cx + padX + labW + 8.f * sc, rowBase + (float)li * (rfs * 1.36f),
+                       rItem.v[li], Color{0.93f, 0.96f, 0.99f, 0.96f * alpha}, Align::Left, 0.03f);
+            }
+            yy += (float)std::max<size_t>(1, rItem.v.size()) * (rfs * 1.44f) + 5.f * sc;
+        }
+    }
+    const float ffs = std::max(7.6f, 8.2f * sc);
+    g.text(F_MONO_M, ffs, cx + padX, cy + cardH - 7.f * sc,
+           pinned ? L"PINNED  \xB7  CLICK MAP OR ESC TO CLOSE" : L"CLICK MARKER TO PIN",
+           Color{0.56f, 0.68f, 0.78f, 0.66f * alpha}, Align::Left, 0.10f);
 }
 
 // ---------------------------------------------------------------- Helper: Clean Flat Hairline Observatory Card
@@ -798,7 +1000,7 @@ inline void drawObservatoryCard(Gfx& g, float x, float y, float w, float h, floa
         const std::wstring& k = rows[(size_t)i].first;
         const std::wstring& v = rows[(size_t)i].second;
         const float kw = g.textWidth(F_MONO_M, rfs, k, 0.08f);
-        const float valMax = std::max(40.f, innerW - kw - 10.f * sc);
+        const float valMax = std::max(40.f, innerW - kw - 16.f * sc);
         g.text(F_MONO_M, rfs, x + px, ry, k, Color{0.58f, 0.70f, 0.80f, 0.80f * alpha}, Align::Left, 0.08f);
         g.text(F_MONO_M, rfs, x + w - px, ry, g.ellipsize(F_MONO_M, rfs, v, valMax, 0.05f),
                Color{0.92f, 0.95f, 0.99f, 0.96f * alpha}, Align::Right, 0.05f);
@@ -881,14 +1083,38 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
     std::vector<world::GlobalQuake> qList;
     if (st.quakeWatch && quakeData.valid) {
         for (const auto& q : quakeData.list) {
-            if (q.mag >= 4.5) qList.push_back({q.id, q.place, q.lat, q.lon, q.mag, q.depthKm, q.timeSec});
+            if (q.mag >= 4.5) qList.push_back({q.id, q.place, q.lat, q.lon, q.mag, q.depthKm, q.timeSec, q.alert, q.tsunami});
         }
         std::sort(qList.begin(), qList.end(), [](const world::GlobalQuake& a, const world::GlobalQuake& b) {
             if (std::fabs(a.mag - b.mag) > 0.35) return a.mag > b.mag;
             return a.timeSec > b.timeSec;
         });
-        if (qList.size() > 14) qList.resize(14);
+        if (qList.size() > 16) qList.resize(16);
     }
+
+    // Interactive map inspector pin registry (rebuilt cleanly every frame)
+    std::vector<WorldPin> pins;
+    pins.reserve(28);
+    const bool allowWorldUi = !showSettings && !showHelp && !isSaver;
+    const float ptrX = mouseX - shiftX, ptrY = mouseY - shiftY;
+    const bool ptrInMap = allowWorldUi && mouseX >= 0.f && ptrX >= L.clipX && ptrX <= L.clipX + L.clipW && ptrY >= L.clipY && ptrY <= L.clipY + L.clipH;
+
+    // Precompute compact top-right World Feed pill geometry so polar captions & map callouts never collide with it
+    const int nQuakesCnt = st.quakeWatch ? (int)qList.size() : 0;
+    const int nStormsCnt = (st.stormWatch && stormData.valid) ? (int)stormData.list.size() : 0;
+    const int nSkyEvCnt  = (int)std::min<size_t>(events.size(), 6u);
+    const int nEventsCnt = nSkyEvCnt + (st.worldOnThisDay ? 1 : 0);
+    std::string pillStr;
+    if (nQuakesCnt > 0) pillStr += fmt("%d %s", nQuakesCnt, nQuakesCnt == 1 ? "QUAKE" : "QUAKES");
+    if (nStormsCnt > 0) { if (!pillStr.empty()) pillStr += " \xC2\xB7 "; pillStr += fmt("%d %s", nStormsCnt, nStormsCnt == 1 ? "STORM" : "STORMS"); }
+    if (nEventsCnt > 0) { if (!pillStr.empty()) pillStr += " \xC2\xB7 "; pillStr += fmt("%d %s", nEventsCnt, nEventsCnt == 1 ? "EVENT" : "EVENTS"); }
+    if (pillStr.empty()) pillStr = "WORLD BRIEF";
+    const std::wstring pillW = Ws(pillStr);
+    const float pillFs = std::max(8.2f, 9.2f * usc);
+    const float pillH  = std::round(24.f * usc);
+    const float pillWpx = std::min(L.clipW - 24.f * usc, g.textWidth(F_MONO_M, pillFs, pillW, 0.10f) + 40.f * usc);
+    const float pillX  = L.clipX + L.clipW - 12.f * usc - pillWpx;
+    const float pillY  = L.clipY + 10.f * usc;
 
     // Precompute ISS current coordinates for header / telemetry cards even before drawing
     const world::SatPos issCur = world::propagateOrbit(worldData.sats[world::SAT_ISS], now);
@@ -989,8 +1215,9 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
         const float ySouth = L.y(-capLat);
         const float pfs = std::max(8.f, 9.2f * msc);
         const float rightX = L.clipX + L.clipW - 14.f * msc;
+        const float northMinY = allowWorldUi ? (pillY + pillH + 13.f * usc) : (L.clipY + 13.f * msc);
         if (yNorth - L.clipY > 18.f * msc) {
-            g.text(F_MONO_M, pfs, rightX, std::max(L.clipY + 13.f * msc, yNorth - 6.f * msc),
+            g.text(F_MONO_M, pfs, rightX, std::max(northMinY, yNorth - 6.f * msc),
                    southSun ? L"POLAR NIGHT  \xB7  ARCTIC" : L"MIDNIGHT SUN  \xB7  ARCTIC",
                    southSun ? Color{0.64f, 0.78f, 0.94f, 0.68f} : Color{0.97f, 0.84f, 0.58f, 0.70f}, Align::Right, 0.12f);
         }
@@ -1032,6 +1259,9 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
         const float clkPadBot = st.worldBreathing ? 86.f * usc : 66.f * usc;
         usedLabels.push_back({L.clkX - 24.f * usc, L.clkBaseY - clkCapH - clkPadTop,
                               L.clkX + 435.f * usc, L.clkBaseY + clkPadBot});
+    }
+    if (allowWorldUi) {
+        usedLabels.push_back({pillX - 8.f * usc, pillY - 6.f * usc, pillX + pillWpx + 8.f * usc, pillY + pillH + 8.f * usc});
     }
     auto hitsClockZone = [&](float px, float py) {
         if (!L.clkOverMap || usedLabels.empty()) return false;
@@ -1171,6 +1401,17 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
             g.glow(sx, sy, 13.f * msc, rgb(0xF6C86E), 0.24f);
             g.strokeCircle(sx, sy, 4.5f * msc, Color{0.96f, 0.80f, 0.48f, 0.56f}, std::max(0.85f, 1.0f * msc));
             g.fillCircle(sx, sy, 1.7f * msc, Color{1.0f, 0.92f, 0.72f, 0.86f});
+            WorldPin wp;
+            wp.id = "sun"; wp.kind = WPIN_SUN; wp.hasMapPos = true; wp.mx = sx; wp.my = sy; wp.hitR = 14.f * msc;
+            wp.accent = rgb(0xF6C86E);
+            wp.kicker = "SUBSOLAR POINT";
+            wp.badge = "SOLAR NOON";
+            wp.title = "Sun directly overhead";
+            wp.summary = world::solsticeNote(now, tzOff, st.geo.lat);
+            wp.rows.push_back({"COORDS", fmtCoordLatLon(subLat, subLon)});
+            wp.rows.push_back({"DECLINATION", fmt("%.2f\xC2\xB0 %c", std::fabs(subLat), subLat >= 0.0 ? 'N' : 'S')});
+            wp.rows.push_back({"DAWN LINE", stripPrefix(world::sunriseRegionLabel(subLat, subLon), "Sunrise right now: ")});
+            pins.push_back(std::move(wp));
         }
     }
     if (st.worldTides) {
@@ -1183,6 +1424,17 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
             g.strokeCircle(mx, my, tideR, Color{0.68f, 0.78f, 0.90f, 0.25f}, std::max(0.75f, 0.9f * msc));
             g.strokeCircle(mx, my, tideR * 1.45f, Color{0.68f, 0.78f, 0.90f, 0.12f}, std::max(0.75f, 0.9f * msc));
             g.fillCircle(mx, my, 2.5f * msc, Color{0.84f, 0.89f, 0.96f, 0.80f});
+            WorldPin wp;
+            wp.id = "moon"; wp.kind = WPIN_MOON; wp.hasMapPos = true; wp.mx = mx; wp.my = my; wp.hitR = std::max(15.f * msc, tideR);
+            wp.accent = rgb(0xB0C8E8);
+            wp.kicker = "SUBLUNAR & TIDES";
+            wp.badge = fmt("%.0f%% LIT", moon.illum * 100.0);
+            wp.title = astro::phaseName(moon.elongation);
+            wp.summary = world::tideStrengthNote(moon);
+            wp.rows.push_back({"COORDS", fmtCoordLatLon(moonLat, moonLon)});
+            wp.rows.push_back({"DISTANCE", fmt("%s km", fmtIntComma(moon.distKm).c_str())});
+            wp.rows.push_back({"LUNAR AGE", fmt("%.1f days", moonDetail.ageDays)});
+            pins.push_back(std::move(wp));
         }
     }
 
@@ -1200,13 +1452,27 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
             g.fillCircle(ex, ey, umbR, Color{0.01f, 0.01f, 0.02f, 0.92f});
             g.strokeCircle(ex, ey, umbR + 2.f * msc, Color{0.96f, 0.78f, 0.44f, 0.65f}, 1.15f * msc);
             g.text(F_MONO_M, std::max(8.5f, 9.2f * msc), ex, ey + penR * 0.55f, L"SOLAR ECLIPSE SHADOW", Color{0.96f, 0.82f, 0.54f, 0.86f}, Align::Center, 0.12f);
+            WorldPin wp;
+            wp.id = "ecl"; wp.kind = WPIN_ECLIPSE; wp.hasMapPos = true; wp.mx = ex; wp.my = ey; wp.hitR = 26.f * msc;
+            wp.accent = rgb(0xFFC24D);
+            wp.kicker = "SOLAR ECLIPSE";
+            wp.badge = "ACTIVE NOW";
+            wp.title = "Lunar Umbra Crossing Earth";
+            wp.summary = "The Moon's shadow is sweeping across Earth right now.";
+            wp.listTitle = "Solar Eclipse Shadow";
+            wp.listSub = fmt("Active now \xC2\xB7 %s", fmtCoordLatLon(subLat, subLon).c_str());
+            wp.rows.push_back({"SEPARATION", fmt("%.2f\xC2\xB0", sep)});
+            wp.rows.push_back({"SHADOW POS", fmtCoordLatLon(subLat, subLon)});
+            pins.push_back(std::move(wp));
         }
     }
 
     // 11. On This Day, Pinned [offline]
     if (st.worldOnThisDay) {
         const float px = L.x(otd.lon, 0), py = L.y(otd.lat);
-        if (!hitsClockZone(px, py) && py >= L.clipY + 12.f && py <= L.clipY + L.clipH - 12.f) {
+        const bool onMap = !hitsClockZone(px, py) && py >= L.clipY + 12.f && py <= L.clipY + L.clipH - 12.f;
+        float oBox[4] = {0, 0, 0, 0}; bool hasOBox = false;
+        if (onMap) {
             g.strokeCircle(px, py, 5.0f * msc, Color{0.78f, 0.84f, 0.92f, 0.38f}, 1.f);
             g.fillCircle(px, py, 1.9f * msc, Color{0.90f, 0.95f, 1.0f, 0.84f});
             if (L.mode != LM_PORTRAIT) {
@@ -1215,78 +1481,186 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
                 float lx = 0, ly = 0; Align la = Align::Left;
                 if (placeLabel(px, py, 9.f * msc, 9.f * msc, g.textWidth(F_MONO_M, ofs, olbl, 0.06f) + 11.f * msc, 15.f * msc, lx, ly, la)) {
                     drawMapCallout(g, lx, ly, ofs, 0.06f, la, olbl, Color{0.84f, 0.90f, 0.96f, 0.88f},
-                                   Color{0.58f, 0.72f, 0.84f, 0.22f}, msc);
+                                   Color{0.58f, 0.72f, 0.84f, 0.22f}, msc, false, {}, oBox);
+                    hasOBox = true;
                 }
             }
         }
+        std::string otdYear = "", otdHead = otd.title;
+        const size_t dotPos = otdHead.find(" \xC2\xB7 ");
+        if (dotPos != std::string::npos) {
+            otdYear = util::trim(otdHead.substr(0, dotPos));
+            otdHead = util::trim(otdHead.substr(dotPos + 4));
+        }
+        WorldPin wp;
+        wp.id = "otd"; wp.kind = WPIN_OTD; wp.hasMapPos = onMap; wp.mx = px; wp.my = py; wp.hitR = 14.f * msc;
+        if (hasOBox) { wp.hasLabelBox = true; wp.lx0 = oBox[0]; wp.ly0 = oBox[1]; wp.lx1 = oBox[2]; wp.ly1 = oBox[3]; }
+        wp.accent = rgb(0x88B2DC);
+        wp.kicker = otdYear.empty() ? "ON THIS DAY" : ("ON THIS DAY  \xC2\xB7  " + otdYear);
+        wp.badge = fmt("%d %s", otd.day, util::upper(util::MONTHS3[std::max(0, std::min(11, otd.month - 1))]).c_str());
+        wp.title = otdHead;
+        wp.listTitle = otdHead;
+        wp.listSub = (otdYear.empty() ? std::string("On this day") : (otdYear + " \xC2\xB7 On this day")) + " \xC2\xB7 " + fmtCoordLatLon(otd.lat, otd.lon);
+        wp.rows.push_back({"DATE", fmt("%d %s %s", otd.day, util::MONTHS[std::max(0, std::min(11, otd.month - 1))], otdYear.c_str())});
+        wp.rows.push_back({"LOCATION", fmtCoordLatLon(otd.lat, otd.lon)});
+        wp.rows.push_back({"SOURCE", "Offline astronomy history"});
+        pins.push_back(std::move(wp));
+    }
+
+    // 11b. Upcoming & Active Sky Events (shown in World Feed drawer & interactive Dossier card)
+    for (size_t ei = 0; ei < events.size() && ei < 6; ++ei) {
+        const skyev::Event& ev = events[ei];
+        WorldPin wp;
+        wp.id = fmt("ev:%u", (unsigned)ei);
+        wp.kind = WPIN_EVENT;
+        wp.hasMapPos = false;
+        wp.accent = eventKindColor((int)ev.kind);
+        wp.kicker = eventKindLabel((int)ev.kind);
+        wp.badge = eventWhenShort(*this, ev);
+        wp.title = ev.title;
+        wp.summary = eventText(*this, ev.subtitle);
+        wp.listTitle = ev.title;
+        wp.listSub = wp.badge + " \xC2\xB7 " + (ev.visible ? ("Visible from " + st.geo.name) : "Not visible here");
+        wp.rows.push_back({"VISIBILITY", ev.visible ? ("Visible from " + st.geo.name) : "Not visible from your location"});
+        for (size_t di = 0; di < ev.details.size() && di < 4; ++di) {
+            wp.rows.push_back({util::upper(ev.details[di].label), eventText(*this, ev.details[di].value)});
+        }
+        pins.push_back(std::move(wp));
     }
 
     // 12. Live Global Tropical Cyclones / Storms (shared with st.stormWatch / StormWorker)
     if (st.stormWatch && stormData.valid && !stormData.list.empty()) {
         int drawn = 0;
-        for (const auto& s : stormData.list) {
-            if (drawn >= 6) break;
-            if (s.lat < L.latMin || s.lat > L.latMax) continue;
+        for (size_t si = 0; si < stormData.list.size(); ++si) {
+            const auto& s = stormData.list[si];
+            const double distKm = storms::distanceKm(st.geo.lat, st.geo.lon, s.lat, s.lon);
+            const double bear = storms::bearingDeg(st.geo.lat, st.geo.lon, s.lat, s.lon);
+            const Color sAcc = stormAccentColor(s.alert);
+            const bool inLat = (s.lat >= L.latMin && s.lat <= L.latMax);
             const float sx = L.x(s.lon, 0), sy = L.y(s.lat);
-            if (hitsClockZone(sx, sy)) continue;
-            ++drawn;
-            const float spin = util::phase(now, s.lat >= 0.0 ? -1.4 : 1.4);
-            g.glow(sx, sy, 20.f * msc, rgb(0x52B8D8), 0.24f);
-            g.strokeCircle(sx, sy, 10.f * msc, Color{0.44f, 0.78f, 0.90f, 0.44f}, 1.f);
-            for (int arm = 0; arm < 2; ++arm) {
-                std::vector<Pt> pts;
-                for (int k = 0; k <= 12; ++k) {
-                    const float t = (float)k / 12.f;
-                    const float a = spin + (float)arm * 3.1415926f + t * 2.4f * (s.lat >= 0.0 ? 1.f : -1.f);
-                    const float rad = (2.8f + 11.5f * t) * msc;
-                    pts.push_back({sx + std::cos(a) * rad, sy + std::sin(a) * rad});
+            const bool drawOnMap = (drawn < 6 && inLat && !hitsClockZone(sx, sy));
+            float sBox[4] = {0, 0, 0, 0}; bool hasSBox = false;
+            if (drawOnMap) {
+                ++drawn;
+                const float spin = util::phase(now, s.lat >= 0.0 ? -1.4 : 1.4);
+                g.glow(sx, sy, 20.f * msc, sAcc, 0.24f);
+                g.strokeCircle(sx, sy, 10.f * msc, mulA(sAcc, 0.46f), 1.f);
+                for (int arm = 0; arm < 2; ++arm) {
+                    std::vector<Pt> pts;
+                    for (int k = 0; k <= 12; ++k) {
+                        const float t = (float)k / 12.f;
+                        const float a = spin + (float)arm * 3.1415926f + t * 2.4f * (s.lat >= 0.0 ? 1.f : -1.f);
+                        const float rad = (2.8f + 11.5f * t) * msc;
+                        pts.push_back({sx + std::cos(a) * rad, sy + std::sin(a) * rad});
+                    }
+                    g.polyline(pts, false, mulA(lerp(sAcc, rgb(0xFFFFFF), 0.22f), 0.72f), std::max(0.95f, 1.15f * msc), true);
                 }
-                g.polyline(pts, false, Color{0.54f, 0.86f, 0.96f, 0.68f}, std::max(0.95f, 1.15f * msc), true);
+                g.fillCircle(sx, sy, 2.2f * msc, lerp(sAcc, rgb(0xFFFFFF), 0.65f));
+                std::string lbl = util::upper(s.kind.empty() ? "STORM" : s.kind) + " " + util::upper(s.name);
+                if (s.windKmh > 10.0 && L.mode != LM_PORTRAIT) lbl += fmt(" \xC2\xB7 %.0f KM/H", s.windKmh);
+                const std::wstring wlbl = Ws(lbl);
+                const float sfs = std::max(8.2f, 9.2f * msc);
+                float lx = 0, ly = 0; Align la = Align::Left;
+                if (placeLabel(sx, sy, 15.f * msc, 14.f * msc, g.textWidth(F_MONO_M, sfs, wlbl, 0.08f) + 12.f * msc, 16.f * msc, lx, ly, la)) {
+                    drawMapCallout(g, lx, ly, sfs, 0.08f, la, wlbl, Color{0.84f, 0.95f, 1.00f, 0.96f},
+                                   mulA(sAcc, 0.36f), msc, false, {}, sBox);
+                    hasSBox = true;
+                }
             }
-            g.fillCircle(sx, sy, 2.2f * msc, rgb(0xBCEEFF));
-            std::string lbl = util::upper(s.kind.empty() ? "STORM" : s.kind) + " " + util::upper(s.name);
-            if (s.windKmh > 10.0 && L.mode != LM_PORTRAIT) lbl += fmt(" \xC2\xB7 %.0f KM/H", s.windKmh);
-            const std::wstring wlbl = Ws(lbl);
-            const float sfs = std::max(8.2f, 9.2f * msc);
-            float lx = 0, ly = 0; Align la = Align::Left;
-            if (placeLabel(sx, sy, 15.f * msc, 14.f * msc, g.textWidth(F_MONO_M, sfs, wlbl, 0.08f) + 12.f * msc, 16.f * msc, lx, ly, la)) {
-                drawMapCallout(g, lx, ly, sfs, 0.08f, la, wlbl, Color{0.80f, 0.94f, 1.00f, 0.96f},
-                               Color{0.44f, 0.78f, 0.90f, 0.34f}, msc);
+            WorldPin wp;
+            wp.id = fmt("st:%u:%s", (unsigned)si, s.name.c_str());
+            wp.kind = WPIN_STORM;
+            wp.hasMapPos = drawOnMap; wp.mx = sx; wp.my = sy; wp.hitR = 17.f * msc;
+            if (hasSBox) { wp.hasLabelBox = true; wp.lx0 = sBox[0]; wp.ly0 = sBox[1]; wp.lx1 = sBox[2]; wp.ly1 = sBox[3]; }
+            wp.accent = sAcc;
+            wp.kicker = util::upper(s.kind.empty() ? "TROPICAL CYCLONE" : s.kind);
+            wp.badge = !s.alert.empty() ? ("ALERT \xC2\xB7 " + util::upper(s.alert))
+                     : (s.updated > 0.0 ? util::upper(quakes::ageText(s.updated, now)) : "ACTIVE");
+            wp.title = storms::title(s);
+            wp.listTitle = storms::title(s);
+            wp.listSub = (s.windKmh > 10.0 ? fmt("%.0f km/h \xC2\xB7 ", s.windKmh) : std::string())
+                       + fmt("%s km %s", fmtIntComma(distKm).c_str(), storms::compass(bear))
+                       + (!s.alert.empty() ? (" \xC2\xB7 " + s.alert) : "");
+            wp.rows.push_back({"MAX WINDS", s.windKmh > 1.0 ? fmt("%.0f km/h (%.0f kt)", s.windKmh, s.windKmh / 1.852) : "Reported active"});
+            wp.rows.push_back({"DISTANCE", fmt("%s km %s of %s", fmtIntComma(distKm).c_str(), storms::compass(bear), st.geo.name.c_str())});
+            wp.rows.push_back({"POSITION", fmtCoordLatLon(s.lat, s.lon)});
+            if (s.updated > 0.0) {
+                const std::string ag = quakes::ageText(s.updated, now);
+                wp.rows.push_back({"UPDATED", ag.empty() ? clockStrDay(*this, s.updated) : (clockStrDay(*this, s.updated) + " (" + ag + ")")});
             }
+            const std::string srcName = stormData.source.empty() ? "GDACS" : stormData.source;
+            wp.rows.push_back({"SOURCE", !s.alert.empty() ? (s.alert + " alert \xC2\xB7 " + srcName) : srcName});
+            pins.push_back(std::move(wp));
         }
     }
 
     // 13. Live Global Earthquakes (shared with st.quakeWatch / quakes::Poller — zero downloads & zero rings when off!)
     if (st.quakeWatch) {
         std::vector<Pt> qPlaced;
-        const size_t maxQuakes = (L.mode == LM_PORTRAIT) ? 3u : 5u;
-        for (const auto& q : qList) {
-            if (qPlaced.size() >= maxQuakes) break;
-            if (q.lat < L.latMin || q.lat > L.latMax) continue;
+        const size_t maxQuakes = (L.mode == LM_PORTRAIT) ? 3u : 8u;
+        for (size_t qi = 0; qi < qList.size(); ++qi) {
+            const auto& q = qList[qi];
+            const double distKm = quakes::distanceKm(st.geo.lat, st.geo.lon, q.lat, q.lon);
+            const double bear = quakes::bearingDeg(st.geo.lat, st.geo.lon, q.lat, q.lon);
+            const Color qAcc = quakeAccentColor(q.mag);
+            const bool inLat = (q.lat >= L.latMin && q.lat <= L.latMax);
             const float qx = L.x(q.lon, 0), qy = L.y(q.lat);
-            if (hitsClockZone(qx, qy)) continue;
-            bool clash = false;
-            for (const auto& p : qPlaced) if (std::hypot(p.x - qx, p.y - qy) < 52.f * msc) { clash = true; break; }
-            if (clash) continue;
-            qPlaced.push_back({qx, qy});
-            const float pulse = util::phase(now, 0.42, (double)qPlaced.size() * 0.31, 1.0);
-            const float magScale = clamp01((float)((q.mag - 4.0) / 3.5));
-            const float maxR = (16.f + 11.f * magScale) * msc;
-            g.glow(qx, qy, 9.f * msc, rgb(0xE8B468), 0.34f);
-            for (int r = 1; r <= 3; ++r) {
-                const float rr = maxR * ((float)r / 3.f);
-                const float ra = (0.40f - 0.09f * (float)r);
-                g.strokeCircle(qx, qy, rr, Color{0.88f, 0.72f, 0.48f, ra}, std::max(0.75f, 0.9f * msc));
+            bool drawOnMap = (qPlaced.size() < maxQuakes && inLat && !hitsClockZone(qx, qy));
+            if (drawOnMap) {
+                for (const auto& p : qPlaced) if (std::hypot(p.x - qx, p.y - qy) < 44.f * msc) { drawOnMap = false; break; }
             }
-            g.strokeCircle(qx, qy, maxR * (0.25f + 0.85f * pulse), Color{0.94f, 0.78f, 0.52f, 0.38f * (1.f - pulse)}, std::max(0.75f, 0.9f * msc));
-            g.fillCircle(qx, qy, 1.9f * msc, rgb(0xFFE6B5));
-            const std::wstring qlbl = Ws(fmt("M%.1f SEISMIC", q.mag));
-            const float qfs = std::max(8.f, 8.8f * msc);
-            float lx = 0, ly = 0; Align la = Align::Left;
-            if (placeLabel(qx, qy, 14.f * msc, 13.f * msc, g.textWidth(F_MONO_M, qfs, qlbl, 0.08f) + 12.f * msc, 15.f * msc, lx, ly, la)) {
-                drawMapCallout(g, lx, ly, qfs, 0.08f, la, qlbl, Color{0.93f, 0.94f, 0.96f, 0.96f},
-                               Color{0.88f, 0.72f, 0.48f, 0.28f}, msc);
+            float qBox[4] = {0, 0, 0, 0}; bool hasQBox = false;
+            float qHitR = 18.f * msc;
+            if (drawOnMap) {
+                qPlaced.push_back({qx, qy});
+                const float pulse = util::phase(now, 0.42, (double)qPlaced.size() * 0.31, 1.0);
+                const float magScale = clamp01((float)((q.mag - 4.0) / 3.5));
+                const float maxR = (16.f + 11.f * magScale) * msc;
+                qHitR = std::max(16.f * msc, maxR + 4.f * msc);
+                g.glow(qx, qy, 10.f * msc, qAcc, 0.36f);
+                for (int r = 1; r <= 3; ++r) {
+                    const float rr = maxR * ((float)r / 3.f);
+                    const float ra = (0.42f - 0.09f * (float)r);
+                    g.strokeCircle(qx, qy, rr, mulA(qAcc, ra), std::max(0.75f, 0.9f * msc));
+                }
+                g.strokeCircle(qx, qy, maxR * (0.25f + 0.85f * pulse), mulA(lerp(qAcc, rgb(0xFFFFFF), 0.18f), 0.40f * (1.f - pulse)), std::max(0.75f, 0.9f * msc));
+                g.fillCircle(qx, qy, 2.0f * msc, lerp(qAcc, rgb(0xFFFFFF), 0.55f));
+                const std::string regTag = (L.mode == LM_PORTRAIT) ? "" : shortQuakeRegion(q.place);
+                const std::wstring qlbl = regTag.empty()
+                    ? Ws(fmt("M%.1f", q.mag))
+                    : Ws(fmt("M%.1f \xC2\xB7 %s", q.mag, regTag.c_str()));
+                const float qfs = std::max(8.f, 8.8f * msc);
+                float lx = 0, ly = 0; Align la = Align::Left;
+                if (placeLabel(qx, qy, 14.f * msc, 13.f * msc, g.textWidth(F_MONO_M, qfs, qlbl, 0.07f) + 12.f * msc, 15.f * msc, lx, ly, la)) {
+                    drawMapCallout(g, lx, ly, qfs, 0.07f, la, qlbl, Color{0.94f, 0.95f, 0.97f, 0.96f},
+                                   mulA(qAcc, 0.34f), msc, false, {}, qBox);
+                    hasQBox = true;
+                }
             }
+            WorldPin wp;
+            wp.id = !q.id.empty() ? ("q:" + q.id) : fmt("q:%u", (unsigned)qi);
+            wp.kind = WPIN_QUAKE;
+            wp.hasMapPos = drawOnMap; wp.mx = qx; wp.my = qy; wp.hitR = qHitR;
+            if (hasQBox) { wp.hasLabelBox = true; wp.lx0 = qBox[0]; wp.ly0 = qBox[1]; wp.lx1 = qBox[2]; wp.ly1 = qBox[3]; }
+            wp.accent = qAcc;
+            wp.kicker = quakes::severityLabel(q.mag, q.tsunami);
+            const std::string ag = quakes::ageText(q.timeSec, now);
+            wp.badge = ag.empty() ? "USGS 24H" : util::upper(ag);
+            wp.title = fmt("M%.1f \xE2\x80\x94 %s", q.mag, q.place.empty() ? "Global Seismic Event" : q.place.c_str());
+            wp.listTitle = fmt("M%.1f \xC2\xB7 %s", q.mag, q.place.empty() ? "Seismic Event" : q.place.c_str());
+            wp.listSub = fmt("%.0f km deep \xC2\xB7 %s km %s%s", q.depthKm, fmtIntComma(distKm).c_str(),
+                             quakes::compass(bear), ag.empty() ? "" : (" \xC2\xB7 " + ag).c_str());
+            if (q.timeSec > 0.0) {
+                wp.rows.push_back({"ORIGIN", ag.empty() ? clockStrDay(*this, q.timeSec) : (clockStrDay(*this, q.timeSec) + " (" + ag + ")")});
+            }
+            wp.rows.push_back({"DEPTH", fmt("%.0f km (%s)", q.depthKm, q.depthKm < 70.0 ? "Shallow" : (q.depthKm < 300.0 ? "Intermediate" : "Deep"))});
+            wp.rows.push_back({"DISTANCE", fmt("%s km %s of %s", fmtIntComma(distKm).c_str(), quakes::compass(bear), st.geo.name.c_str())});
+            wp.rows.push_back({"COORDS", fmtCoordLatLon(q.lat, q.lon)});
+            std::string statusVal;
+            if (!q.alert.empty()) statusVal = "PAGER " + util::upper(q.alert);
+            if (q.tsunami) statusVal += (statusVal.empty() ? "" : " \xC2\xB7 ") + std::string("Tsunami info linked");
+            wp.rows.push_back({"STATUS", statusVal.empty() ? "USGS 24h Global Feed" : (statusVal + " \xC2\xB7 USGS")});
+            pins.push_back(std::move(wp));
         }
     }
 
@@ -1307,18 +1681,33 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
         const float sx = L.x(sp.lonDeg, 0), sy = L.y(sp.latDeg);
         g.glow(sx, sy, 8.5f * msc, s.core, 0.36f);
         g.fillCircle(sx, sy, 2.2f * msc, lerp(s.core, rgb(0xFFFFFF), 0.45f));
+        const bool satStale = world::isOrbitStale(el, now);
+        const int satAgeDays = world::orbitAgeDays(el, now);
+        float satBox[4] = {0, 0, 0, 0}; bool hasSatBox = false;
         if (!hitsClockZone(sx, sy) && L.mode != LM_PORTRAIT) {
-            const bool satStale = world::isOrbitStale(el, now);
             const std::wstring lbl = satStale
-                ? Ws(fmt("%s \xC2\xB7 APPROX (%dD OLD)", el.shortLabel.c_str(), world::orbitAgeDays(el, now)))
+                ? Ws(fmt("%s \xC2\xB7 APPROX (%dD OLD)", el.shortLabel.c_str(), satAgeDays))
                 : Ws(fmt("%s \xC2\xB7 %.0f KM", el.shortLabel.c_str(), sp.altKm));
             const float sfs = std::max(8.2f, 9.0f * msc);
             float lx = 0, ly = 0; Align la = Align::Left;
             if (placeLabel(sx, sy, 10.f * msc, 11.f * msc, g.textWidth(F_MONO_M, sfs, lbl, 0.08f) + 12.f * msc, 15.f * msc, lx, ly, la)) {
                 drawMapCallout(g, lx, ly, sfs, 0.08f, la, lbl, withA(lerp(s.core, rgb(0xFFFFFF), 0.56f), 0.94f),
-                               withA(s.core, 0.30f), msc);
+                               withA(s.core, 0.30f), msc, false, {}, satBox);
+                hasSatBox = true;
             }
         }
+        WorldPin wp;
+        wp.id = fmt("sat:%d", s.id); wp.kind = WPIN_SAT; wp.hasMapPos = true; wp.mx = sx; wp.my = sy; wp.hitR = 14.f * msc;
+        if (hasSatBox) { wp.hasLabelBox = true; wp.lx0 = satBox[0]; wp.ly0 = satBox[1]; wp.lx1 = satBox[2]; wp.ly1 = satBox[3]; }
+        wp.accent = s.core;
+        wp.kicker = "ORBITAL TELEMETRY";
+        wp.badge = fmt("NORAD %d", el.norad);
+        wp.title = el.name.empty() ? el.shortLabel : el.name;
+        wp.rows.push_back({"ALTITUDE", fmt("%.0f km \xC2\xB7 %.2f km/s", sp.altKm, sp.velKms)});
+        wp.rows.push_back({"INCLINATION", fmt("%.1f\xC2\xB0", el.incDeg)});
+        wp.rows.push_back({"POSITION", fmtCoordLatLon(sp.latDeg, sp.lonDeg)});
+        wp.rows.push_back({"ORBIT", satStale ? fmt("Approx (%dd old \xC2\xB7 offline)", satAgeDays) : (el.live ? "Live \xC2\xB7 CelesTrak" : "Recent snapshot")});
+        pins.push_back(std::move(wp));
     }
 
     // Hero ISS unbroken golden orbital wave + +XVV solar-panel spacecraft + crisp champagne micro-callout
@@ -1335,16 +1724,31 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
             const float ifs = std::max(8.8f, 10.2f * msc);
             const float badgeW = g.textWidth(F_MONO_M, ifs, lbl, 0.10f) + 21.f * msc;
             float lx = 0, ly = 0; Align la = Align::Left;
+            float issBox[4] = {0, 0, 0, 0};
             if (placeLabel(sx, sy, 15.f * msc, 14.f * msc, badgeW, 18.f * msc, lx, ly, la)) {
                 drawMapCallout(g, lx, ly, ifs, 0.10f, la, lbl, Color{0.98f, 0.96f, 0.90f, 0.98f},
-                               Color{0.91f, 0.77f, 0.48f, 0.42f}, msc, true, rgb(0xF5D28B));
+                               Color{0.91f, 0.77f, 0.48f, 0.42f}, msc, true, rgb(0xF5D28B), issBox);
             } else {
                 const bool rightSide = (sx > L.clipX + L.clipW - badgeW - 24.f * msc);
                 const float fbX = rightSide ? (sx - 15.f * msc) : (sx + 15.f * msc);
                 const float fbY = std::max(L.clipY + 20.f * msc, std::min(L.clipY + L.clipH - 14.f * msc, sy + 3.5f * msc));
                 drawMapCallout(g, fbX, fbY, ifs, 0.10f, rightSide ? Align::Right : Align::Left, lbl,
-                               Color{0.98f, 0.96f, 0.90f, 0.98f}, Color{0.91f, 0.77f, 0.48f, 0.42f}, msc, true, rgb(0xF5D28B));
+                               Color{0.98f, 0.96f, 0.90f, 0.98f}, Color{0.91f, 0.77f, 0.48f, 0.42f}, msc, true, rgb(0xF5D28B), issBox);
             }
+            WorldPin wp;
+            wp.id = "sat:0"; wp.kind = WPIN_SAT; wp.hasMapPos = true; wp.mx = sx; wp.my = sy; wp.hitR = 17.f * msc;
+            wp.hasLabelBox = true; wp.lx0 = issBox[0]; wp.ly0 = issBox[1]; wp.lx1 = issBox[2]; wp.ly1 = issBox[3];
+            wp.accent = rgb(0xECCB8E);
+            wp.kicker = "INTERNATIONAL SPACE STATION";
+            wp.badge = fmt("NORAD %d", el.norad);
+            wp.title = el.name.empty() ? "ISS (ZARYA)" : el.name;
+            wp.rows.push_back({"ALTITUDE", fmt("%.0f km \xC2\xB7 %.2f km/s", sp.altKm, sp.velKms)});
+            wp.rows.push_back({"POSITION", fmtCoordLatLon(sp.latDeg, sp.lonDeg)});
+            if (st.worldCrew && worldData.crewLive && worldData.crewCount > 0) {
+                wp.rows.push_back({"CREW", fmt("%d people in orbit (Exp %d)", worldData.crewCount, worldData.issExpedition)});
+            }
+            wp.rows.push_back({"ORBIT", issStale ? fmt("Stale (%dd old \xC2\xB7 offline)", issAgeDays) : (el.live ? "Live \xC2\xB7 CelesTrak" : "Recent snapshot")});
+            pins.push_back(std::move(wp));
         }
     }
 
@@ -1457,6 +1861,263 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
         g.text(F_MONO_M, hfs, L.clkX + 13.f * usc, hlY + 3.5f * usc,
                g.ellipsize(F_MONO_M, hfs, Ws(midLines[midIdx]), std::max(220.f * usc, W * 0.40f), 0.08f),
                Color{0.78f, 0.85f, 0.92f, 0.88f}, Align::Left, 0.08f);
+    }
+
+    // 16a-2. Interactive World Map Inspector: Marker Click/Hover, Collapsible Top-Right World Feed Drawer, and Observatory Dossier Card
+    if (allowWorldUi) {
+        // Dev --shot preview hooks (no-op in normal runtime where worldDemoInspect == 0)
+        if (worldDemoInspect > 0) {
+            if (worldDemoInspect >= 2) { worldFeedOpen = true; worldFeedT = 1.f; }
+            if (worldPinnedId.empty()) {
+                for (const auto& p : pins) {
+                    if (p.kind == WPIN_QUAKE) { worldPinnedId = p.id; break; }
+                }
+                if (worldPinnedId.empty() && !pins.empty()) worldPinnedId = pins.front().id;
+            }
+            worldHoverT = 1.f;
+        }
+
+        // Smooth drawer open/close progress
+        const float feedTarget = worldFeedOpen ? 1.f : 0.f;
+        if (worldDemoInspect == 0) {
+            const float kFeed = 1.f - std::exp(-(float)dt * (worldFeedOpen ? 14.f : 11.f));
+            worldFeedT += (feedTarget - worldFeedT) * kFeed;
+            if (std::fabs(worldFeedT - feedTarget) < 0.004f) worldFeedT = feedTarget;
+        }
+        const float feedE = smoothstep(0.f, 1.f, worldFeedT);
+
+        // Background click on empty map clears pinned dossier or closes drawer
+        if (!worldPinnedId.empty() || worldFeedOpen) {
+            addAction(L.clipX, L.clipY, L.clipW, L.clipH, [this]() {
+                worldPinnedId.clear();
+                worldFeedOpen = false;
+            });
+        }
+
+        // Build filtered item list for the collapsible World Feed drawer
+        std::vector<const WorldPin*> feedItems;
+        feedItems.reserve(pins.size());
+        auto inFeedTab = [&](PinKind k) -> bool {
+            if (worldFeedTab == 1) return k == WPIN_QUAKE;
+            if (worldFeedTab == 2) return k == WPIN_STORM;
+            if (worldFeedTab == 3) return k == WPIN_EVENT || k == WPIN_OTD || k == WPIN_ECLIPSE;
+            return k == WPIN_QUAKE || k == WPIN_STORM || k == WPIN_EVENT || k == WPIN_OTD || k == WPIN_ECLIPSE;
+        };
+        // Prioritize quakes, storms, eclipses, sky events, then On This Day
+        const PinKind kOrder[5] = {WPIN_QUAKE, WPIN_STORM, WPIN_ECLIPSE, WPIN_EVENT, WPIN_OTD};
+        for (PinKind pk : kOrder) {
+            if (!inFeedTab(pk)) continue;
+            for (const auto& p : pins) if (p.kind == pk) feedItems.push_back(&p);
+        }
+
+        // Compute drawer geometry if visible
+        const float drawerW = std::min(L.clipW - 24.f * usc, 326.f * usc);
+        const float drawerX = L.clipX + L.clipW - 12.f * usc - drawerW;
+        const float drawerY = pillY + pillH + 7.f * usc;
+        const float rowH = std::round(44.f * usc);
+        const float tabBarH = std::round(30.f * usc);
+        const float footHintH = std::round(22.f * usc);
+        const float maxDrawerH = std::max(110.f * usc, L.clipH - (drawerY - L.clipY) - 14.f * usc);
+        const float drawerBudgetH = (L.clipH >= 640.f) ? (maxDrawerH * 0.78f) : maxDrawerH;
+        const int maxVisRows = std::max(1, std::min(10, (int)((drawerBudgetH - tabBarH - footHintH - 10.f * usc) / rowH)));
+        const int visRows = std::min((int)feedItems.size(), maxVisRows);
+        const float drawerH = std::min(maxDrawerH, tabBarH + 8.f * usc + (float)std::max(1, visRows) * rowH + footHintH);
+        const bool ptrInPill = ptrInMap && ptrX >= pillX && ptrX <= pillX + pillWpx && ptrY >= pillY && ptrY <= pillY + pillH;
+        const bool ptrInDrawer = ptrInMap && feedE > 0.35f && ptrX >= drawerX && ptrX <= drawerX + drawerW && ptrY >= drawerY && ptrY <= drawerY + drawerH;
+
+        // Register map marker click targets & detect pointer hover over markers
+        std::string hoveredId;
+        for (auto it = pins.rbegin(); it != pins.rend(); ++it) {
+            const WorldPin& p = *it;
+            if (!p.hasMapPos) continue;
+            const std::string pid = p.id;
+            addAction(p.mx - p.hitR, p.my - p.hitR, p.hitR * 2.f, p.hitR * 2.f, [this, pid]() {
+                worldPinnedId = (worldPinnedId == pid) ? std::string() : pid;
+            });
+            if (p.hasLabelBox) {
+                addAction(p.lx0, p.ly0, p.lx1 - p.lx0, p.ly1 - p.ly0, [this, pid]() {
+                    worldPinnedId = (worldPinnedId == pid) ? std::string() : pid;
+                });
+            }
+            if (hoveredId.empty() && ptrInMap && !ptrInPill && !ptrInDrawer) {
+                const bool hitDot = std::hypot(ptrX - p.mx, ptrY - p.my) <= p.hitR;
+                const bool hitLbl = p.hasLabelBox && ptrX >= p.lx0 && ptrX <= p.lx1 && ptrY >= p.ly0 && ptrY <= p.ly1;
+                if (hitDot || hitLbl) hoveredId = p.id;
+            }
+        }
+
+        // Check drawer row hover
+        if (ptrInDrawer) {
+            const float listTop = drawerY + tabBarH + 4.f * usc;
+            for (int ri = 0; ri < visRows; ++ri) {
+                const float ry0 = listTop + (float)ri * rowH;
+                if (ptrY >= ry0 && ptrY < ry0 + rowH) {
+                    hoveredId = feedItems[(size_t)ri]->id;
+                    break;
+                }
+            }
+        }
+        worldHoverId = hoveredId;
+
+        // Resolve active pin for targeting reticle + Observatory Dossier Card
+        auto findPin = [&](const std::string& id) -> const WorldPin* {
+            if (id.empty()) return nullptr;
+            for (const auto& p : pins) if (p.id == id) return &p;
+            return nullptr;
+        };
+        const WorldPin* pinnedPin = findPin(worldPinnedId);
+        if (!pinnedPin && !worldPinnedId.empty()) worldPinnedId.clear();
+        const WorldPin* hoverPin = findPin(hoveredId);
+        const WorldPin* activePin = (ptrInDrawer && hoverPin) ? hoverPin : (pinnedPin ? pinnedPin : hoverPin);
+        const bool isPinnedCard = (activePin != nullptr && activePin == pinnedPin);
+
+        const float dosTarget = activePin ? 1.f : 0.f;
+        if (worldDemoInspect == 0) {
+            const float kDos = 1.f - std::exp(-(float)dt * (activePin ? 16.f : 11.f));
+            worldHoverT += (dosTarget - worldHoverT) * kDos;
+            if (std::fabs(worldHoverT - dosTarget) < 0.004f) worldHoverT = dosTarget;
+        }
+        if (activePin) {
+            wc.lastPin.valid = true;
+            wc.lastPin.id = activePin->id;
+            wc.lastPin.hasMapPos = activePin->hasMapPos;
+            wc.lastPin.mx = activePin->mx; wc.lastPin.my = activePin->my;
+            wc.lastPin.accent = activePin->accent;
+            wc.lastPin.kicker = activePin->kicker;
+            wc.lastPin.badge = activePin->badge;
+            wc.lastPin.title = activePin->title;
+            wc.lastPin.summary = activePin->summary;
+            wc.lastPin.rows = activePin->rows;
+        }
+
+        // Targeting reticle around the inspected map marker
+        const float dosE = smoothstep(0.f, 1.f, worldHoverT);
+        if (wc.lastPin.valid && wc.lastPin.hasMapPos && dosE > 0.02f) {
+            const float rx = wc.lastPin.mx, ry = wc.lastPin.my;
+            const float rOut = 15.f * msc + 3.f * msc * (1.f - dosE);
+            g.strokeCircle(rx, ry, rOut, mulA(wc.lastPin.accent, 0.88f * dosE), std::max(1.2f, 1.45f * msc));
+            const float tk = 4.5f * msc;
+            const Color tc = mulA(wc.lastPin.accent, 0.92f * dosE);
+            g.line(rx - rOut - tk, ry, rx - rOut + 1.5f * msc, ry, tc, 1.15f, false);
+            g.line(rx + rOut - 1.5f * msc, ry, rx + rOut + tk, ry, tc, 1.15f, false);
+            g.line(rx, ry - rOut - tk, rx, ry - rOut + 1.5f * msc, tc, 1.15f, false);
+            g.line(rx, ry + rOut - 1.5f * msc, rx, ry + rOut + tk, tc, 1.15f, false);
+        }
+
+        // Top-right collapsible World Feed pill (quiet at rest, zero clutter)
+        {
+            const float pr = std::round(3.5f * usc);
+            const Color pillRim = (ptrInPill || worldFeedOpen)
+                ? Color{0.91f, 0.78f, 0.52f, 0.56f}
+                : Color{0.48f, 0.68f, 0.84f, 0.24f};
+            const Color pillBg = (ptrInPill || worldFeedOpen)
+                ? Color{0.044f, 0.076f, 0.118f, 0.90f}
+                : Color{0.024f, 0.044f, 0.074f, 0.78f};
+            g.fillRoundRect(pillX, pillY, pillWpx, pillH, pr, pillBg);
+            g.strokeRoundRect(pillX, pillY, pillWpx, pillH, pr, pillRim, 1.f);
+            const Color pipCol = nStormsCnt > 0 ? rgb(0x52B8D8) : (nQuakesCnt > 0 ? rgb(0xF29A58) : rgb(0xE8C47C));
+            g.fillCircle(pillX + 10.f * usc, pillY + pillH * 0.5f, 2.3f * usc, pipCol);
+            const float pBase = pillY + pillH * 0.5f + g.capHeight(F_MONO_M, pillFs) * 0.5f;
+            g.text(F_MONO_M, pillFs, pillX + 18.f * usc, pBase,
+                   g.ellipsize(F_MONO_M, pillFs, pillW, std::max(24.f, pillWpx - 36.f * usc), 0.10f),
+                   Color{0.92f, 0.96f, 0.99f, 0.95f}, Align::Left, 0.10f);
+            // Crisp vector chevron (avoids missing Unicode triangle glyph in DM Mono)
+            const float chx = pillX + pillWpx - 11.5f * usc;
+            const float chy = pillY + pillH * 0.5f;
+            const float chw = 3.2f * usc, chh = 1.8f * usc;
+            const Color chCol = (ptrInPill || worldFeedOpen)
+                ? Color{0.95f, 0.84f, 0.58f, 0.96f}
+                : Color{0.72f, 0.84f, 0.94f, 0.84f};
+            if (worldFeedOpen) {
+                g.polyline({{chx - chw, chy + chh}, {chx, chy - chh}, {chx + chw, chy + chh}}, false, chCol, std::max(1.1f, 1.3f * usc), true);
+            } else {
+                g.polyline({{chx - chw, chy - chh}, {chx, chy + chh}, {chx + chw, chy - chh}}, false, chCol, std::max(1.1f, 1.3f * usc), true);
+            }
+            addAction(pillX, pillY, pillWpx, pillH, [this]() { worldFeedOpen = !worldFeedOpen; });
+        }
+
+        // Expanded World Feed Drawer (quakes, storms, sky events & On This Day with full telemetry rows)
+        if (feedE > 0.02f) {
+            const float dr = std::round(4.f * usc);
+            const float dy = drawerY - (1.f - feedE) * 6.f * usc;
+            g.fillRoundRect(drawerX, dy + 4.f * usc, drawerW, drawerH, dr, Color{0.f, 0.f, 0.f, 0.34f * feedE});
+            g.fillRoundRect(drawerX, dy, drawerW, drawerH, dr, Color{0.026f, 0.048f, 0.078f, 0.94f * feedE});
+            g.strokeRoundRect(drawerX, dy, drawerW, drawerH, dr, Color{0.48f, 0.68f, 0.84f, 0.26f * feedE}, 1.f);
+            g.line(drawerX + dr, dy + 0.9f, drawerX + drawerW - dr, dy + 0.9f, Color{0.91f, 0.78f, 0.52f, 0.68f * feedE}, 1.5f, false);
+            addAction(drawerX, dy, drawerW, drawerH, []() {});
+
+            // 4 filter tabs: ALL | QUAKES | STORMS | EVENTS
+            const std::wstring tabLbls[4] = {
+                L"ALL",
+                Ws(fmt("QUAKES %d", nQuakesCnt)),
+                Ws(fmt("STORMS %d", nStormsCnt)),
+                Ws(fmt("EVENTS %d", nEventsCnt)),
+            };
+            const float tPad = 8.f * usc;
+            const float tabW = (drawerW - 2.f * tPad) / 4.f;
+            const float tfs = std::max(7.6f, 8.3f * usc);
+            for (int ti = 0; ti < 4; ++ti) {
+                const float tx = drawerX + tPad + (float)ti * tabW;
+                const bool act = (worldFeedTab == ti);
+                if (act) {
+                    g.fillRoundRect(tx + 1.f, dy + 5.f * usc, tabW - 2.f, tabBarH - 9.f * usc, 2.5f * usc,
+                                    Color{0.91f, 0.78f, 0.52f, 0.16f * feedE});
+                    g.line(tx + 4.f * usc, dy + tabBarH - 3.f * usc, tx + tabW - 4.f * usc, dy + tabBarH - 3.f * usc,
+                           Color{0.91f, 0.78f, 0.52f, 0.85f * feedE}, 1.5f, false);
+                }
+                g.text(F_MONO_M, tfs, tx + tabW * 0.5f, dy + tabBarH * 0.5f + g.capHeight(F_MONO_M, tfs) * 0.48f,
+                       tabLbls[ti], act ? Color{0.98f, 0.96f, 0.90f, 0.98f * feedE} : Color{0.64f, 0.76f, 0.86f, 0.82f * feedE},
+                       Align::Center, 0.08f);
+                addAction(tx, dy + 2.f * usc, tabW, tabBarH - 2.f * usc, [this, ti]() { worldFeedTab = ti; });
+            }
+            g.line(drawerX + tPad, dy + tabBarH, drawerX + drawerW - tPad, dy + tabBarH, Color{0.62f, 0.78f, 0.90f, 0.12f * feedE}, 1.f, false);
+
+            const float listTop = dy + tabBarH + 4.f * usc;
+            const float rPad = 12.f * usc;
+            const float rtfs = std::max(9.6f, 10.6f * usc);
+            const float rsfs = std::max(8.0f, 8.8f * usc);
+            if (visRows == 0) {
+                g.text(F_MONO_M, rtfs, drawerX + drawerW * 0.5f, listTop + rowH * 0.58f,
+                       L"NO ACTIVE ITEMS IN THIS FILTER", Color{0.60f, 0.72f, 0.82f, 0.74f * feedE}, Align::Center, 0.08f);
+            } else {
+                for (int ri = 0; ri < visRows; ++ri) {
+                    const WorldPin& p = *feedItems[(size_t)ri];
+                    const float ry = listTop + (float)ri * rowH;
+                    const bool isAct = (p.id == worldPinnedId || p.id == worldHoverId);
+                    if (isAct) {
+                        g.fillRoundRect(drawerX + 5.f * usc, ry + 2.f * usc, drawerW - 10.f * usc, rowH - 4.f * usc, 3.f * usc,
+                                        mulA(p.accent, 0.13f * feedE));
+                        g.strokeRoundRect(drawerX + 5.f * usc, ry + 2.f * usc, drawerW - 10.f * usc, rowH - 4.f * usc, 3.f * usc,
+                                          mulA(p.accent, 0.36f * feedE), 1.f);
+                    } else if (ri > 0) {
+                        g.line(drawerX + rPad, ry, drawerX + drawerW - rPad, ry, Color{0.62f, 0.78f, 0.90f, 0.08f * feedE}, 1.f, false);
+                    }
+                    g.fillCircle(drawerX + rPad + 3.f * usc, ry + rowH * 0.36f, 2.5f * usc, mulA(p.accent, 0.94f * feedE));
+                    g.text(F_MEDIUM, rtfs, drawerX + rPad + 12.f * usc, ry + rowH * 0.44f,
+                           g.ellipsize(F_MEDIUM, rtfs, Ws(p.listTitle.empty() ? p.title : p.listTitle), drawerW - 2.f * rPad - 12.f * usc, 0.01f),
+                           Color{0.96f, 0.98f, 1.00f, 0.97f * feedE}, Align::Left, 0.01f);
+                    g.text(F_MONO_M, rsfs, drawerX + rPad + 12.f * usc, ry + rowH * 0.79f,
+                           g.ellipsize(F_MONO_M, rsfs, Ws(p.listSub), drawerW - 2.f * rPad - 12.f * usc, 0.04f),
+                           Color{0.66f, 0.78f, 0.88f, 0.86f * feedE}, Align::Left, 0.04f);
+                    const std::string pid = p.id;
+                    addAction(drawerX + 4.f * usc, ry, drawerW - 8.f * usc, rowH, [this, pid]() {
+                        worldPinnedId = (worldPinnedId == pid) ? std::string() : pid;
+                    });
+                }
+            }
+            const float hfs = std::max(7.4f, 8.0f * usc);
+            const std::wstring footNote = ((int)feedItems.size() > visRows)
+                ? Ws(fmt("SHOWING %d OF %d  \xC2\xB7  CLICK ROW TO PIN", visRows, (int)feedItems.size()))
+                : L"HOVER OR CLICK ANY MARKER OR ROW FOR FULL DETAILS";
+            g.text(F_MONO_M, hfs, drawerX + rPad, dy + drawerH - 7.f * usc,
+                   g.ellipsize(F_MONO_M, hfs, footNote, drawerW - 2.f * rPad, 0.08f),
+                   Color{0.56f, 0.68f, 0.78f, 0.70f * feedE}, Align::Left, 0.08f);
+        }
+
+        // Floating Observatory Dossier Card (drawn above map & beside open drawer with zero overlap)
+        if (dosE > 0.02f && wc.lastPin.valid) {
+            drawWorldDossier(g, *this, wc.lastPin, L, usc, dosE, isPinnedCard, feedE > 0.35f, drawerX);
+        }
     }
 
     g.popClip();
@@ -1668,25 +2329,20 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
         if (st.stormWatch && stormData.valid && !stormData.list.empty()) {
             const auto& s0 = stormData.list[0];
             earthHero = Ws(util::upper(s0.kind.empty() ? "STORM" : s0.kind) + " " + util::upper(s0.name));
-            earthAccent = rgb(0x52B8D8);
+            earthAccent = stormAccentColor(s0.alert);
         } else if (st.quakeWatch && !qList.empty()) {
-            double maxM = 0.0;
-            for (const auto& q : qList) if (q.mag > maxM) maxM = q.mag;
-            earthHero = Ws(fmt("M%.1f SEISMIC", maxM));
-            earthAccent = rgb(0xE2AA5A);
+            const auto& q0 = qList[0];
+            earthHero = Ws(fmt("M%.1f \xC2\xB7 %s", q0.mag, shortQuakeRegion(q0.place).c_str()));
+            earthAccent = quakeAccentColor(q0.mag);
         } else {
             earthHero = Ws(fmt("AURORA KP %.1f", kp));
         }
         std::vector<std::pair<std::wstring, std::wstring>> earthRows;
-        if (st.worldAurora) {
-            const char* kpWord = (kp >= 5.0f) ? "STORM" : (kp >= 4.0f ? "ACTIVE" : "QUIET");
-            earthRows.push_back({L"AURORA", Ws(fmt("KP %.1f \xC2\xB7 %s", kp, kpWord))});
-        }
         if (st.quakeWatch) {
             if (!qList.empty()) {
-                double maxM = 0.0;
-                for (const auto& q : qList) if (q.mag > maxM) maxM = q.mag;
-                earthRows.push_back({L"SEISMIC", Ws(fmt("%d EVENTS \xC2\xB7 M%.1f", (int)qList.size(), maxM))});
+                const auto& q0 = qList[0];
+                const std::string ag0 = quakes::ageText(q0.timeSec, now);
+                earthRows.push_back({L"SEISMIC", Ws(fmt("%d \xC2\xB7 M%.1f \xC2\xB7 %.0fKM%s", (int)qList.size(), q0.mag, q0.depthKm, ag0.empty() ? "" : (" \xC2\xB7 " + util::upper(ag0)).c_str()))});
             } else {
                 earthRows.push_back({L"SEISMIC", L"CALM FIELD"});
             }
@@ -1696,14 +2352,21 @@ void App::renderWorld(gfx::Gfx& g, int w, int h) {
         if (st.stormWatch) {
             if (stormData.valid && !stormData.list.empty()) {
                 const auto& s0 = stormData.list[0];
+                const double sDist = storms::distanceKm(st.geo.lat, st.geo.lon, s0.lat, s0.lon);
                 earthRows.push_back({L"CYCLONES", s0.windKmh > 10.0
-                    ? Ws(fmt("%d ACTIVE \xC2\xB7 %.0f KM/H", (int)stormData.list.size(), s0.windKmh))
-                    : Ws(fmt("%d ACTIVE", (int)stormData.list.size()))});
+                    ? Ws(fmt("%d \xC2\xB7 %.0f KM/H \xC2\xB7 %s KM", (int)stormData.list.size(), s0.windKmh, fmtIntComma(sDist).c_str()))
+                    : Ws(fmt("%d ACTIVE \xC2\xB7 %s KM", (int)stormData.list.size(), fmtIntComma(sDist).c_str()))});
             } else {
                 earthRows.push_back({L"CYCLONES", L"NONE ACTIVE"});
             }
         } else {
             earthRows.push_back({L"CYCLONES", L"OFF"});
+        }
+        if (!events.empty()) {
+            earthRows.push_back({L"SKY EVENT", Ws(util::upper(events[0].title) + " \xC2\xB7 " + eventWhenShort(*this, events[0]))});
+        } else if (st.worldAurora) {
+            const char* kpWord = (kp >= 5.0f) ? "STORM" : (kp >= 4.0f ? "ACTIVE" : "QUIET");
+            earthRows.push_back({L"AURORA", Ws(fmt("KP %.1f \xC2\xB7 %s", kp, kpWord))});
         }
         drawObservatoryCard(g, cx2, L.deckY, cardW, L.deckH, usc, deckAlpha,
                             earthAccent, L"LIVE EARTH", earthHero, earthRows);

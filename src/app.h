@@ -62,8 +62,8 @@ inline const char* clockFontName(int f) {
 }
 
 // The version shown in Settings > About. Change it here (and in src/app.rc) when you make a new build.
-constexpr const char* MERIDIAN_VERSION = "3.0.5.6";
-constexpr const char* MERIDIAN_CODENAME = "Perihelion";
+constexpr const char* MERIDIAN_VERSION = "3.0.5.7";
+constexpr const char* MERIDIAN_CODENAME = "Zenith";
 // An "edition" is a name for one hand-made line of the app (the Astra Edition is another one). It is shown in Settings > About and in the setup.
 constexpr const char* MERIDIAN_EDITION = "Sonnet Edition";
 
@@ -382,9 +382,11 @@ public:
     std::string homeCountry, homeRegion;    // the home location's country code ("LK") and region ("Scotland"); empty when not known (a place typed by hand)
     std::string sysCountry;                 // the country of the Windows region settings, the last resort for the holidays
     int placeIdx = -1;                      // -1: home
-    // Preserved unrecognized settings.ini sections/keys (prevents loss across repeated downgrades from newer schemas)
+    // Preserved unrecognized settings.ini sections/keys and unreadable hand-edited [places]/[events] lines
     int loadedSettingsVersion = 1;
     std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>> unknownIni;
+    std::vector<std::pair<std::string, std::string>> preservedPlaceLines;
+    std::vector<std::pair<std::string, std::string>> preservedEventLines;
     // "find my location" (Settings > Place). The answer is kept in settings.ini until the button is pressed again.
     bool located = true;                    // false only on a new install that has not found its location yet: it then looks it up once at start
     bool deferAutoLocate = false;           // true when user skipped location in Setup ("skip to set later"): suppresses first-launch IP lookup until requested (B11)
@@ -516,6 +518,14 @@ public:
     world::LiveData worldData;
     bool worldIssChimed = false;            // guards single chime per ISS local pass
     int worldSubTab = 0;                    // Settings > World sub-view (if needed)
+    // World tab interactive map inspector (hover/click dossier card + collapsible World Feed drawer)
+    std::string worldPinnedId;              // pinned marker ID when clicked (empty = follow hover only)
+    std::string worldHoverId;               // currently hovered marker ID
+    float worldHoverT = 0.f;                // smooth dossier card fade (0..1)
+    bool worldFeedOpen = false;             // collapsible top-right World Feed drawer state
+    float worldFeedT = 0.f;                 // smooth drawer open/close progress (0..1)
+    int worldFeedTab = 0;                   // 0 ALL, 1 QUAKES, 2 STORMS, 3 EVENTS
+    int worldDemoInspect = 0;               // dev --shot preview helper (0 off, 1 pin top event dossier, 2 open World Feed drawer)
     // named storms: everything active in the world, and the ones inside the chosen radius (nearest first)
     storms::Data stormData;
     double stormTry = 0, stormOk = 0;       // when the storm feed was last asked, and when it last answered (for Settings)

@@ -543,11 +543,13 @@ bool get(const wchar_t* host, const std::string& path, const std::string& ua, st
 
 std::string fmt1(const char* f, double a, double b) { char buf[160]; snprintf(buf, sizeof buf, f, a, b); return buf; }
 
-// the name of the town at a position, and its country and region
-std::string placeName(double lat, double lon, const std::string& ua, std::string& country, std::string& region, const std::atomic<bool>* cancelFlag) {
+// the name of the town at a position, and its country and region.
+// BigDataCloud's free client-side reverse-geocoding endpoint is restricted by policy to the calling device's own GPS/Wi-Fi fix,
+// so only query it when `allowBigDataCloud` is true (never for IP-derived coordinates).
+std::string placeName(double lat, double lon, const std::string& ua, std::string& country, std::string& region, const std::atomic<bool>* cancelFlag, bool allowBigDataCloud) {
     if (isReqCancelled(cancelFlag)) return std::string();
     std::string body, name;
-    if (get(L"api.bigdatacloud.net", fmt1("/data/reverse-geocode-client?latitude=%.3f&longitude=%.3f&localityLanguage=en", lat, lon), ua, body, cancelFlag) && parseBigData(body, name, &country, &region)) return name;
+    if (allowBigDataCloud && get(L"api.bigdatacloud.net", fmt1("/data/reverse-geocode-client?latitude=%.3f&longitude=%.3f&localityLanguage=en", lat, lon), ua, body, cancelFlag) && parseBigData(body, name, &country, &region)) return name;
     if (isReqCancelled(cancelFlag)) return std::string();
     body.clear();
     if (get(L"nominatim.openstreetmap.org", fmt1("/reverse?format=jsonv2&zoom=12&lat=%.3f&lon=%.3f", lat, lon), ua, body, cancelFlag) && parseNominatim(body, name, &country, &region)) return name;
@@ -609,7 +611,8 @@ Found findEx(const std::string& ua, GpsMode mode, const std::atomic<bool>* cance
     }
     if (isReqCancelled(cancelFlag)) { r.ok = false; r.err = "Location lookup cancelled."; return r; }
     std::string cc, reg;
-    const std::string n = placeName(r.lat, r.lon, ua, cc, reg, cancelFlag);
+    const bool allowBigDataCloud = (mode != GpsMode::NetworkIp);
+    const std::string n = placeName(r.lat, r.lon, ua, cc, reg, cancelFlag, allowBigDataCloud);
     if (isReqCancelled(cancelFlag)) { r.ok = false; r.err = "Location lookup cancelled."; return r; }
     if (!cc.empty()) {
         if (cc != r.country) r.region = reg;                // country changed: never retain a stale region from the old country

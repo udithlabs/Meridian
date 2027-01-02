@@ -21,19 +21,22 @@ double rad(double d) { return d * PI / 180.0; }
 
 // Strict ISO-8601 timestamp ("YYYY-MM-DD", "...THH:MM[:SS[.frac]][Z|±HH[:MM]]") to UTC unix; 0 when unreadable
 double parseTime(const std::string& s) {
+    if (s.empty() || !std::isdigit((unsigned char)s[0])) return 0;
     int y = 0, mo = 0, d = 0, n = 0;
-    if (sscanf(s.c_str(), "%d-%d-%d%n", &y, &mo, &d, &n) != 3 || y <= 1990 || !util::validDate(y, mo, d)) return 0;
+    if (sscanf(s.c_str(), "%4d-%2d-%2d%n", &y, &mo, &d, &n) != 3 || y <= 1990 || !util::validDate(y, mo, d)) return 0;
     const char* p = s.c_str() + n;
     int hh = 0, mm = 0, ss = 0, tzOffSec = 0;
     if (*p == '\0') return astro::daysFromCivil(y, mo, d) * 86400.0;
     if (*p != 'T' && *p != 't' && *p != ' ') return 0;
     ++p;
+    if (!std::isdigit((unsigned char)*p)) return 0;
     int tn = 0;
-    if (sscanf(p, "%d:%d%n", &hh, &mm, &tn) != 2) return 0;
+    if (sscanf(p, "%2d:%2d%n", &hh, &mm, &tn) != 2) return 0;
     p += tn;
     if (*p == ':') {
+        if (!std::isdigit((unsigned char)p[1])) return 0;
         int sn = 0;
-        if (sscanf(p + 1, "%d%n", &ss, &sn) != 1) return 0;
+        if (sscanf(p + 1, "%2d%n", &ss, &sn) != 1) return 0;
         p += 1 + sn;
         if (*p == '.') {
             ++p;

@@ -1,6 +1,6 @@
 <div align="center">
 
-# Meridian — 3.0.5.6 "Perihelion"
+# Meridian — 3.0.5.7 "Zenith" (Sonnet Edition)
 
 **A quiet, always-on clock, live orbital world monitor, 3D sky & solar system planetarium, weather studio, and focus sanctuary for Windows.**
 
@@ -8,7 +8,7 @@
 [![Stack](https://img.shields.io/badge/native%20x64-Direct2D%20%2F%20OpenGL%20%2F%20C%2B%2B17-1a2233?style=flat-square)](src/)
 [![Dependencies](https://img.shields.io/badge/bundled%20DLLs-zero-1e3a2f?style=flat-square)](build.bat)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-1e3a2f?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/badge/version-3.0.5.6%20%22Perihelion%22-c89d54?style=flat-square)](../../releases)
+[![Release](https://img.shields.io/badge/version-3.0.5.7%20%22Zenith%22-c89d54?style=flat-square)](../../releases)
 
 *Single-file native Windows executable · No Electron · No browser engine · Zero bundled DLLs (built-in System32 OS APIs only) · Settles to 1 FPS at rest*
 
@@ -90,7 +90,14 @@ Choose your focus sanctuary in **Settings → Focus**: classic **Focus Studio** 
 
 ---
 
-## What's New in 3.0.5.6 "Perihelion"
+## What's New in 3.0.5.7 "Zenith"
+
+- **World Map Interactive Observatory Dossier & Collapsible Feed Drawer (`World` Tab, Key `5`)** — Hover or click any earthquake, tropical storm, satellite, or *On This Day* pin to inspect a floating flat-hairline **Observatory Dossier** card with targeting reticle (showing severity tier, epicenter place, origin time & age, depth classification, distance & bearing from your location, coordinates, PAGER alert, tsunami status, storm winds/distance/alert, and orbital telemetry — click to pin; `Esc`, `×`, or map click dismisses). A quiet top-right summary pill expands into a 4-tab **World Feed Drawer** (`ALL`, `QUAKES`, `STORMS`, `EVENTS`) covering up to 16 M4.5+ earthquakes, active storms, upcoming sky events, and *On This Day* entries, paired with magnitude-tiered region tags (`M6.0 · INDONESIA`) and an enriched windowed `LIVE EARTH` telemetry card.
+- **Weather & Geolocation Accuracy** — NWS scales rain, shower, snow, and thunderstorm codes and precipitation amounts by `probabilityOfPrecipitation` (keeping low-chance forecasts dry); Bright Sky UTC (`+00:00`) samples bucket daily highs and lows in your local timezone (including half-hour zones like `UTC+05:30`); 7Timer reports true hourly mm/hr rainfall instead of dividing by 3; `wttr.in` reads `max(chanceofrain, chanceofsnow)`; removed the broken WAQI demo-token AQI call (3 clean AQI tiers: Open-Meteo, WeatherAPI, OpenWeatherMap); and IP geolocation skips BigDataCloud's GPS-only reverse-geocode endpoint.
+- **Theme Safety, Settings Preservation & Away Backup Resilience** — Theme packs with ANSI / non-UTF-8 paths now emit a pack warning cleanly instead of throwing out of `fs::u8path`, and the hot-reload file scanner raises its budget from 1,000 to 16,000 entries; hand-edited invalid `[places]` and `[events]` lines in `settings.ini` are preserved verbatim across saves while numeric settings clamp safely on load; Away screensaver hashing checks `ReadFile` failures explicitly; and turning Away on from a moved or new folder while Windows points at an older `Meridian.scr` preserves your original pre-Meridian screen saver backup.
+- **Runtime, Network & Installer Hardening** — All WinHTTP callers enforce monotonic overall request deadlines against trickle-slow servers; the crash handler reserves emergency stack space via `SetThreadStackGuarantee`; storm timestamp parsing uses width-bounded `sscanf`; file timestamp helpers guard against pre-1970 unsigned underflow; Setup compares paths with locale-independent `CompareStringOrdinal`; and dead code & `ARCHITECTURE.md` service inventory are cleaned up.
+
+### Previous Highlights (3.0.5.6 "Perihelion")
 
 - **Smooth 60 FPS Animations Across All Tabs** — Fixed 32-bit float precision truncation on large Unix timestamps (`~1.8e9 s`, which previously froze trigonometric and scrolling animations for ~2 minutes between jumps) via double-precision phase wrapping (`util::phase`) across the ASCII weather widget, World map, LED landmark artwork, New Year countdown & Expanded Global Map, and Sky animations.
 - **Live East-to-West New Year Wave Map (`New Year` Tab & Expanded Global Map)** — Automatically switches both the mini map and Expanded Global Map into a celebratory champagne-gold (`IN 2027`) vs. sapphire-blue (`WAITING`) wave mode from `Dec 31 10:00 UTC` through `Jan 7` with twinkling LED sparks, gold-lit city pins, monotonic `1/24` → `24/24` zone counting, an inline `DAY / NIGHT | 2027 WAVE` toggle (`W`), and a pre-rollout `PREVIEW WAVE` sweep (`V`) that hides automatically once rollout begins.
@@ -147,14 +154,14 @@ Choose your focus sanctuary in **Settings → Focus**: classic **Focus Studio** 
   - **11 Classic Sky Themes:** `Auto`, `Day`, `Sunlit`, `Sunlit II`, `Dawn`, `Sunset`, `Dusk`, `Night`, `Midnight`, `Galaxy`, and `Ember` (plus optional red-night bedtime mode).
   - **16 Curated 3-Stop Palettes:** 7 Light & Glass (*Serene Mist*, *Mint Breeze*, *Arctic Bloom*, *Aurora Blend*, *Matcha Latte*, *Rose Gold*, *Ivory Taupe*) and 9 Dark & Vivid (*Aurora Night*, *Peacock*, *Forest Glow*, *Abyss*, *Midnight Bloom*, *Afterglow*, *Neon Tokyo*, *Cherry Cola*, *Steel Slate*).
   - **6 Minimalist Clock Fonts:** `Sora`, `Outfit`, `Plus Jakarta Sans`, `Space Grotesk`, `Instrument Serif`, and `DM Mono` (plus `Viaoda Libre` for Neon Tokyo), alongside drop-in JSON/art Theme Packs in `themes/`.
-- **Resilient 8-Provider Weather & 4-Tier Air Quality**
-  - Automatic fallback across **Open-Meteo**, **MET Norway**, **wttr.in**, **7Timer**, **Bright Sky (DWD)**, **NWS / NOAA**, plus optional free-key **WeatherAPI.com** and **OpenWeatherMap**, paired with a 4-tier AQI pipeline (*Open-Meteo Air Quality → WeatherAPI → OpenWeatherMap → WAQI*).
+- **Resilient 8-Provider Weather & 3-Tier Air Quality**
+  - Automatic fallback across **Open-Meteo**, **MET Norway**, **wttr.in**, **7Timer**, **Bright Sky (DWD)**, **NWS / NOAA**, plus optional free-key **WeatherAPI.com** and **OpenWeatherMap**, paired with a 3-tier AQI pipeline (*Open-Meteo Air Quality → WeatherAPI → OpenWeatherMap*).
   - Dynamic **DST** support for DST-observing zones (2 AM transitions, per-hour DST forecasts, Windows Dynamic DST across World Clocks).
 - **Liquid Glass Tactile UI & Low-Power Idle**
   - Spring-eased hover bloom, specular sheen, tactile press squish, elastic rebound, caustic click ripples, and gliding active pills across buttons, sliders, dock, and Settings — running at full refresh rate during motion and settling back to **1 FPS** at rest.
 - **Privacy-First Defaults & Screen Saver Mode**
   - Defaults cleanly to **Greenwich (`UTC+00:00`)** with Celsius & km/h units. System GPS, Earthquake Alerts (with embedded CC0 FCC WEA dual-tone alert audio), and Tropical Storm tracking are strictly opt-in and make **zero requests when disabled**.
-  - Includes a transactional Windows installer (`Meridian-Setup-3.0.5.6.exe`) with opt-in **Place & alerts** weather preloading, **Away** idle Sleep or graceful Shut down, and native Win32 Windows Screen Saver integration (`Install-ScreenSaver.bat` / `Remove-ScreenSaver.bat`).
+  - Includes a transactional Windows installer (`Meridian-Setup-3.0.5.7.exe`) with opt-in **Place & alerts** weather preloading, **Away** idle Sleep or graceful Shut down, and native Win32 Windows Screen Saver integration (`Install-ScreenSaver.bat` / `Remove-ScreenSaver.bat`).
 
 ---
 
@@ -164,8 +171,8 @@ Grab the latest release from the [**Releases**](../../releases) page:
 
 | File | Description |
 | :--- | :--- |
-| **`Meridian-Setup-3.0.5.6.exe`** | Recommended Windows installer with Liquid Glass UI, Start Menu shortcut, Place & alerts onboarding, Away Sleep/Shut down, bundled Halloween & New Year packs, and rollback-safe upgrades. |
-| **`Meridian-3.0.5.6.zip`** | Portable ZIP — extract anywhere and run `Meridian.exe`. |
+| **`Meridian-Setup-3.0.5.7.exe`** | Recommended Windows installer with Liquid Glass UI, Start Menu shortcut, Place & alerts onboarding, Away Sleep/Shut down, bundled Halloween & New Year packs, and rollback-safe upgrades. |
+| **`Meridian-3.0.5.7.zip`** | Portable ZIP — extract anywhere and run `Meridian.exe`. |
 | **`Meridian.exe`** | Standalone single-file executable (Windows 10 / 11, 64-bit). |
 
 ---
@@ -196,7 +203,7 @@ Meridian is a native Windows application (currently built with **C++17**, **GLSL
 set MERIDIAN_WERROR=1
 build.bat
 
-:: Build Meridian-Setup-3.0.5.6.exe (installer)
+:: Build Meridian-Setup-3.0.5.7.exe (installer)
 cd setup
 build-setup.bat
 ```
@@ -223,7 +230,7 @@ bash tests/run_all.sh
 
 Pushing to GitHub automatically runs [`.github/workflows/build.yml`](.github/workflows/build.yml):
 1. **`portable-tests`** — Runs all 21 C++ unit tests on Ubuntu with AddressSanitizer and UndefinedBehaviorSanitizer.
-2. **`cross-build`** — Cross-compiles release `Meridian.exe`, dev `Meridian-dev.exe`, and `Meridian-Setup-3.0.5.6.exe` with `-Werror` and verifies no dev flags leak into the release binary.
+2. **`cross-build`** — Cross-compiles release `Meridian.exe`, dev `Meridian-dev.exe`, and `Meridian-Setup-3.0.5.7.exe` with `-Werror` and verifies no dev flags leak into the release binary.
 3. **`windows-build`** — Compiles natively on `windows-latest` with MSYS2 MinGW-w64 (`build.bat` & `setup\build-setup.bat`) and runs the Windows integration test suite.
 4. **`wine-smoke`** — Renders every face, theme, and Settings tab off-screen under Wine.
 
@@ -236,4 +243,4 @@ Pushing to GitHub automatically runs [`.github/workflows/build.yml`](.github/wor
 - **Map Data (Public Domain):** Natural Earth 1:50m coastlines, borders, lakes, and bathymetry/topography.
 - **Visual Simulations (MIT):** GPU curl-noise smoke adapted from `zlollo/realistic-webgl-smoke` / `ashima/webgl-noise`; ASCII sharks simulation ported from `stackedlol/ascii-sharks`.
 - **Emergency Alert Audio (CC0 1.0):** Embedded Wireless Emergency Alert (WEA) dual-tone attention signal.
-- All third-party license texts are bundled in [`licenses/`](licenses/), and the full manual & version history from 1.x through 3.0.5.6 "Perihelion" live in [`README.txt`](README.txt).
+- All third-party license texts are bundled in [`licenses/`](licenses/), and the full manual & version history from 1.x through 3.0.5.7 "Zenith" live in [`README.txt`](README.txt).

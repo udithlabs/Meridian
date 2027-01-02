@@ -16,20 +16,7 @@ inline void lockSystemDllSearch() {
 
 inline HMODULE loadSystemDllA(const char* name) {
     if (!name || !*name) return nullptr;
-    HMODULE h = LoadLibraryExA(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!h && GetLastError() == ERROR_INVALID_PARAMETER) {
-        char sysDir[MAX_PATH]{};
-        const UINT n = GetSystemDirectoryA(sysDir, MAX_PATH);
-        const int nameLen = lstrlenA(name);
-        if (n > 0 && n < MAX_PATH && nameLen > 0 && (int)n + 1 + nameLen < MAX_PATH * 2) {
-            char full[MAX_PATH * 2]{};
-            lstrcpynA(full, sysDir, (int)n + 1);
-            full[n] = '\\';
-            lstrcpynA(full + n + 1, name, MAX_PATH * 2 - (int)n - 1);
-            h = LoadLibraryA(full);
-        }
-    }
-    return h;
+    return LoadLibraryExA(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
 }
 
 inline FARPROC WINAPI delayLoadNotifyHook(unsigned dliNotify, PDelayLoadInfo pdli) {

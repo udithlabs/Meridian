@@ -68,12 +68,14 @@ double fileMTime(const std::wstring& p) {
     WIN32_FILE_ATTRIBUTE_DATA a;
     if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a)) return 0;
     ULARGE_INTEGER u; u.LowPart = a.ftLastWriteTime.dwLowDateTime; u.HighPart = a.ftLastWriteTime.dwHighDateTime;
+    if (u.QuadPart < 116444736000000000ULL) return 0;
     return (double)(u.QuadPart - 116444736000000000ULL) / 1e7;
 }
 
 double unixNow() {
     FILETIME ft; GetSystemTimePreciseAsFileTime(&ft);
     ULARGE_INTEGER u; u.LowPart = ft.dwLowDateTime; u.HighPart = ft.dwHighDateTime;
+    if (u.QuadPart < 116444736000000000ULL) return 0;
     return (double)(u.QuadPart - 116444736000000000ULL) / 1e7;
 }
 int localOffset(double t) {
@@ -1477,6 +1479,7 @@ void onKey(WPARAM vk, bool shift, bool ctrl, bool alt, bool repeat) {
         if (a.activeQuakeAlert()) { command(CMD_QUAKE_DISMISS); return; }
         if (a.showSettings) { a.showSettings = false; a.textTarget = nullptr; a.settingsFocus = -1; a.settingsFocusKey.clear(); stopAboutScroll(G.hwnd); a.glass.cancelHold(); markDirty(); }
         else if (t.finished || t.ringing || t.alarmMissed || fc.finished) dismissAlerts();
+        else if (st.face == FACE_WORLD && (!a.worldPinnedId.empty() || a.worldFeedOpen)) { a.worldPinnedId.clear(); a.worldFeedOpen = false; }
         else if (st.face == FACE_PACK && a.packKey(VK_ESCAPE)) markDirty();
         else if (st.fullscreen) setFullscreen(false);
         return;
@@ -2345,6 +2348,7 @@ struct ShotArgs {
     bool asciiDebloat = false;                                           // --asciidebloat (dev shots)
     bool nyMap = false, nyUtc = false; int nyCountry = -1;               // --nymap/--nyutc/--nycountry N (dev shots)
     bool worldDemo = false, worldBreath = false, worldMig = false;       // --worlddemo/--worldbreath/--worldmig (dev shots)
+    int worldInspect = 0;                                                // --worldinspect N: 1 pin top quake dossier, 2 open World Feed drawer (dev shots)
     int bench = 0, benchTheme2 = -1, benchSwitch = 30; double benchFps = 24;      // --bench N: time N frames, switching theme at frame benchSwitch; writes a text report to --shot
 };
 
@@ -2476,19 +2480,21 @@ int runShot(const ShotArgs& sa) {
         a.quakeData.source = "USGS";
         a.quakeData.fetched = now;
         a.quakeData.list = {
-            {"demo_q1", 4.6, "62 km SW of Padang, Indonesia", now - 600.0,  -1.4,  99.8, 22.0, false, "", 0.0, 0.0},
-            {"demo_q2", 5.1, "110 km E of Sendai, Japan",     now - 1800.0, 38.2, 142.3, 35.0, false, "", 0.0, 0.0},
-            {"demo_q3", 4.8, "45 km W of Antofagasta, Chile", now - 3200.0,-23.6, -70.9, 40.0, false, "", 0.0, 0.0},
+            {"demo_q0", 6.0, "144 km S of Boyolangu, Indonesia", now - 9000.0,  -9.419, 111.826, 67.0, false, "green", 0.0, 0.0},
+            {"demo_q1", 5.1, "South Indian Ocean",               now - 31800.0, -12.675,  88.286, 10.0, false, "",      0.0, 0.0},
+            {"demo_q2", 4.5, "Southwest Indian Ridge",           now - 9700.0,  -31.291,  58.383, 10.0, false, "",      0.0, 0.0},
+            {"demo_q3", 5.4, "62 km NNE of Hihifo, Tonga",       now - 30000.0, -15.397,-173.679,105.9, false, "",      0.0, 0.0},
         };
         a.stormData.valid = true;
         a.stormData.source = "GDACS";
         a.stormData.fetched = now;
         a.stormData.list = {
-            {"Beryl", "Cyclone", -14.2, 165.4, 138.0, now, "Orange", 0.0, 0.0},
+            {"Montha", "Cyclone", 12.4, 86.1, 115.0, now - 5400.0, "Orange", 0.0, 0.0},
         };
         a.spaceWx.valid = true; a.spaceWx.kp = 4.8; a.spaceWx.kpMax24h = 5.0; a.spaceWx.source = "NOAA SWPC";
         a.wx.valid = true; a.wx.cur.temp = 21.0; a.wx.cur.code = 61; a.wx.cur.isDay = false;
     }
+    if (sa.worldInspect > 0) a.worldDemoInspect = sa.worldInspect;
     if (sa.worldBreath) a.st.worldBreathing = true;
     if (sa.worldMig) a.st.worldMigrations = true;
     if (sa.liveDemo > 0) {
@@ -2651,6 +2657,7 @@ bool parseArgs(ShotArgs& sa, bool& isShot) {
         else if (k == L"--nyutc") sa.nyUtc = true;
         else if (k == L"--nycountry" && i + 1 < argc) sa.nyCountry = (int)num(++i);
         else if (k == L"--worlddemo") sa.worldDemo = true;
+        else if (k == L"--worldinspect" && i + 1 < argc) sa.worldInspect = (int)num(++i);
         else if (k == L"--worldbreath") sa.worldBreath = true;
         else if (k == L"--worldmig") sa.worldMig = true;
         else if (k == L"--alien") sa.alien = true;

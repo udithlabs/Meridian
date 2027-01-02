@@ -208,7 +208,7 @@ inline int parseEventDatePrefix(const char* p, int& y, int& m, int& d) {
 
 // "9:42 PM" or "21:42"
 inline std::string fmtClock(double unixSec, int tzOff, bool h24, bool withAmPm = true) {
-    LocalTime L = toLocal(unixSec + 0.5 * 60.0 * 0 + 30.0, tzOff);   // round to nearest minute
+    LocalTime L = toLocal(unixSec + 30.0, tzOff);   // round to nearest minute
     if (h24) return fmt("%02d:%02d", L.hh, L.mm);
     int h = L.hh % 12; if (h == 0) h = 12;
     return withAmPm ? fmt("%d:%02d %s", h, L.mm, L.hh < 12 ? "AM" : "PM") : fmt("%d:%02d", h, L.mm);
@@ -233,8 +233,6 @@ inline std::string compass16(double az) {
     if (!std::isfinite(az)) return "N";
     return n[((int)std::floor(astro::norm360(az) / 22.5 + 0.5)) & 15];
 }
-
-inline std::string ordinalDay(int d) { return fmt("%d", d); }
 
 // ---------------- ini
 struct Ini {

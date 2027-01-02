@@ -184,13 +184,48 @@ static double instantOf(int y, int m, int d, int tzOff) {
 }
 static std::string dateText(double instant, int tzOff) { const util::LocalTime L = util::toLocal(instant + 1.0, tzOff); return util::fmt("%04d-%02d-%02d", L.y, L.m, L.d); }
 
-static bool safeRelPath(const std::string& rel) {
+static bool isValidUtf8(const std::string& s) {
+    for (size_t i = 0; i < s.size(); ) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c < 0x80u) { ++i; continue; }
+        int extra = 0; uint32_t cp = 0; uint32_t minCp = 0;
+        if ((c & 0xE0u) == 0xC0u) { extra = 1; cp = c & 0x1Fu; minCp = 0x80u; }
+        else if ((c & 0xF0u) == 0xE0u) { extra = 2; cp = c & 0x0Fu; minCp = 0x800u; }
+        else if ((c & 0xF8u) == 0xF0u) { extra = 3; cp = c & 0x07u; minCp = 0x10000u; }
+        else return false;
+        if (i + (size_t)extra >= s.size()) return false;
+        for (int k = 1; k <= extra; ++k) {
+            const unsigned char cc = (unsigned char)s[i + (size_t)k];
+            if ((cc & 0xC0u) != 0x80u) return false;
+            cp = (cp << 6) | (cc & 0x3Fu);
+        }
+        if (cp < minCp || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) return false;
+        i += (size_t)extra + 1;
+    }
+    return true;
+}
+
+static bool safeRelPath(const std::string& rel, fs::path* outPath = nullptr) {
     if (rel.empty() || rel.find("..") != std::string::npos) return false;
     if (rel[0] == '/' || rel[0] == '\\' || rel.find(':') != std::string::npos) return false;
-    const fs::path p = fs::u8path(rel);
-    if (p.is_absolute() || p.has_root_path() || p.has_root_name() || p.has_root_directory()) return false;
-    for (const auto& part : p) if (part == "..") return false;
-    return true;
+    if (!isValidUtf8(rel)) return false;
+    try {
+        const fs::path p = fs::u8path(rel);
+        if (p.is_absolute() || p.has_root_path() || p.has_root_name() || p.has_root_directory()) return false;
+        for (const auto& part : p) if (part == "..") return false;
+        if (outPath) *outPath = p;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+static std::string pathToUtf8Safe(const fs::path& p) {
+    try {
+        return p.u8string();
+    } catch (...) {
+        return util::narrow(p.wstring());
+    }
 }
 
 struct Loader {
@@ -331,7 +366,8 @@ struct Loader {
     void needFile(const std::string& where, const std::string& rel) {
         if (rel.empty()) return;
         std::error_code ec;
-        if (!safeRelPath(rel) || !fs::exists(pk.dir / fs::u8path(rel), ec)) warn(where, "file not found: " + rel);
+        fs::path relP;
+        if (!safeRelPath(rel, &relP) || !fs::exists(pk.dir / relP, ec)) warn(where, "file not found: " + rel);
     }
 
     // ---- one layer
@@ -631,7 +667,7 @@ bool g_stateRead = false;
 std::string packStamp(const fs::path& dir) {
     std::error_code ec1, ec2;
     const fs::path mf = manifestOf(dir);
-    std::string s = dir.filename().u8string() + "|";
+    std::string s = pathToUtf8Safe(dir.filename()) + "|";
     if (mf.empty()) return s + "0|0";
     const auto sz = (unsigned long long)fs::file_size(mf, ec1);
     const auto mt = (long long)fs::last_write_time(mf, ec2).time_since_epoch().count();
@@ -672,7 +708,7 @@ void markLoaded() { std::error_code ec; fs::remove(g_stateDir / "themes-loading.
 std::unique_ptr<Pack> loadPackFolder(const fs::path& dir) {
     auto pk = std::make_unique<Pack>();
     pk->dir = dir;
-    const std::string rawFolder = dir.filename().u8string();
+    const std::string rawFolder = pathToUtf8Safe(dir.filename());
     pk->id = sanitizeId(rawFolder);
     if (pk->id.empty()) {
         unsigned h = 2166136261u;
@@ -711,16 +747,16 @@ std::unique_ptr<Pack> loadPackFolder(const fs::path& dir) {
 std::string signatureNow() {
     std::string sig;
     std::error_code ec;
-    int budget = 1000;
+    int budget = 16000;
     for (const fs::path& root : g_roots) {
-        sig += root.u8string() + "|";
+        sig += pathToUtf8Safe(root) + "|";
         if (!fs::is_directory(root, ec)) continue;
         for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; it != end && budget > 0; it.increment(ec), --budget) {
             if (ec) break;
-            const std::string fn = it->path().filename().u8string();
-            if (it->is_directory(ec) && !fn.empty() && (fn[0] == '_' || fn[0] == '.')) { it.disable_recursion_pending(); continue; }
+            const std::string fn = pathToUtf8Safe(it->path().filename());
+            if (it->is_directory(ec) && ((!fn.empty() && (fn[0] == '_' || fn[0] == '.')) || it.depth() >= 5)) { it.disable_recursion_pending(); continue; }
             const fs::path& p = it->path();
-            sig += p.lexically_relative(root).u8string();
+            sig += pathToUtf8Safe(p.lexically_relative(root));
             std::error_code ec1, ec2, ec3;
             if (it->is_regular_file(ec1) && !ec1) {
                 const auto sz = (unsigned long long)it->file_size(ec2);
@@ -818,7 +854,7 @@ void rescan(gfx::Gfx* g) {
         std::vector<fs::path> dirs;
         for (fs::directory_iterator it(root, ec), end; it != end; it.increment(ec)) {
             if (ec) break;
-            const std::string nm = it->path().filename().u8string();
+            const std::string nm = pathToUtf8Safe(it->path().filename());
             if (it->is_directory(ec) && !nm.empty() && nm[0] != '_' && nm[0] != '.') dirs.push_back(it->path());   // folders starting with _ or . are ignored (templates, disabled packs)
         }
         std::sort(dirs.begin(), dirs.end());
@@ -838,8 +874,9 @@ const gfx::Bitmap* image(gfx::Gfx& g, Pack& p, const std::string& rel, bool allo
     auto it = p.images.find(rel);
     if (it != p.images.end()) return it->second.bmp ? &it->second : nullptr;
     if (!allowLoad || p.imageFailed.count(rel)) return nullptr;
-    if (!safeRelPath(rel)) { p.imageFailed[rel] = true; return nullptr; }
-    { std::error_code ec; const auto sz = fs::file_size(p.dir / fs::u8path(rel), ec);
+    fs::path relP;
+    if (!safeRelPath(rel, &relP)) { p.imageFailed[rel] = true; return nullptr; }
+    { std::error_code ec; const auto sz = fs::file_size(p.dir / relP, ec);
       if (!ec && sz > kMaxPictureBytes) { p.imageFailed[rel] = true; p.warnings.push_back("the picture " + rel + " is too big (over 32 MB)"); return nullptr; } }
     // If other inactive packs have filled the art budget, evict their decoded images first so switching packs stays clean.
     if (g_artBytes > kMaxArtBytes / 2) {
@@ -854,7 +891,7 @@ const gfx::Bitmap* image(gfx::Gfx& g, Pack& p, const std::string& rel, bool allo
     }
     // All the pictures of all packs together may use only kMaxArtBytes of memory once decoded (a single 8192 x 8192 picture alone is 256 MB).
     bool tooLarge = false;
-    gfx::Bitmap b = g.loadImage((p.dir / fs::u8path(rel)).wstring(), kMaxArtBytes > g_artBytes ? kMaxArtBytes - g_artBytes : 1, &tooLarge);
+    gfx::Bitmap b = g.loadImage((p.dir / relP).wstring(), kMaxArtBytes > g_artBytes ? kMaxArtBytes - g_artBytes : 1, &tooLarge);
     if (!b.bmp) {
         p.imageFailed[rel] = true;
         p.warnings.push_back(tooLarge ? "the picture " + rel + " was left out: the pictures of a theme may use only 192 MB of memory between them once opened (make them smaller)"
@@ -872,7 +909,8 @@ const MapData* mapData(Pack& p, const std::string& rel) {
     if (it != p.maps.end()) return it->second.get();
     std::shared_ptr<MapData> md;
     std::string bytes;
-    const Read r = !safeRelPath(rel) ? Read::Missing : readText(p.dir / fs::u8path(rel), bytes, kMaxMapBytes);
+    fs::path relP;
+    const Read r = !safeRelPath(rel, &relP) ? Read::Missing : readText(p.dir / relP, bytes, kMaxMapBytes);
     if (r != Read::Ok) p.warnings.push_back(r == Read::TooBig ? "the map " + rel + " is too big (over 4 MB)" : "could not read the map " + rel);
     else {
         mj::Value root; std::string err;
@@ -927,7 +965,8 @@ void syncFonts(gfx::Gfx& g, Pack* want) {
         const std::string& rel = want->fontFile[i];
         if (want->fontData[i].empty()) {
             std::string bytes;
-            const Read fr = !safeRelPath(rel) ? Read::Missing : readText(want->dir / fs::u8path(rel), bytes, kMaxFontBytes);
+            fs::path relP;
+            const Read fr = !safeRelPath(rel, &relP) ? Read::Missing : readText(want->dir / relP, bytes, kMaxFontBytes);
             if (fr == Read::TooBig) { want->warnings.push_back(std::string("the font ") + rel + " is too big (over 32 MB)"); continue; }
             if (fr != Read::Ok || bytes.size() < 64) { want->warnings.push_back(std::string("could not read the font ") + rel); continue; }
             want->fontData[i].assign(bytes.begin(), bytes.end());

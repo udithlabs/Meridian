@@ -1123,7 +1123,7 @@ static bool parseWttr(const std::string& json, double lat, double lon, Data& out
             x.t = astro::daysFromCivil(y, m, d) * 86400.0 + (tm / 100) * 3600.0 + (tm % 100) * 60.0 - off;
             x.temp = numS(&h, "tempC"); x.feels = numS(&h, "FeelsLikeC", x.temp); x.humidity = numS(&h, "humidity");
             x.cloud = numS(&h, "cloudcover"); x.wind = numS(&h, "windspeedKmph"); x.uv = numS(&h, "uvIndex");
-            x.precip = numS(&h, "precipMM") / 3.0; x.precipProb = numS(&h, "chanceofrain");
+            x.precip = numS(&h, "precipMM") / 3.0; x.precipProb = std::max(0.0, std::min(100.0, std::max(numS(&h, "chanceofrain"), numS(&h, "chanceofsnow"))));
             x.code = wwoToWmo((int)std::lround(std::max(0.0, std::min(9999.0, numS(&h, "weatherCode", 119))))); x.isDay = sunUp(x.t, lat, lon);
             raw.push_back(x);
         }
@@ -1232,7 +1232,7 @@ static bool parse7Timer(const std::string& json, double lat, double lon, Data& o
         h.humidity = std::max(0.0, std::min(100.0, numS(&e, "rh2m")));
         int cc = (int)std::lround(std::max(0.0, std::min(9.0, numS(&e, "cloudcover", 5)))); h.cloud = cloudPct[cc];
         const mj::Value* wv = sect(e, "wind10m"); int ws = (int)std::lround(std::max(0.0, std::min(8.0, numS(wv, "speed", 2)))); h.wind = windMs[ws] * 3.6;
-        int pa = (int)std::lround(std::max(0.0, std::min(9.0, numS(&e, "prec_amount")))); h.precip = rainMm[pa] / 3.0;   // 7Timer prec_amount is per 3-hour step
+        int pa = (int)std::lround(std::max(0.0, std::min(9.0, numS(&e, "prec_amount")))); h.precip = rainMm[pa];   // 7Timer prec_amount buckets are already rates in mm/hr
         std::string w = strAt(&e, "weather");
         h.code = sevenTimerCode(w);
         if (strAt(&e, "prec_type") == "snow" && h.code < 71 && h.precip > 0) h.code = 73;
@@ -1291,6 +1291,7 @@ static bool parseBrightSky(const std::string& json, double lat, double lon, Data
     std::vector<double> rawPres, rawDir, rawGust;
     std::vector<bool> rawHasCloud, rawHasWind, rawHasGust, rawHasHum;
     raw.reserve(ws->arr.size());
+    int bsTz = 0; bool haveBsTz = false;
     for (const mj::Value& e : ws->arr) {
         double ts = 0.0, tVal = 0.0;
         const std::string tsStr = strAt(&e, "timestamp");
@@ -1299,7 +1300,12 @@ static bool parseBrightSky(const std::string& json, double lat, double lon, Data
         if (!reqNum(&e, "temperature", tVal)) continue;
         Hour h;
         h.t = ts;
-        if (hasExplicitTz(tsStr) && tsStr.back() != 'Z') { h.utcOffset = tzSec; h.hasOffset = true; }
+        // Bright Sky returns UTC timestamps formatted with "+00:00" when no tz parameter is sent.
+        // Treat non-zero explicit offsets as authoritative local offsets; leave UTC (+00:00 / Z) unset so buildDaily groups by local tzAt/utcOffset.
+        if (hasExplicitTz(tsStr) && tzSec != 0) {
+            h.utcOffset = tzSec; h.hasOffset = true;
+            if (!haveBsTz) { bsTz = tzSec; haveBsTz = true; }
+        }
         h.temp = tVal;
         double humV = 60.0, cldV = 40.0, wndV = 0.0, gstV = 0.0;
         const bool hasH = reqNum(&e, "relative_humidity", humV);
@@ -1332,7 +1338,8 @@ static bool parseBrightSky(const std::string& json, double lat, double lon, Data
     cur.hasHumidity = rawHasHum[best]; cur.hasCloud = rawHasCloud[best]; cur.hasWind = rawHasWind[best]; cur.hasGust = rawHasGust[best];
     cur.cloud = b.cloud; cur.precip = b.precip; cur.code = b.code; cur.isDay = b.isDay;
     Data dd;
-    if (out.hasUtcOffset) { dd.utcOffset = out.utcOffset; dd.hasUtcOffset = true; }
+    if (haveBsTz) { dd.utcOffset = bsTz; dd.hasUtcOffset = true; }
+    else if (out.hasUtcOffset) { dd.utcOffset = out.utcOffset; dd.hasUtcOffset = true; }
     else {
         const double solarOff = lon * 240.0;
         dd.utcOffset = (std::fabs(out.utcOffset - solarOff) <= 3.5 * 3600.0) ? out.utcOffset : (int)(std::lround(lon / 15.0) * 3600);
@@ -1346,18 +1353,57 @@ static bool parseBrightSky(const std::string& json, double lat, double lon, Data
 }
 
 // ---------------------------------------------------------------- NWS / NOAA (US National Weather Service, api.weather.gov)
-static int nwsCode(const std::string& text, double pop, double& cloudOut, double& precipOut) {
+static int nwsCode(const std::string& text, double pop, bool hasPop, double& cloudOut, double& precipOut) {
     std::string s = util::upper(text);
     auto has = [&](const char* k) { return s.find(k) != std::string::npos; };
     cloudOut = 40.0; precipOut = 0.0;
-    if (has("THUNDER") || has("T-STORM") || has("TSTM")) { cloudOut = 92.0; precipOut = 3.0; return 95; }
-    if (has("BLIZZARD") || has("HEAVY SNOW")) { cloudOut = 95.0; precipOut = 2.5; return 75; }
-    if (has("SNOW") || has("FLURR")) { cloudOut = 88.0; precipOut = 0.8; return has("LIGHT") ? 71 : 73; }
-    if (has("FREEZING") || has("SLEET") || has("ICE")) { cloudOut = 90.0; precipOut = 1.0; return 66; }
-    if (has("HEAVY RAIN")) { cloudOut = 94.0; precipOut = 5.0; return 65; }
-    if (has("SHOWER")) { cloudOut = 78.0; precipOut = std::max(0.4, pop * 0.02); return has("LIGHT") || has("SLIGHT") || has("ISOLATED") ? 80 : 81; }
-    if (has("DRIZZLE")) { cloudOut = 85.0; precipOut = 0.3; return 51; }
-    if (has("RAIN")) { cloudOut = 88.0; precipOut = std::max(0.6, pop * 0.025); return has("LIGHT") || has("SLIGHT") ? 61 : 63; }
+    const bool slight = has("SLIGHT") || has("ISOLATED");
+    const bool chance = slight || has("CHANCE") || has("SCATTERED") || has("POSSIB");
+    const double effPop = hasPop
+        ? std::max(0.0, std::min(100.0, pop))
+        : (slight ? 20.0 : (chance ? 40.0 : 80.0));
+    const double scale = effPop / 100.0;
+    auto dryCloudCode = [&](double cloudyDefault) -> int {
+        precipOut = 0.0;
+        if (has("PARTLY") || has("SUNNY") || has("MOSTLY CLEAR")) { cloudOut = 52.0; return 2; }
+        cloudOut = cloudyDefault;
+        return 3;
+    };
+    if (has("THUNDER") || has("T-STORM") || has("TSTM")) {
+        if (effPop < 30.0) return dryCloudCode(78.0);
+        cloudOut = 92.0; precipOut = 3.0 * scale; return 95;
+    }
+    if (has("BLIZZARD") || has("HEAVY SNOW")) {
+        if (effPop < 30.0) return dryCloudCode(80.0);
+        cloudOut = 95.0; precipOut = 2.5 * scale; return effPop >= 50.0 ? 75 : 73;
+    }
+    if (has("SNOW") || has("FLURR")) {
+        if (effPop < 30.0) return dryCloudCode(76.0);
+        const bool light = has("LIGHT") || effPop < 50.0;
+        cloudOut = 88.0; precipOut = (light ? 0.5 : 1.0) * scale; return light ? 71 : 73;
+    }
+    if (has("FREEZING") || has("SLEET") || has("ICE")) {
+        if (effPop < 30.0) return dryCloudCode(80.0);
+        cloudOut = 90.0; precipOut = 1.0 * scale; return 66;
+    }
+    if (has("HEAVY RAIN")) {
+        if (effPop < 30.0) return dryCloudCode(80.0);
+        cloudOut = 94.0; precipOut = 5.0 * scale; return effPop >= 50.0 ? 65 : 63;
+    }
+    if (has("SHOWER")) {
+        if (effPop < 30.0) return dryCloudCode(72.0);
+        const bool light = has("LIGHT") || slight || effPop < 50.0;
+        cloudOut = 78.0; precipOut = 1.8 * scale; return light ? 80 : 81;
+    }
+    if (has("DRIZZLE")) {
+        if (effPop < 30.0) return dryCloudCode(75.0);
+        cloudOut = 85.0; precipOut = 0.4 * scale; return 51;
+    }
+    if (has("RAIN")) {
+        if (effPop < 30.0) return dryCloudCode(76.0);
+        const bool light = has("LIGHT") || slight || effPop < 50.0;
+        cloudOut = 88.0; precipOut = 2.4 * scale; return light ? 61 : 63;
+    }
     if (has("FOG") || has("MIST") || has("HAZE")) { cloudOut = 85.0; return 45; }
     // Match specific cloud qualifiers BEFORE broad "CLOUDY" so "Partly Cloudy" yields WMO 2 (48%) instead of Overcast!
     if (has("PARTLY CLOUDY") || has("PARTLY SUNNY")) { cloudOut = 48.0; return 2; }
@@ -1416,10 +1462,11 @@ static bool parseNws(const std::string& json, double lat, double lon, Data& out,
         const bool hasH = (rh && rh->get("value") && rh->get("value")->type == mj::Value::Number);
         h.humidity = hasH ? rh->get("value")->num : 55.0;
         const mj::Value* pop = sect(p, "probabilityOfPrecipitation");
-        h.precipProb = (pop && pop->get("value") && pop->get("value")->type == mj::Value::Number) ? pop->get("value")->num : 0.0;
+        const bool hasPop = (pop && pop->get("value") && pop->get("value")->type == mj::Value::Number);
+        h.precipProb = hasPop ? std::max(0.0, std::min(100.0, pop->get("value")->num)) : 0.0;
         double gust = 0.0; bool hasW = false, hasG = false;
         h.wind = parseNwsWindKmh(strAt(&p, "windSpeed"), gust, hasW, hasG);
-        h.code = nwsCode(strAt(&p, "shortForecast"), h.precipProb, h.cloud, h.precip);
+        h.code = nwsCode(strAt(&p, "shortForecast"), h.precipProb, hasPop, h.cloud, h.precip);
         const mj::Value* iday = p.get("isDaytime");
         h.isDay = (iday && iday->type == mj::Value::Bool) ? iday->b : sunUp(ts, lat, lon);
         h.feels = apparentC(h.temp, h.humidity, h.wind);
@@ -1841,6 +1888,7 @@ bool httpOnce(int mode, bool fallbackTls12, const std::wstring& host, const std:
             }
         }
         if (!pacFailed && !reqAborted(cancel)) {
+            const ULONGLONG reqDeadline = GetTickCount64() + 45000ULL;
             const std::wstring hdrs = fallbackTls12
                 ? L"Accept: application/geo+json, application/json;q=0.9, */*;q=0.1\r\nConnection: close\r\n"
                 : L"Accept: application/geo+json, application/json;q=0.9, */*;q=0.1\r\n";
@@ -1857,9 +1905,11 @@ bool httpOnce(int mode, bool fallbackTls12, const std::wstring& host, const std:
                     bool tooLarge = false;
                     for (;;) {
                         if (reqAborted(cancel)) break;
+                        if (GetTickCount64() >= reqDeadline) { readErr = true; rawErr = ERROR_WINHTTP_TIMEOUT; err = "request timed out"; break; }
                         DWORD avail = 0;
                         if (!WinHttpQueryDataAvailable(req, &avail)) { readErr = true; rawErr = GetLastError(); err = winErr(rawErr); break; }
                         if (avail == 0) break;
+                        if (GetTickCount64() >= reqDeadline) { readErr = true; rawErr = ERROR_WINHTTP_TIMEOUT; err = "request timed out"; break; }
                         const DWORD toRead = std::min<DWORD>(avail, (DWORD)sizeof(chunk));
                         DWORD got = 0;
                         if (!WinHttpReadData(req, chunk, toRead, &got)) { readErr = true; rawErr = GetLastError(); err = winErr(rawErr); break; }
@@ -1889,9 +1939,12 @@ bool httpGet(const std::wstring& host, const std::string& path, bool https, cons
     DWORD lastStatus = 0, lastRawErr = 0;
     bool gotServerReply = false;
 
+    const ULONGLONG totalDeadline = GetTickCount64() + 65000ULL;
+
     // Pass 1: standard proxy order with OS-managed Schannel TLS
     for (int k = 0; k < 3; ++k) {
         if (reqAborted(cancel)) { err = "cancelled"; return false; }
+        if (GetTickCount64() >= totalDeadline) { err = firstErr.empty() ? "request timed out" : firstErr; return false; }
         int mode = order[good][k];
         if (mode == 1 && !systemProxy().have) continue;
         bool answered = false; DWORD st = 0, re = 0; std::string e;
@@ -1902,9 +1955,9 @@ bool httpGet(const std::wstring& host, const std::string& path, bool https, cons
         if (answered) {
             gotServerReply = true;
             // Brief retry ONLY on transient rate-limit/service-busy (429 / 503); permanent 404/401/403 return immediately.
-            if (st == 429 || st == 503) {
+            if ((st == 429 || st == 503) && GetTickCount64() < totalDeadline) {
                 sleepInterruptible(600, cancel);
-                if (!reqAborted(cancel) && httpOnce(mode, false, host, path, https, ua, body, e, answered, st, re, cancel)) { g_goodMode = mode; err.clear(); return true; }
+                if (!reqAborted(cancel) && GetTickCount64() < totalDeadline && httpOnce(mode, false, host, path, https, ua, body, e, answered, st, re, cancel)) { g_goodMode = mode; err.clear(); return true; }
             }
             err = reqAborted(cancel) ? std::string("cancelled") : e;
             return false;
@@ -1913,11 +1966,12 @@ bool httpGet(const std::wstring& host, const std::string& path, bool https, cons
 
     // Pass 2: if a transport/TLS/abort failure occurred (e.g. E_ABORT 2147500036, 12175, 12030, 12002), stagger briefly
     // and recover via explicit TLS 1.2 + HTTP/1.1 + identity encoding + Connection: close.
-    if (!gotServerReply && !reqAborted(cancel) && lastRawErr != 12007 /* DNS not found */ && lastRawErr != 12163 /* no internet */) {
+    if (!gotServerReply && !reqAborted(cancel) && GetTickCount64() < totalDeadline && lastRawErr != 12007 /* DNS not found */ && lastRawErr != 12163 /* no internet */) {
         sleepInterruptible(450, cancel);
         const int fbModes[3] = {2, 1, 0};
         for (int m : fbModes) {
             if (reqAborted(cancel)) { err = "cancelled"; return false; }
+            if (GetTickCount64() >= totalDeadline) break;
             if (m == 1 && !systemProxy().have) continue;
             bool answered = false; DWORD st = 0, re = 0; std::string e;
             if (httpOnce(m, true, host, path, https, ua, body, e, answered, st, re, cancel)) { g_goodMode = m; err.clear(); return true; }
@@ -1975,15 +2029,7 @@ bool fetchAir(double lat, double lon, std::string& airBody, std::string& err, co
         }
     }
 
-    // 4. Free zero-key global backup: WAQI nearby station (strictly rejects stations > 500 km away)
-    if (!cancelled()) {
-        std::string b, e;
-        const std::string p = fmt("/feed/geo:%.2f;%.2f/?token=demo", lat, lon);
-        if (httpGet(L"api.waqi.info", p, true, ua, b, e)) {
-            Data probe; std::string pe;
-            if (parseAir(b, probe, pe, lat, lon, fetchNow)) { airBody = b; return true; }
-        }
-    }
+    // (WAQI's public "demo" token only returns a fixed Shanghai sample station, so we do not query it without a user key.)
 
     err = firstErr.empty() ? "air quality unavailable" : firstErr;
     return false;
@@ -2012,7 +2058,7 @@ bool fetchProvider(int id, double lat, double lon, const std::string& contact, s
         case PV_BRIGHTSKY: {
             const double nowT = (double)time(nullptr);
             const util::LocalTime d0 = util::toLocal(nowT - 86400.0, 0);
-            const util::LocalTime d1 = util::toLocal(nowT + 6.0 * 86400.0, 0);
+            const util::LocalTime d1 = util::toLocal(nowT + 7.0 * 86400.0, 0);
             const std::string p = fmt("/weather?lat=%.2f&lon=%.2f&date=%04d-%02d-%02d&last_date=%04d-%02d-%02d&max_dist=100000",
                                       lat, lon, d0.y, d0.m, d0.d, d1.y, d1.m, d1.d);
             return httpGet(L"api.brightsky.dev", p, true, ua, body, err);

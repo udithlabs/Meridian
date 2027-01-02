@@ -223,11 +223,17 @@ inline bool isKnownSettingsKey(const std::string& sec, const std::string& key) {
     return kKnown.count({sec, key}) > 0;
 }
 
+inline int clampIntNum(double v, int lo, int hi, int def) {
+    if (!std::isfinite(v)) return def;
+    const double c = std::max((double)lo, std::min((double)hi, std::round(v)));
+    return (int)c;
+}
+
 inline void parseSettingsText(App& a, const std::string& txt, double now, int* fileVersionOut = nullptr) {
     Settings& st = a.st;
     TimerState& tm = a.timer;
     util::Ini ini = util::Ini::parse(txt);
-    const int fileVersion = (int)ini.getNum("meridian", "settings_version", 0);
+    const int fileVersion = clampIntNum(ini.getNum("meridian", "settings_version", 0), 0, 100000, 0);
     a.loadedSettingsVersion = std::max(SETTINGS_VERSION, fileVersion);
     if (fileVersionOut) *fileVersionOut = fileVersion;
 
@@ -241,9 +247,9 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
         if (!extras.empty()) a.unknownIni.push_back({sp.first, std::move(extras)});
     }
 
-    st.theme = (int)std::max(0.0, std::min((double)THEME_COUNT - 1, ini.getNum("view", "theme", st.theme)));
-    st.clockFont = (int)std::max(0.0, std::min((double)CF_COUNT - 1, ini.getNum("view", "clock_font", st.clockFont)));
-    st.face = (int)std::max(0.0, std::min((double)FACE_COUNT - 1, ini.getNum("view", "face", st.face)));
+    st.theme = clampIntNum(ini.getNum("view", "theme", st.theme), 0, THEME_COUNT - 1, st.theme);
+    st.clockFont = clampIntNum(ini.getNum("view", "clock_font", st.clockFont), 0, CF_COUNT - 1, st.clockFont);
+    st.face = clampIntNum(ini.getNum("view", "face", st.face), 0, FACE_COUNT - 1, st.face);
     st.h24 = ini.getBool("view", "h24", st.h24);
     st.seconds = ini.getBool("view", "seconds", st.seconds);
     st.useF = ini.getBool("view", "fahrenheit", st.useF);
@@ -287,25 +293,29 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
         st.ukPref = nat.find("scot") != std::string::npos ? 2 : nat.find("north") != std::string::npos ? 3 : nat.find("eng") != std::string::npos || nat.find("wales") != std::string::npos ? 1 : 0;
     }
 
-    st.winX = (int)ini.getNum("window", "x", st.winX);
-    st.winY = (int)ini.getNum("window", "y", st.winY);
-    st.winW = (int)ini.getNum("window", "w", st.winW);
-    st.winH = (int)ini.getNum("window", "h", st.winH);
+    st.winX = clampIntNum(ini.getNum("window", "x", st.winX), -32768, 32768, st.winX);
+    st.winY = clampIntNum(ini.getNum("window", "y", st.winY), -32768, 32768, st.winY);
+    st.winW = clampIntNum(ini.getNum("window", "w", st.winW), 320, 16384, st.winW);
+    st.winH = clampIntNum(ini.getNum("window", "h", st.winH), 240, 16384, st.winH);
 
     st.places.clear();
+    a.preservedPlaceLines.clear();
     for (auto& kv : ini.ordered("places")) {
-        if (st.places.size() >= kMaxSavedPlaces) break;
         double la = 0, lo = 0;
         const size_t bar = kv.second.find('|');
         const std::string coords = (bar == std::string::npos) ? kv.second : kv.second.substr(0, bar);
         std::string tz = (bar == std::string::npos) ? std::string() : util::trim(kv.second.substr(bar + 1));
-        if (std::sscanf(coords.c_str(), "%lf , %lf", &la, &lo) == 2 && std::fabs(la) <= 89.0 && std::fabs(lo) <= 180.0) {
+        if (st.places.size() < kMaxSavedPlaces &&
+            std::sscanf(coords.c_str(), "%lf , %lf", &la, &lo) == 2 &&
+            std::isfinite(la) && std::isfinite(lo) && std::fabs(la) <= 89.0 && std::fabs(lo) <= 180.0) {
             astro::Geo g;
             g.name = kv.first;
             g.lat = la;
             g.lon = lo;
             g.tz = tz;
             st.places.push_back(g);
+        } else if (a.preservedPlaceLines.size() < 200) {
+            a.preservedPlaceLines.push_back(kv);
         }
     }
 
@@ -329,12 +339,15 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
     }
 
     st.events.clear();
+    a.preservedEventLines.clear();
     for (auto& kv : ini.ordered("events")) {
         today::CustomEvent e; e.title = kv.second;
         std::string key = kv.first; if (key.compare(0, 2, "--") == 0) key.erase(0, 2);
         const int used = util::parseEventDatePrefix(key.c_str(), e.y, e.m, e.d);
-        if (!used || !util::onlySpace(key.c_str() + used) || e.title.empty()) continue;
-        if (st.events.size() >= 200) break;
+        if (!used || !util::onlySpace(key.c_str() + used) || e.title.empty() || st.events.size() >= 200) {
+            if (a.preservedEventLines.size() < 200) a.preservedEventLines.push_back(kv);
+            continue;
+        }
         st.events.push_back(e);
     }
 
@@ -470,7 +483,7 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
 
     // ---- Timer, Stopwatch (+ laps), and Alarm active session restoration
     tm.durationSec = std::max(TIMER_MIN_SEC, std::min(TIMER_MAX_SEC, ini.getNum("timer", "duration", tm.durationSec)));
-    tm.mode = std::max(0, std::min(2, (int)ini.getNum("timer", "mode", tm.mode)));
+    tm.mode = clampIntNum(ini.getNum("timer", "mode", tm.mode), 0, 2, tm.mode);
     tm.running = false; tm.finished = false; tm.downtimeExpired = false; tm.endAt = 0; tm.finishedAt = 0;
     tm.pausedRemaining = tm.durationSec;
     {
@@ -560,7 +573,7 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
         st.asciiHover     = ini.getBool("ascii", "hover", st.asciiHover);
         st.asciiSharks    = ini.getBool("ascii", "sharks", st.asciiSharks);
         st.asciiDebloat   = ini.getBool("ascii", "debloat", st.asciiDebloat);
-        const int wfRaw   = (int)ini.getNum("ascii", "world_face", st.asciiWorldFace);
+        const int wfRaw   = clampIntNum(ini.getNum("ascii", "world_face", st.asciiWorldFace), 0, 1, st.asciiWorldFace);
         st.asciiWorldFace = (wfRaw == 1) ? 1 : 0;
         st.asciiWorldCity = (int)std::max(0.0, std::min(10.0, ini.getNum("ascii", "world_city", st.asciiWorldCity)));
         st.asciiWxPreview = (int)std::max(0.0, std::min(16.0, ini.getNum("ascii", "weather_preview", st.asciiWxPreview)));
@@ -575,8 +588,7 @@ inline void parseSettingsText(App& a, const std::string& txt, double now, int* f
         st.worldSatTerra      = ini.getBool("world", "sat_terra",      st.worldSatTerra);
         st.worldCrew          = ini.getBool("world", "crew",           st.worldCrew);
         st.worldIssChime      = ini.getBool("world", "iss_chime",      st.worldIssChime);
-        (void)ini.getBool("world", "storms", st.stormWatch); // legacy key consumed cleanly; unified with [storms] watch
-        (void)ini.getBool("world", "quakes", st.quakeWatch); // legacy key consumed cleanly; unified with [earthquakes] watch
+        // Legacy [world] storms/quakes keys are ignored (unified with [storms] watch & [earthquakes] watch).
         st.worldStorms = st.stormWatch;
         st.worldQuakes = st.quakeWatch;
         st.worldAurora        = ini.getBool("world", "aurora",         st.worldAurora);
@@ -645,9 +657,11 @@ inline std::string serializeSettingsText(const App& a) {
         if (!tz.empty()) o += safe + fmt("=%.4f,%.4f|%s\n", p.lat, p.lon, tz.c_str());
         else o += safe + fmt("=%.4f,%.4f\n", p.lat, p.lon);
     }
+    for (const auto& kv : a.preservedPlaceLines) o += iniSingleLine(kv.first) + "=" + iniSingleLine(kv.second) + "\n";
 
     o += "\n[events]\n; your own dates shown under TODAY.  MM-DD repeats every year, YYYY-MM-DD happens once.\n";
     for (const auto& e : st.events) o += (e.y ? fmt("%04d-%02d-%02d", e.y, e.m, e.d) : fmt("%02d-%02d", e.m, e.d)) + "=" + iniSingleLine(e.title) + "\n";
+    for (const auto& kv : a.preservedEventLines) o += iniSingleLine(kv.first) + "=" + iniSingleLine(kv.second) + "\n";
 
     o += "\n[view]\n";
     o += fmt("theme=%d\n; 0 auto, 1..10 classics, 11..26 curated palettes\nclock_font=%d\n; 0 sora, 1 outfit, 2 jakarta, 3 grotesk, 4 serif, 5 mono\nface=%d\n; 0 sky, 1 quiet, 2 timer, 3 almanac, 4 world, 5 focus, 6 ascii\n", st.theme, st.clockFont, st.face == FACE_PACK ? (int)FACE_QUIET : st.face);
